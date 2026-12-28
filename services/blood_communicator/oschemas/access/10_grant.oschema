@@ -1,0 +1,19 @@
+# blood_communicator.access — who may do what
+
+# Writing and inviting need no grant: contacts with trust=allowed may.
+# calendar_busy=only when you are busy; calendar_read=also what, and busy; calendar_book=free times, and taking one;
+# contacts_read=the cards of one group
+Right = "calendar_busy" | "calendar_read" | "calendar_book" | "contacts_read"
+
+# contacts=every contact with trust=allowed; anyone=every Hero, strangers too
+SubjectKind = "contact" | "group" | "contacts" | "anyone"
+
+# Grant [rootobject]
+# One right for one contact, group or all, on one thing. A trashed, blocked or unknown contact has none, but for anyone.
+Grant = {
+  subject_kind: SubjectKind @index
+  subject_sid?: str @index            # Contact or Group; ?=contacts, anyone
+  right:        Right @index
+  item_sid?:    str @index            # calendar_*: a Calendar, ?=all; contacts_read: a contacts Group, needed
+  ends_at?:     otime                 # ?=never
+}

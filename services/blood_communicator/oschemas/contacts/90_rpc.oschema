@@ -1,0 +1,43 @@
+# blood_communicator.contacts — custom RPCs
+
+# AND-combined
+ContactSearchReq = {
+  query:          str   # name, org, email or ledger name; ""=all
+  favorites_only: bool
+  group_sid?:     str   # ?=any
+  tag?:           str   # ?=any
+}
+
+ContactTrustReq = {
+  contact_sid: str
+  trust:       ContactTrust
+}
+
+GroupMemberReq = {
+  group_sid:   str
+  contact_sid: str
+}
+
+service ContactsService {
+  version:     "0.1.0"
+  description: "The address book of this Hero, its groups, and who asked to be let in."
+
+  # ── address book ─────────────────────────────────────────────────────────
+  contact_search(req: ContactSearchReq)   -> [Contact] @readonly        # favourites first, then by name; not the trash
+  contact_trust_set(req: ContactTrustReq) -> Contact
+  contact_trash(contact_sid: str)         -> bool                       # false=it was there already
+  contact_restore(contact_sid: str)       -> bool
+
+  # ── groups ───────────────────────────────────────────────────────────────
+  group_member_add(req: GroupMemberReq)    -> Group                     # idempotent
+  group_member_remove(req: GroupMemberReq) -> Group                     # idempotent
+
+  # ── who wants in ─────────────────────────────────────────────────────────
+  request_box()                     -> [ContactRequest] @readonly       # pending first (oldest first), then answered
+  request_accept(request_sid: str)  -> Contact                          # makes or allows the contact
+  request_decline(request_sid: str) -> ContactRequest
+
+  # ── the owner ────────────────────────────────────────────────────────────
+  profile_mine()                 -> Profile @readonly                   # empty fields=nothing set yet
+  profile_save(profile: Profile) -> Profile
+}

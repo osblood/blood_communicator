@@ -1,0 +1,31 @@
+# hero_repo.toml — blood_communicator
+
+name        = "blood_communicator"
+display     = "Communicator"
+description = "Contacts, calendar and messages of one person, and what other Heroes may do with them."
+status      = "construction"
+forge_org   = "blood_code"
+forge_repo  = "blood_communicator"
+forge_repo_branch = "development"
+
+[[services]]
+name = "blood_communicator"
+# The code is in server/. The router asks the running program itself for the contract.
+path = "services/blood_communicator"
+display = "Communicator"
+description = "Contacts, calendar and messages of one person, and what other Heroes may do with them."
+version = "0.1.0"
+status = "construction"
+prefix = ""
+purpose = ["rpc"]
+implementation = "other"
+# It has one socket, rpc_bin.sock, and that is not declared: hero_router would take another name than
+# `rpc` as another service. Without one it takes the name of the repo.
+sockets = []
+dioxuswidgets = []
+dependencies = []
+
+[[services.binaries]]
+name = "blood_communicator"
+server_args = ["--server"]
+description = "The server (--server) and the standard commands."

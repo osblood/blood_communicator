@@ -1,0 +1,9 @@
+# blood_communicator.contacts — Group
+
+# Group [rootobject]
+# A named list of contacts, to give rights to or to show to others. Not a chat room.
+Group = {
+  name:        str @nonblank @index
+  description: str
+  member_sids: [str] @index @ref(Contact)
+}

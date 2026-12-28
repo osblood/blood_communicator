@@ -1,0 +1,64 @@
+# blood_communicator.guest — what another Hero sees
+
+# The caller, as this Hero knows them
+Visitor = {
+  router_key: str              # ""=this Hero itself
+  user_key:   str              # ""=their Hero named nobody
+  accepted:   bool             # may write and invite
+  rights:     [access:Right]
+}
+
+Card = {
+  name:        str
+  description: str
+  org:         str
+  emails:      [contacts:EmailAddress]
+  phones:      [contacts:PhoneNumber]
+}
+
+ContactAsk = {
+  name: str  # what to call the caller
+  note: str  # at most 1000 bytes
+}
+
+SharedCalendar = {
+  calendar_sid: str
+  name:         str
+  readable:     bool  # else busy times only
+  bookable:     bool
+}
+
+# Nothing of guests, and never a private event
+SharedEvent = {
+  calendar_sid: str
+  title:        str
+  description:  str
+  place:        str
+  start_time:   otime
+  end_time:     otime
+  is_all_day:   bool
+}
+
+SlotQuestion = {
+  calendar_sid: str
+  range:        calendar:Range
+}
+
+Slot = {
+  start_time: otime
+  end_time:   otime
+}
+
+EventBook = {
+  calendar_sid: str
+  start_time:   otime  # of a slot
+  name:         str    # who books; a contact is named as here
+  note:         str    # at most 4000 bytes
+}
+
+Booking = {
+  event_sid:  str
+  title:      str
+  start_time: otime
+  end_time:   otime
+}

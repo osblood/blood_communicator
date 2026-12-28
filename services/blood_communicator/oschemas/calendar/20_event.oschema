@@ -1,0 +1,31 @@
+# blood_communicator.calendar — Event
+
+# A guest: by Contact, or by the key of their Hero when they booked it as a stranger.
+Attendee = {
+  contact_sid?: str               # ?=no contact here
+  router_key:   str               # ""=not on a Hero, so nothing is sent
+  name:         str
+  required:     bool
+  status:       AttendanceStatus
+  note:         str               # what they said with it
+  booked:       bool              # they took the time themselves (guest.event_book)
+  answered_at?: otime             # ?=not yet
+}
+
+# Event [rootobject]
+# Lives here, with its organizer. Written with event_save, removed with event_remove.
+Event = {
+  title:        str @nonblank @index
+  description:  str
+  place:        str                                      # address or link
+  start_time:   otime
+  end_time:     otime                                    # ==start_time=instant
+  is_all_day:   bool
+  status:       EventStatus @index
+  calendar_sid: str @index @ref(Calendar, restrict)      # ""=the default calendar
+  private:      bool                                     # others only ever see it as busy
+  show_free:    bool                                     # does not count as busy
+  repeat:       str                                      # RFC 5545 RRULE: FREQ=DAILY|WEEKLY, INTERVAL, COUNT, UNTIL, BYDAY; in UTC; ""=once
+  tags:         [str] @index
+  attendees:    [Attendee]
+}

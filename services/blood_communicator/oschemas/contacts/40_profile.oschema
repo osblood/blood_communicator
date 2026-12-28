@@ -1,0 +1,12 @@
+# blood_communicator.contacts — Profile
+
+# Profile [rootobject]
+# The owner of this Hero, as contacts see them (guest.card_get). One row.
+Profile = {
+  first_name:  str
+  last_name:   str
+  description: str              # e.g. a role; ""=none
+  org:         str
+  emails:      [EmailAddress]
+  phones:      [PhoneNumber]
+}

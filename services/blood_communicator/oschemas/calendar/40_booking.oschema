@@ -1,0 +1,21 @@
+# blood_communicator.calendar — BookingRule
+
+# A stretch of a weekday, in minutes from midnight
+OpenHours = {
+  weekday:      u8   # 1=Monday .. 7=Sunday
+  start_minute: u32  # 0..1440
+  end_minute:   u32  # 0..1440
+}
+
+# BookingRule [rootobject]
+# How others may take a time on a calendar. Who may is a grant: access.Right calendar_book.
+BookingRule = {
+  calendar_sid:   str @nonblank @index @unique @ref(Calendar)
+  title:          str @nonblank       # of what they book, e.g. Talk with Alex
+  minutes:        u32                 # length of one booking, 5..1440
+  hours:          [OpenHours]
+  utc_offset:     i32                 # min, of `hours`; no summer time
+  notice_minutes: u32                 # not sooner than this from now
+  days_ahead:     u32                 # not later than this, 1..366
+  enabled:        bool @index
+}

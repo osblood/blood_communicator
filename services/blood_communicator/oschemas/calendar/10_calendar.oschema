@@ -1,0 +1,9 @@
+# blood_communicator.calendar — Calendar
+
+# Calendar [rootobject]
+Calendar = {
+  name:        str @nonblank @index
+  description: str
+  color:       str          # hex; ""=default
+  is_default:  bool @index  # new events and accepted invitations go here; the last one set wins
+}

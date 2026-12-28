@@ -1,0 +1,19 @@
+# blood_communicator.calendar — Invite
+
+# Invite [rootobject]
+# An event of another Hero that the owner is asked for. Their Hero keeps it right (guest.invite_put).
+Invite = {
+  router_key:   str @nonblank @index                       # the organizer's Hero
+  event_sid:    str @nonblank @index @unique(router_key)   # there
+  contact_sid?: str @index                                 # the organizer; ?=no contact
+  title:        str
+  description:  str
+  place:        str
+  start_time:   otime
+  end_time:     otime
+  is_all_day:   bool
+  repeat:       str
+  status:       AttendanceStatus @index                    # accepted, tentative=busy here
+  note:         str                                        # said with the answer
+  withdrawn:    bool @index                                # the event is off, or the owner was taken from it
+}

@@ -1,0 +1,4 @@
+# blood_communicator.messages — shared enums
+
+# received=theirs; waiting=not at their Hero yet; held=they did not let us in yet; refused=will never arrive
+MessageState = "waiting" | "delivered" | "held" | "refused" | "received"

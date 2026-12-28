@@ -1,0 +1,44 @@
+# blood_communicator.people — ask the Hero of a contact, now; each calls the method of `guest` there
+
+PersonAskReq = {
+  router_key: str  # their Hero, 64 hex
+  user_key:   str  # ""=not known
+  name:       str  # what to call them here
+  note:       str
+}
+
+PersonRange = {
+  contact_sid: str
+  range:       calendar:Range
+}
+
+PersonSlots = {
+  contact_sid: str
+  question:    guest:SlotQuestion
+}
+
+PersonBook = {
+  contact_sid: str
+  book:        guest:EventBook
+}
+
+PersonBooking = {
+  contact_sid: str
+  event_sid:   str
+}
+
+service PeopleService {
+  version:     "0.1.0"
+  description: "What the Hero of a contact lets us see and do. Asked live, nothing is kept."
+
+  person_ask(req: PersonAskReq)              -> contacts:RequestStatus           # allows them here, and asks to be let in there
+  person_rights(contact_sid: str)            -> guest:Visitor @readonly          # what we may do there
+  person_card(contact_sid: str)              -> guest:Card @readonly
+  person_calendars(contact_sid: str)         -> [guest:SharedCalendar] @readonly
+  person_busy(req: PersonRange)              -> [calendar:BusyBlock] @readonly
+  person_events(req: PersonRange)            -> [guest:SharedEvent] @readonly
+  person_slots(req: PersonSlots)             -> [guest:Slot] @readonly
+  person_book(req: PersonBook)               -> guest:Booking                    # their Hero also invites us, so it comes in the calendar here
+  person_booking_cancel(req: PersonBooking)  -> bool
+  person_contacts(contact_sid: str)          -> [guest:Card] @readonly           # those they show us
+}

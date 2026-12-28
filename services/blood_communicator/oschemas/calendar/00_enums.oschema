@@ -1,0 +1,17 @@
+# blood_communicator.calendar — shared enums and values
+
+# draft, cancelled=never shown to others, and not busy
+EventStatus = "published" | "draft" | "cancelled"
+
+AttendanceStatus = "invited" | "accepted" | "declined" | "tentative"
+
+Range = {
+  start_time: otime  # inclusive
+  end_time:   otime  # exclusive; at most 366 days on
+}
+
+# Times only, joined where they touch
+BusyBlock = {
+  start_time: otime
+  end_time:   otime
+}

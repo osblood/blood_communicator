@@ -1,0 +1,42 @@
+# blood_communicator.messages — custom RPCs
+
+MessageSendReq = {
+  contact_sid:   str
+  text:          str  # at most 64 KiB
+  reply_to_sid?: str
+}
+
+MessageEditReq = {
+  message_sid: str
+  text:        str
+}
+
+MessageListReq = {
+  conversation_sid: str
+  before_sid?:      str  # ?=newest
+  limit:            u32  # 0=50; max 200
+}
+
+ConversationFlags = {
+  conversation_sid: str
+  muted:            bool
+  pinned:           bool
+}
+
+service MessagesService {
+  version:     "0.1.0"
+  description: "Messages with contacts on other Heroes. Sending never waits: outbox.sending_list says what is still on its way."
+
+  # ── conversations ────────────────────────────────────────────────────────
+  conversation_inbox()                             -> [Conversation] @readonly # pinned first, then newest
+  conversation_open(contact_sid: str)              -> Conversation             # made when not there
+  conversation_mark_read(conversation_sid: str)    -> Conversation             # their Hero hears it
+  conversation_flags_set(flags: ConversationFlags) -> Conversation
+
+  # ── messages ─────────────────────────────────────────────────────────────
+  message_list(req: MessageListReq)  -> [Message] @readonly                    # oldest first
+  message_send(req: MessageSendReq)  -> Message
+  message_edit(req: MessageEditReq)  -> Message                                # own only
+  message_remove(message_sid: str)   -> Message                                # own only; gone on both sides
+  message_search(text: str)          -> [Message] @readonly                    # newest first, at most 200
+}

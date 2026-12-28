@@ -1,0 +1,7 @@
+# blood_communicator.contacts — shared enums
+
+# allowed=may write and invite; blocked=gets the answer of a stranger
+ContactTrust = "unknown" | "allowed" | "blocked"
+
+# declined=asking again changes nothing
+RequestStatus = "pending" | "accepted" | "declined"

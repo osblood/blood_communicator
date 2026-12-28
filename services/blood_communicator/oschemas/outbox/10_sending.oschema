@@ -1,0 +1,20 @@
+# blood_communicator.outbox — what other Heroes must still hear
+
+# The method of `guest` that is called there: message=message_put, message_read, invite=invite_put, invite_withdraw, invite_reply
+SendingKind = "message" | "message_read" | "invite" | "invite_withdraw" | "invite_reply"
+
+# waiting=not reached yet; held=they did not let us in yet; both are tried again, for 7 days
+SendingState = "waiting" | "held" | "refused" | "expired"
+
+# Sending [rootobject]
+# One row that one Hero must still hear of. It holds no content: the call is made from the row as it is then. Gone when done.
+Sending = {
+  router_key: str @nonblank @index
+  kind:       SendingKind @index
+  item_sid:   str @nonblank @index @unique(router_key, kind)  # Message, Conversation, Event or Invite
+  state:      SendingState @index
+  since:      otime
+  attempts:   u32
+  next_at:    otime
+  last_error: str                                             # ""=none
+}

@@ -1,0 +1,13 @@
+# blood_communicator.contacts — ContactRequest
+
+# ContactRequest [rootobject]
+# Somebody who asked to be let in (guest.contact_ask). One per Hero.
+ContactRequest = {
+  router_key:  str @nonblank @index @unique  # proven
+  user_key:    str @index                    # proven; ""=their Hero named nobody
+  name:        str                           # what they call themselves, not proven
+  note:        str
+  status:      RequestStatus @index
+  received_at: otime
+  handled_at?: otime                         # ?=pending
+}

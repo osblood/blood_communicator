@@ -1,0 +1,15 @@
+# blood_communicator.guest — errors
+
+# Not a contact with trust=allowed here (yet): contact_ask. Also the answer to somebody blocked.
+NotAccepted = {
+  asked: bool  # contact_ask was done and waits
+}
+
+# No grant for this
+NotAllowed = {
+  right: access:Right
+}
+
+SlotTaken = {
+  start_time: otime
+}

@@ -1,0 +1,14 @@
+# blood_communicator.messages — Message
+
+# Message [rootobject]
+Message = {
+  conversation_sid: str @nonblank @index @ref(Conversation)
+  mine:             bool @index
+  text:             str
+  sent_at:          otime                               # clock of the sender
+  state:            MessageState @index
+  their_sid:        str @index                          # sid at the Hero of who wrote it; ""=mine
+  reply_to_sid?:    str                                 # here; ?=not a reply, or not known here
+  edited_at?:       otime
+  deleted:          bool                                # by who wrote it; text is ""
+}

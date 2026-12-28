@@ -1,0 +1,16 @@
+format      = "hero.service/1"
+name        = "blood_communicator"
+title       = "Communicator"
+line        = "Your contacts, calendar and messages, and what others may do with them"
+description = "Contacts, calendars and messages of one person. Heroes call each other: every contact may do what you allow, such as see when you are free, book a meeting, or write to you."
+status      = "construction"
+tags        = []
+
+[[programs]]
+name = "blood_communicator"
+kind = "daemon"
+dir  = "server"
+line = "The server (--server) and the command line."
+
+[run]
+args = ["--server"]

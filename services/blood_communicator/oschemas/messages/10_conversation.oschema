@@ -1,0 +1,14 @@
+# blood_communicator.messages — Conversation
+
+# Conversation [rootobject]
+# All that was said with one contact. Each of the two Heroes keeps its own.
+Conversation = {
+  contact_sid:   str @nonblank @index @unique
+  last_at:       otime @index  # 0=nothing said yet
+  last_preview:  str
+  unread:        u32
+  read_at:       otime         # how far the owner has read
+  their_read_at: otime         # how far they have read
+  muted:         bool
+  pinned:        bool
+}

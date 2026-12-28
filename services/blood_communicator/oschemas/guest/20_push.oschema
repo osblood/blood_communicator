@@ -1,0 +1,31 @@
+# blood_communicator.guest — what another Hero tells us; all idempotent
+
+# A message as it is now: new, edited or deleted
+MessagePut = {
+  message_sid:   str    # at the caller
+  text:          str    # at most 64 KiB; ""=deleted
+  sent_at:       otime
+  edited_at?:    otime
+  deleted:       bool
+  reply_to_sid?: str    # sid at the caller
+  reply_mine:    bool   # reply_to_sid is one the caller got from us: a sid here
+}
+
+# An event the caller organizes, as it is now
+InvitePut = {
+  event_sid:   str
+  title:       str
+  description: str
+  place:       str
+  start_time:  otime
+  end_time:    otime
+  is_all_day:  bool
+  repeat:      str
+  accepted:    bool   # the owner of this Hero booked it, so there is nothing to ask
+}
+
+InviteReply = {
+  event_sid: str
+  status:    calendar:AttendanceStatus
+  note:      str
+}

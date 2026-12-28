@@ -1,0 +1,45 @@
+# blood_communicator.calendar — custom RPCs
+
+# One time an event happens; a repeating one has many.
+Occurrence = {
+  start_time:  otime
+  end_time:    otime
+  event?:      Event   # ?=it is an invitation
+  invite?:     Invite  # ?=it is an own event
+}
+
+EventInviteReq = {
+  event_sid:   str
+  contact_sid: str
+  required:    bool
+}
+
+EventGuestReq = {
+  event_sid:   str
+  contact_sid: str
+}
+
+InviteAnswerReq = {
+  invite_sid: str
+  status:     AttendanceStatus
+  note:       str
+}
+
+service CalendarService {
+  version:     "0.1.0"
+  description: "Calendars and events of this Hero, invitations, and when others may book."
+
+  # ── events ───────────────────────────────────────────────────────────────
+  event_save(event: Event)        -> Event                  # no sid=new; guests hear of the change
+  event_remove(event_sid: str)    -> bool                   # guests hear of it
+  occurrence_list(range: Range)   -> [Occurrence] @readonly # events and accepted invitations, by start
+  busy_list(range: Range)         -> [BusyBlock]  @readonly # over all calendars
+
+  # ── guests ───────────────────────────────────────────────────────────────
+  event_invite(req: EventInviteReq)   -> Event              # idempotent
+  event_uninvite(req: EventGuestReq)  -> Event
+
+  # ── what the owner is asked for ──────────────────────────────────────────
+  invite_box()                         -> [Invite] @readonly # not answered first, then by start
+  invite_answer(req: InviteAnswerReq)  -> Invite             # the organizer's Hero hears it
+}

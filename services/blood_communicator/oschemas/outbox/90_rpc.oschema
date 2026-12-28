@@ -1,0 +1,9 @@
+# blood_communicator.outbox — custom RPCs
+
+service OutboxService {
+  version:     "0.1.0"
+  description: "What other Heroes must still hear, and why they did not yet."
+
+  sending_open()                 -> [Sending] @readonly # oldest first
+  sending_retry(sending_sid: str) -> Sending            # now; also a refused or expired one
+}

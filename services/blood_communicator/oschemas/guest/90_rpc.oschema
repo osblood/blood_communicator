@@ -1,0 +1,32 @@
+# blood_communicator.guest — the only domain that other Heroes can call. Nothing is stored in it.
+
+service GuestService {
+  version:     "0.1.0"
+  description: "What other Heroes can do here. Who calls is proven by the router; what they may do is in contacts and access."
+  auth:        enforced
+
+  # ── who are you, may I come in ───────────────────────────────────────────
+  visitor_whoami()                  -> Visitor                                                @auth(public) @readonly
+  contact_ask(ask: ContactAsk)      -> contacts:RequestStatus                                 @auth(public)            # again=same answer
+  card_get()                        -> Card             error: NotAccepted                    @auth(public) @readonly
+
+  # ── calendar ─────────────────────────────────────────────────────────────
+  calendar_list()                   -> [SharedCalendar]                                       @auth(public) @readonly  # []=none for you
+  busy_list(range: calendar:Range)  -> [calendar:BusyBlock] error: NotAllowed                 @auth(public) @readonly  # right calendar_busy or calendar_read
+  event_list(range: calendar:Range) -> [SharedEvent]    error: NotAllowed                     @auth(public) @readonly  # right calendar_read
+  slot_list(question: SlotQuestion) -> [Slot]           error: NotAllowed                     @auth(public) @readonly  # right calendar_book; at most 500
+  event_book(book: EventBook)       -> Booking          error: NotAllowed | SlotTaken         @auth(public)            # right calendar_book
+  booking_cancel(event_sid: str)    -> bool                                                   @auth(public)            # own bookings; false=not there
+
+  # ── contacts ─────────────────────────────────────────────────────────────
+  contact_list()                    -> [Card]           error: NotAllowed                     @auth(public) @readonly  # right contacts_read
+
+  # ── messages ─────────────────────────────────────────────────────────────
+  message_put(message: MessagePut)  -> bool             error: NotAccepted                    @auth(public)            # true=new here
+  message_read(up_to: otime)        -> bool             error: NotAccepted                    @auth(public)            # the caller read ours up to here
+
+  # ── invitations ──────────────────────────────────────────────────────────
+  invite_put(invite: InvitePut)     -> calendar:AttendanceStatus error: NotAccepted           @auth(public)            # the answer so far
+  invite_withdraw(event_sid: str)   -> bool                                                   @auth(public)            # false=not there
+  invite_reply(reply: InviteReply)  -> bool                                                   @auth(public)            # false=not a guest of it
+}

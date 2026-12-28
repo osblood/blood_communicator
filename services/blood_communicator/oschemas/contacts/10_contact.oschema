@@ -1,0 +1,34 @@
+# blood_communicator.contacts — Contact
+
+EmailAddress = {
+  label: str  # home | work | ...
+  value: str
+}
+
+PhoneNumber = {
+  label: str  # mobile | work | ...
+  value: str
+}
+
+# Contact [rootobject]
+# A person. The two keys say who they are when their Hero calls; the router proves them.
+Contact = {
+  display_name: str @index        # derived: first+last | ledger_name | first email; input kept when all are ""
+  first_name:   str
+  last_name:    str
+  router_key:   str @index        # their Hero, 64 hex; ""=not on a Hero
+  user_key:     str @index        # the person, 40 hex; ""=not known
+  ledger_name:  str @index        # e.g. k7f2m9qa.x4n8w2ph; ""=none
+  trust:        ContactTrust @index
+  org:          str
+  title:        str
+  emails:       [EmailAddress]
+  phones:       [PhoneNumber]
+  city:         str
+  country:      str               # ISO 3166 alpha-2
+  birthday:     str               # YYYY-MM-DD
+  tags:         [str] @index
+  notes:        str               # never shown to others
+  is_favorite:  bool @index
+  trashed:      bool @index       # via contact_trash / contact_restore; counts as a stranger
+}

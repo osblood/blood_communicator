@@ -1,0 +1,15 @@
+# blood_communicator.access — custom RPCs
+
+AccessQuestion = {
+  contact_sid?: str    # ?=a stranger
+  right:        Right
+  item_sid?:    str    # ?=any
+}
+
+service AccessService {
+  version:     "0.1.0"
+  description: "What each contact, group or stranger may do here. Give a right with grant_set, take it back with grant_delete."
+
+  access_check(question: AccessQuestion) -> bool    @readonly  # what the door would say now
+  access_of_contact(contact_sid: str)    -> [Grant] @readonly  # all that counts for them now
+}

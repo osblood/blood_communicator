@@ -1,0 +1,14 @@
+/// The communicator of a Hero.
+Package {
+    name: "comm"
+    entry: "comm.main"
+    // `mallopt`: see memory.blood. `hero_carried_*`: services/blood_communicator in the program, from `oschema meta`.
+    ffi: Ffi { symbols: ["mallopt", "hero_carried_*"], common: Link { c_sources: ["gen/carried.c"], include_dirs: ["gen"] } }
+    deps: [
+        Dep { name: "rpcbin" },
+        Dep { name: "command_line" },
+        Dep { name: "store", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
+    ]
+}
