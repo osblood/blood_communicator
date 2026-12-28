@@ -3,8 +3,8 @@
 # Conversation [rootobject]
 # All that was said with one contact. Each of the two Heroes keeps its own.
 Conversation = {
-  contact_sid:   str @nonblank @index @unique
-  last_at:       otime @index  # 0=nothing said yet
+  contact_sid:   str @nonblank @index @unique @ref(contacts:Contact, restrict)
+  last_at:       otime          # 0=nothing said yet
   last_preview:  str
   unread:        u32
   read_at:       otime         # how far the owner has read

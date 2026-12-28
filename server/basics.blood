@@ -1,0 +1,46 @@
+/// Small things every domain uses.
+namespace comm
+
+pub const MINUTE: i64 = 60
+pub const DAY: i64 = 86400
+/// 1 January 2200. A time after it is a mistake, or meant to keep us busy.
+priv const LAST_TIME: i64 = 7258118400
+pub const LONGEST_RANGE: i64 = 366 * 86400
+pub const LONGEST_TEXT: u64 = 65536
+
+pub fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+pub fn at(secs: i64) -> rpcbin.Time { rpcbin.Time { secs } }
+
+pub fn missing(what: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32002, text: "$what not found" } }
+
+pub fn is_hex(s: str, digits: u64) -> bool {
+    if s.len() != digits { return false }
+    for i in 0..s.len() { let b = s.byte(i); if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false } }
+    true
+}
+
+/// A key as it is kept: small letters. Empty when there is none.
+pub fn key_of(field: str, key: str, digits: u64) -> str fails { rpcbin.Fault } {
+    let k = std.text.lower(std.text.trim(key))
+    if k.len() > 0 && !is_hex(k, digits) { fail store.refused("$field: $digits hex digits, or empty") }
+    k
+}
+
+pub fn at_most(field: str, text: str, bytes: u64) fails { rpcbin.Fault } {
+    if text.len() > bytes { fail store.refused("$field: at most $bytes bytes") }
+}
+
+/// Refuses times that cannot be meant, and an end before the start.
+pub fn times_ok(start: rpcbin.Time, end: rpcbin.Time) fails { rpcbin.Fault } {
+    if start.secs < 0 || end.secs > LAST_TIME { fail store.refused("a time must be between 1970 and 2200") }
+    if end.secs < start.secs { fail store.refused("end_time is before start_time") }
+    if end.secs - start.secs > LONGEST_RANGE { fail store.refused("at most 366 days from start_time to end_time") }
+}
+
+test "a key is hex of the right length, in small letters" {
+    assert key_of("k", " AB12 ", 4)? == "ab12"
+    assert key_of("k", "", 4)? == ""
+    let refused: bool = try { let _ = key_of("k", "xyz1", 4)?; false } catch { rpcbin.Fault { .. } => true }
+    assert refused
+}

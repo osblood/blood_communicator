@@ -1,0 +1,12 @@
+/// What the domain `access` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace comm.access
+
+pub layer AccessApi.Live: AccessApi needs { sql.Db, store.Place, std.sys.Clock } {
+    fn access_check(question: AccessQuestion) -> bool fails { rpcbin.Fault } {
+        let contact: Option<comm.contacts.Contact> = if question.contact_sid is .Some(sid) { .Some(store.get<comm.contacts.Contact>(sid)?) } else { .None }
+        let grants = comm.grants_of(contact)?
+        if question.item_sid is .Some(item) { return comm.allows(grants, question.right, item) }
+        grants.any({ g => comm.allows([g.clone()], question.right, g.item_sid ?? "") })
+    }
+    fn access_of_contact(contact_sid: str) -> std.Vec<Grant> fails { rpcbin.Fault } { comm.grants_of(.Some(store.get<comm.contacts.Contact>(contact_sid)?))? }
+}

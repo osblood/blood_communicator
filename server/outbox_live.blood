@@ -1,0 +1,19 @@
+/// What the domain `outbox` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace comm.outbox
+
+pub layer OutboxApi.Live: OutboxApi needs { sql.Db, store.Place, std.sys.Clock } {
+    fn sending_open() -> std.Vec<Sending> fails { rpcbin.Fault } {
+        let all = store.all<Sending>()?
+        all.sort_by({ a, b => a.since.secs.cmp(b.since.secs) })
+        all
+    }
+    fn sending_retry(sending_sid: str) -> Sending fails { rpcbin.Fault } {
+        let s = store.get<Sending>(sending_sid)?
+        let time = comm.at(comm.now())
+        s.state = .Waiting
+        s.since = time
+        s.next_at = time
+        s.attempts = 0
+        store.put(s)?
+    }
+}

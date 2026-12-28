@@ -1,0 +1,276 @@
+/// Two Heroes, Ann and Bob, each with a database of its own in memory. What one tells the other goes through the real
+/// methods of `guest`, called with the keys that the router would prove. Only the network between them is left out.
+namespace comm
+
+priv const ANN: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const BOB: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+priv const EVE: str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+
+priv fn calls(hero: str) -> rpcbin.SessionInfo { rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, router_key: .Some(hero.clone()), ends_at: at(0) } }
+
+priv fn open_test() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    store.make_tables()?
+    open_all()?
+}
+
+/// The code of the error, or 0.
+priv fn code_of(r: Result<bool, rpcbin.Fault>) -> i64 { match r { .Ok(_) => 0, .Err(rpcbin.Fault { code, .. }) => code } }
+
+/// Tells all that waits for the other Hero, whose `guest` is given. Gives how many were done.
+priv fn round() -> u64 needs { sql.Db, store.Place, std.sys.Clock, comm.guest.GuestApi } fails { rpcbin.Fault } {
+    let n: u64 = 0
+    for s in due()? {
+        let outcome = tell(s)
+        if outcome is .Done { n += 1 }
+        settle(s, outcome)?
+    }
+    n
+}
+
+test "a message waits until the other lets you in, and then both have it, also changed and deleted" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        // This is Bob's Hero.
+        open_test()?
+        provide { rpcbin.Caller.Is(calls(ANN)), comm.guest.GuestApi.Live, comm.contacts.ContactsApi.Live, comm.messages.MessagesApi.Live } { ann_writes()? }
+    }
+}
+
+/// `guest`, `contacts` and `messages` here are those of Bob; the rows are Ann's.
+priv fn ann_writes() needs { std.sys.Clock, std.sys.Stdio, comm.guest.GuestApi, comm.contacts.ContactsApi, comm.messages.MessagesApi } fails { rpcbin.Fault, sql.Error } {
+    provide { sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        open_test()?
+        let bob = let_in(BOB, "", "Bob")?
+        let first = say(bob.sid ?? "", "hello Bob")?
+        assert round()? == 0
+        assert store.get<comm.messages.Message>(first)?.state == .Held
+        assert comm.guest.GuestApi.contact_ask(comm.guest.ContactAsk { name: "Ann", note: "it is me" })? == .Pending
+        assert comm.guest.GuestApi.contact_ask(comm.guest.ContactAsk { name: "Ann", note: "again" })? == .Pending
+        let box = comm.contacts.ContactsApi.request_box()?
+        assert box.len() == 1 && box[0].router_key == ANN && box[0].note == "it is me"
+        let _ = comm.contacts.ContactsApi.request_accept(box[0].sid ?? "")?
+        assert comm.guest.GuestApi.contact_ask(comm.guest.ContactAsk { name: "Ann", note: "" })? == .Accepted
+        // Now, and not in two minutes.
+        for s in store.all<comm.outbox.Sending>()? { queue(s.router_key, s.kind, s.item_sid)? }
+        assert round()? == 1
+        assert store.get<comm.messages.Message>(first)?.state == .Delivered
+        let inbox = comm.messages.MessagesApi.conversation_inbox()?
+        assert inbox.len() == 1 && inbox[0].unread == 1 && inbox[0].last_preview == "hello Bob"
+        // The same call again changes nothing.
+        queue(BOB, .Message, first)?
+        assert round()? == 1
+        assert comm.messages.MessagesApi.conversation_inbox()?[0].unread == 1
+
+        let m = store.get<comm.messages.Message>(first)?
+        m.text = "hello, Bob!"
+        let _ = store.set(m)?
+        queue(BOB, .Message, first)?
+        assert round()? == 1
+        assert at_bob()?[0].text == "hello, Bob!"
+        m.text = ""
+        m.deleted = true
+        let _ = store.set(m)?
+        queue(BOB, .Message, first)?
+        assert round()? == 1
+        assert at_bob()?.len() == 1 && at_bob()?[0].deleted && at_bob()?[0].text == ""
+        assert store.all<comm.outbox.Sending>()?.len() == 0
+    }
+}
+
+priv fn at_bob() -> Vec<comm.messages.Message> needs { comm.messages.MessagesApi } fails { rpcbin.Fault } {
+    let c = comm.messages.MessagesApi.conversation_inbox()?[0].clone()
+    comm.messages.MessagesApi.message_thread(comm.messages.MessageThreadReq { conversation_sid: (c.sid ?? "").clone(), before_sid: .None, limit: 0 })?
+}
+
+/// Ann's own message_send: her rows, not Bob's methods.
+priv fn say(contact: str, text: str) -> str needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { comm.messages.MessagesApi.Live } { (comm.messages.MessagesApi.message_send(comm.messages.MessageSendReq { contact_sid: contact.clone(), text: text.clone(), reply_to_sid: .None })?.sid ?? "").clone() }
+}
+
+/// Bob's calendar: Monday to Friday nine to noon in talks of an hour, one public meeting and one private.
+priv fn bobs_week(monday: i64) -> str needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let cal = default_calendar()?
+    let other = store.set(comm.calendar.Calendar { name: "Home", description: "", color: "", is_default: false })?
+    let _ = event(cal, "Board meeting", monday + 9 * 3600, false)?
+    let _ = event(cal, "Doctor", monday + 14 * 3600, true)?
+    let _ = event(other, "Dentist", monday + 10 * 3600, false)?
+    let hours: Vec<comm.calendar.OpenHours> = []
+    for d in 1..6 { hours.push(comm.calendar.OpenHours { weekday: d.to_u8(), start_minute: 540, end_minute: 720 }) }
+    let _ = store.set(comm.calendar.BookingRule { calendar_sid: cal.clone(), title: "Talk with Bob", minutes: 60, hours, utc_offset: 0, notice_minutes: 0, days_ahead: 60, enabled: true })?
+    cal
+}
+
+priv fn event(calendar: str, title: str, start: i64, private: bool) -> str needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    store.set(comm.calendar.Event { title: title.clone(), description: "", place: "", start_time: at(start), end_time: at(start + 3600), is_all_day: false, status: .Published, calendar_sid: calendar.clone(), private, show_free: false, repeat: "", tags: [], attendees: [] })?
+}
+
+priv fn grant(kind: comm.access.SubjectKind, subject: Option<str>, right: comm.access.Right, item: Option<str>) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let _ = store.set(comm.access.Grant { subject_kind: kind, subject_sid: subject.clone(), right, item_sid: item.clone(), ends_at: .None })?
+}
+
+/// The guest methods of the rows that are open, for a call from `hero`.
+priv fn busy_for(hero: str, range: comm.calendar.Range) -> u64 needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(calls(hero)) } { provide { comm.guest.GuestApi.Live } { comm.guest.GuestApi.busy_list(range)?.len() } }
+}
+priv fn events_for(hero: str, range: comm.calendar.Range) -> Vec<comm.guest.SharedEvent> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(calls(hero)) } { provide { comm.guest.GuestApi.Live } { comm.guest.GuestApi.event_list(range)? } }
+}
+priv fn slots_for(hero: str, calendar: str, range: comm.calendar.Range) -> Vec<comm.guest.Slot> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(calls(hero)) } { provide { comm.guest.GuestApi.Live } { comm.guest.GuestApi.slot_list(comm.guest.SlotQuestion { calendar_sid: calendar.clone(), range: range.clone() })? } }
+}
+priv fn book_for(hero: str, calendar: str, start: i64) -> comm.guest.Booking needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(calls(hero)) } { provide { comm.guest.GuestApi.Live } { comm.guest.GuestApi.event_book(comm.guest.EventBook { calendar_sid: calendar.clone(), start_time: at(start), name: "x", note: "" })? } }
+}
+priv fn cancel_for(hero: str, event_sid: str) -> bool needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(calls(hero)) } { provide { comm.guest.GuestApi.Live } { comm.guest.GuestApi.booking_cancel(event_sid)? } }
+}
+
+/// A Monday at least a week from now.
+priv fn a_monday() -> i64 needs { std.sys.Clock } { let day = now() / DAY + 7; (day + 7 - weekday(day)) * DAY }
+
+test "each sees of a calendar what the grants say, and no more" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        open_test()?
+        let monday = a_monday()
+        let day = comm.calendar.Range { start_time: at(monday), end_time: at(monday + DAY) }
+        let cal = bobs_week(monday)?
+        let ann = (let_in(ANN, "", "Ann")?.sid ?? "").clone()
+        // A contact without a grant sees nothing, and neither does a stranger.
+        assert code_of(try { let _ = busy_for(ANN, day)?; true }) == -32000
+        assert code_of(try { let _ = events_for(EVE, day)?; true }) == -32000
+        // Busy times of one calendar: the two events there, and not the one of the other calendar.
+        grant(.Contact, .Some(ann.clone()), .CalendarBusy, .Some(cal.clone()))?
+        assert busy_for(ANN, day)? == 2
+        assert code_of(try { let _ = events_for(ANN, day)?; true }) == -32000
+        assert code_of(try { let _ = busy_for(EVE, day)?; true }) == -32000
+        // Reading shows what it is, but never a private one.
+        grant(.Contacts, .None, .CalendarRead, .Some(cal.clone()))?
+        let seen = events_for(ANN, day)?
+        assert seen.len() == 1 && seen[0].title == "Board meeting"
+        assert code_of(try { let _ = events_for(EVE, day)?; true }) == -32000
+        // Blocked is out at once, also for what is open to anyone.
+        grant(.Anyone, .None, .CalendarBusy, .None)?
+        assert busy_for(EVE, day)? == 2
+        let c = store.get<comm.contacts.Contact>(ann)?
+        c.trust = .Blocked
+        let _ = store.set(c)?
+        assert code_of(try { let _ = busy_for(ANN, day)?; true }) == -32000
+    }
+}
+
+test "a free time is booked once, by who may, and only they can cancel it" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        open_test()?
+        let monday = a_monday()
+        let day = comm.calendar.Range { start_time: at(monday), end_time: at(monday + DAY) }
+        let cal = bobs_week(monday)?
+        let group = store.set(comm.contacts.Group { name: "Clients", description: "", member_sids: [(let_in(ANN, "", "Ann")?.sid ?? "").clone()] })?
+        let _ = let_in(EVE, "", "Eve")?
+        grant(.Group, .Some(group), .CalendarBook, .Some(cal.clone()))?
+        // Nine is taken by the meeting, ten by the dentist of the other calendar: eleven is left.
+        let free = slots_for(ANN, cal, day)?
+        assert free.len() == 1 && free[0].start_time.secs == monday + 11 * 3600
+        assert code_of(try { let _ = slots_for(EVE, cal, day)?; true }) == -32000
+        assert code_of(try { let _ = book_for(ANN, cal, monday + 9 * 3600)?; true }) == -32001
+        assert code_of(try { let _ = book_for(ANN, cal, monday + 11 * 3600 + 60)?; true }) == -32001
+        let b = book_for(ANN, cal, monday + 11 * 3600)?
+        assert b.title == "Talk with Bob: Ann"
+        assert book_for(ANN, cal, monday + 11 * 3600)?.event_sid == b.event_sid
+        assert slots_for(ANN, cal, day)?.len() == 0
+        assert due()?.len() == 1
+        assert !cancel_for(EVE, b.event_sid)?
+        assert cancel_for(ANN, b.event_sid)?
+        assert slots_for(ANN, cal, day)?.len() == 1
+        // Ann hears that it is off, and no longer that it is on.
+        let left = due()?
+        assert left.len() == 1 && left[0].kind == .InviteWithdraw
+    }
+}
+
+test "an invitation, the answer, another time, and that it is off" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        // This is Bob's Hero; Ann organizes.
+        open_test()?
+        let _ = let_in(ANN, "", "Ann")?
+        provide { rpcbin.Caller.Is(calls(ANN)), comm.guest.GuestApi.Live, comm.calendar.CalendarApi.Live } { ann_invites()? }
+        // Bob's answers wait for Ann's Hero.
+        assert due()?.len() == 1 && due()?[0].kind == .InviteReply && due()?[0].router_key == ANN
+    }
+}
+
+priv fn ann_invites() needs { std.sys.Clock, std.sys.Stdio, comm.guest.GuestApi, comm.calendar.CalendarApi } fails { rpcbin.Fault, sql.Error } {
+    provide { sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        open_test()?
+        let monday = a_monday()
+        let bob = let_in(BOB, "", "Bob")?
+        let sid = event(default_calendar()?, "Lunch", monday + 12 * 3600, false)?
+        let e = store.get<comm.calendar.Event>(sid)?
+        e.attendees = [comm.calendar.Attendee { contact_sid: bob.sid.clone(), router_key: BOB, name: "Bob", required: true, status: .Invited, note: "", booked: false }]
+        let _ = store.set(e)?
+        tell_guests(e)?
+        assert round()? == 1
+        let box = comm.calendar.CalendarApi.invite_box()?
+        assert box.len() == 1 && box[0].title == "Lunch" && box[0].status == .Invited
+        let day = comm.calendar.Range { start_time: at(monday), end_time: at(monday + DAY) }
+        assert comm.calendar.CalendarApi.busy_list(day)?.len() == 0
+        let _ = comm.calendar.CalendarApi.invite_answer(comm.calendar.InviteAnswerReq { invite_sid: (box[0].sid ?? "").clone(), status: .Accepted, note: "gladly" })?
+        assert comm.calendar.CalendarApi.busy_list(day)?.len() == 1
+        // What Bob's Hero then calls here.
+        assert reply_from(BOB, sid)?
+        assert !reply_from(EVE, sid)?
+        assert store.get<comm.calendar.Event>(sid)?.attendees[0].status == .Accepted
+        // Another time is another question.
+        e = store.get<comm.calendar.Event>(sid)?
+        e.start_time = at(monday + 13 * 3600)
+        e.end_time = at(monday + 14 * 3600)
+        let _ = store.set(e)?
+        tell_guests(e)?
+        assert round()? == 1
+        assert comm.calendar.CalendarApi.invite_box()?[0].status == .Invited
+        e.status = .Cancelled
+        let _ = store.set(e)?
+        tell_guests(e)?
+        assert round()? == 1
+        assert comm.calendar.CalendarApi.invite_box()?.len() == 0
+    }
+}
+
+priv fn reply_from(hero: str, event_sid: str) -> bool needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(calls(hero)) } { provide { comm.guest.GuestApi.Live } { comm.guest.GuestApi.invite_reply(comm.guest.InviteReply { event_sid: event_sid.clone(), status: .Accepted, note: "gladly" })? } }
+}
+
+test "of a group of contacts others see the cards, and never our notes" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        open_test()?
+        let eve = let_in(EVE, "", "Eve")?
+        eve.notes = "talks too much"
+        let _ = store.set(eve)?
+        let ann = (let_in(ANN, "", "Ann")?.sid ?? "").clone()
+        let group = store.set(comm.contacts.Group { name: "Team", description: "", member_sids: [(eve.sid ?? "").clone()] })?
+        grant(.Contact, .Some(ann), .ContactsRead, .Some(group))?
+        let cards = cards_for(ANN)?
+        assert cards.len() == 1 && cards[0].name == "Eve"
+        assert !std.json.encode(cards).contains("too much")
+        assert code_of(try { let _ = cards_for(EVE)?; true }) == -32000
+        let whole: bool = try { grant(.Contacts, .None, .ContactsRead, .None)?; false } catch { rpcbin.Fault { .. } => true }
+        assert whole
+    }
+}
+
+priv fn cards_for(hero: str) -> Vec<comm.guest.Card> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(calls(hero)) } { provide { comm.guest.GuestApi.Live } { comm.guest.GuestApi.contact_list()? } }
+}
+
+test "a Hero that calls for another person is not our contact" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        open_test()?
+        let ann = let_in(ANN, "1".repeat(40), "Ann")?
+        assert contact_with(ANN, "1".repeat(40))? is .Some(_)
+        assert contact_with(ANN, "")? is .Some(_)
+        assert contact_with(ANN, "2".repeat(40))? is .None
+        // The same person at another Hero is.
+        assert contact_with(BOB, "1".repeat(40))? is .Some(_)
+        ann.trashed = true
+        let _ = store.set(ann)?
+        assert contact_with(ANN, "")? is .None
+    }
+}

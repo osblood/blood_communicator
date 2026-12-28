@@ -1,0 +1,157 @@
+/// What other Heroes must still hear. A row says which row of ours goes to which Hero, and nothing more: the call is
+/// made from that row as it is at that moment. So a message that was changed twice while the other Hero was off is
+/// told once, as it is now. All these calls may be done twice without harm.
+namespace comm
+
+priv const GIVE_UP: i64 = 7 * 86400
+priv const LONGEST_PAUSE: i64 = 900
+priv const HELD_PAUSE: i64 = 120
+
+/// That Hero must hear of `item`. A row that waits already is replaced, so an answer to the old one cannot end the new one.
+pub fn queue(router_key: str, kind: comm.outbox.SendingKind, item: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    forget(router_key, kind, item)?
+    let time = at(now())
+    let _ = store.set(comm.outbox.Sending { router_key: router_key.clone(), kind, item_sid: item.clone(), state: .Waiting, since: time, attempts: 0, next_at: time, last_error: "" })?
+}
+
+pub fn forget(router_key: str, kind: comm.outbox.SendingKind, item: str) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    for s in store.having<comm.outbox.Sending>([store.word_cell("item_sid", item), store.word_cell("router_key", router_key), store.word_cell("kind", store.word(kind))])? { let _ = store.delete<comm.outbox.Sending>(s.sid ?? "")? }
+}
+
+/// What is due now, oldest first.
+pub fn due() -> Vec<comm.outbox.Sending> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let time = now()
+    let out: Vec<comm.outbox.Sending> = []
+    for s in store.all<comm.outbox.Sending>()? { if (s.state == .Waiting || s.state == .Held) && s.next_at.secs <= time { out.push(s.clone()) } }
+    out.sort_by({ a, b => a.since.secs.cmp(b.since.secs) })
+    out
+}
+
+pub enum Outcome { Done, Held(str), Refused(str), NotReached(str) }
+
+/// Makes the one call for `s` at the Hero whose `guest` is given. A row that is gone has nothing left to tell.
+pub fn tell(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, comm.guest.GuestApi } {
+    try { call(s)?; Outcome.Done } catch {
+        rpcbin.Fault { status, code, text, .. } => if status == 8 || status == 9 { Outcome.NotReached(text.clone()) } else {
+            match code {
+                -32000 => Outcome.Held(text.clone()),
+                -32602 => Outcome.Refused(text.clone()),
+                // Its router does not let us in, or it is another version: that can change.
+                _ => Outcome.NotReached(text.clone()),
+            }
+        },
+    }
+}
+
+priv fn call(s: comm.outbox.Sending) needs { sql.Db, store.Place, comm.guest.GuestApi } fails { rpcbin.Fault } {
+    match s.kind {
+        .Message => {
+            let .Some(m) = store.find<comm.messages.Message>(s.item_sid)? else { return () }
+            let (reply, reply_mine) = reply_of(m, s.router_key)?
+            let _ = comm.guest.GuestApi.message_put(comm.guest.MessagePut { message_sid: s.item_sid.clone(), text: m.text.clone(), sent_at: m.sent_at, edited_at: m.edited_at, deleted: m.deleted, reply_to_sid: reply, reply_mine })?
+        },
+        .MessageRead => {
+            let .Some(c) = store.find<comm.messages.Conversation>(s.item_sid)? else { return () }
+            let _ = comm.guest.GuestApi.message_read(c.read_at)?
+        },
+        .Invite => {
+            let .Some(e) = store.find<comm.calendar.Event>(s.item_sid)? else { return () }
+            if guest_place(e, s.router_key) is .None { return () }
+            let _ = comm.guest.GuestApi.invite_put(comm.guest.InvitePut {
+                event_sid: s.item_sid.clone(), title: e.title.clone(), description: e.description.clone(), place: e.place.clone(), start_time: e.start_time, end_time: e.end_time,
+                is_all_day: e.is_all_day, repeat: e.repeat.clone(),
+            })?
+        },
+        .InviteWithdraw => { let _ = comm.guest.GuestApi.invite_withdraw(s.item_sid)? },
+        .InviteReply => {
+            let .Some(i) = store.find<comm.calendar.Invite>(s.item_sid)? else { return () }
+            let _ = comm.guest.GuestApi.invite_reply(comm.guest.InviteReply { event_sid: i.event_sid.clone(), status: i.status, note: i.note.clone() })?
+        },
+    }
+}
+
+pub fn guest_place(e: comm.calendar.Event, router_key: str) -> Option<u64> {
+    for i in 0..e.attendees.len() { if e.attendees[i].router_key == router_key { return .Some(i) } }
+    .None
+}
+
+/// The message that `m` answers, by the sid it has over there or here.
+priv fn reply_of(m: comm.messages.Message, router_key: str) -> (Option<str>, bool) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let .Some(sid) = m.reply_to_sid else { return (.None, false) }
+    let .Some(r) = store.find<comm.messages.Message>(sid)? else { return (.None, false) }
+    if r.mine { return (.Some(sid.clone()), false) }
+    let start = "$router_key/"
+    if r.their_sid.starts_with(start) { (.Some(r.their_sid[start.len()..r.their_sid.len()].clone()), true) } else { (.None, false) }
+}
+
+/// Seconds until the next try.
+priv fn pause(attempts: u32) -> i64 {
+    let p: i64 = 5
+    for _ in 0..attempts { p *= 2; if p >= LONGEST_PAUSE { return LONGEST_PAUSE } }
+    p
+}
+
+/// Writes down how it went. Does nothing when the row was replaced meanwhile.
+pub fn settle(s: comm.outbox.Sending, outcome: Outcome) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let sid = s.sid ?? ""
+    let .Some(row) = store.find<comm.outbox.Sending>(sid)? else { return () }
+    let time = now()
+    let old = time - row.since.secs > GIVE_UP
+    match outcome {
+        .Done => { let _ = store.delete<comm.outbox.Sending>(sid)?; return mark(s, .Delivered)? },
+        .Held(why) => { row.state = if old { .Expired } else { .Held }; row.last_error = why.clone(); row.next_at = at(time + HELD_PAUSE) },
+        .Refused(why) => { row.state = .Refused; row.last_error = why.clone() },
+        .NotReached(why) => { row.state = if old { .Expired } else { .Waiting }; row.last_error = why.clone(); row.next_at = at(time + pause(row.attempts)) },
+    }
+    row.attempts += 1
+    let _ = store.set(row)?
+    mark(s, match row.state { .Held => .Held, .Refused | .Expired => .Refused, .Waiting => .Waiting })?
+}
+
+/// A message says itself how far it came.
+priv fn mark(s: comm.outbox.Sending, state: comm.messages.MessageState) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    if s.kind != .Message { return () }
+    let .Some(m) = store.find<comm.messages.Message>(s.item_sid)? else { return () }
+    if m.state == state { return () }
+    m.state = state
+    let _ = store.set(m)?
+}
+
+/// One round: tells what is due. A Hero that is not reached is left alone for the rest of the round.
+pub fn deliver() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.tasks.Tasks, Router } fails { rpcbin.Fault } {
+    let off: Vec<str> = []
+    for s in due()? {
+        let outcome = if off.contains(s.router_key) { Outcome.NotReached("the other Hero did not answer") } else { tell_at(s) }
+        if outcome is .NotReached(_) && !off.contains(s.router_key) { off.push(s.router_key.clone()) }
+        settle(s, outcome)?
+    }
+}
+
+priv fn tell_at(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, std.sys.Net, std.tasks.Tasks, Router } {
+    try { with_timeout(std.time.millis(PATIENCE_MS)) { visit(s)? } } catch {
+        std.tasks.Timeout => Outcome.NotReached("the other Hero did not answer in time"),
+        rpcbin.Fault { text, .. } => Outcome.NotReached(text.clone()),
+    }
+}
+
+priv fn visit(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, std.sys.Net, Router } fails { rpcbin.Fault } {
+    let peer = open_at(s.router_key)?
+    defer { close_at(peer) }
+    provide { comm.guest.GuestApi.Remote(peer) } { tell(s) }
+}
+
+/// Rounds until its task is cancelled. A round that fails is done again: nothing is lost, the rows are still there.
+pub fn keep_telling() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router } {
+    scope {
+        let until = std.tasks.scope_token()
+        while !until.wait_timeout(1000000000) {
+            try { deliver()? } catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("outbox: $text") }
+        }
+    }
+}
+
+test "the pause between two tries grows to a quarter of an hour" {
+    assert pause(0) == 5
+    assert pause(3) == 40
+    assert pause(40) == 900
+}

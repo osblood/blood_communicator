@@ -1,0 +1,10 @@
+/// The rules of `messages` that its schema cannot say.
+namespace comm.messages
+
+impl store.Rules for Conversation {}
+impl store.Rules for Message {
+    fn before(mut x: Self) fails { rpcbin.Fault } {
+        comm.at_most("text", x.text, comm.LONGEST_TEXT)?
+        if !x.deleted && store.is_blank(x.text) { fail store.refused("text: a message says something") }
+    }
+}

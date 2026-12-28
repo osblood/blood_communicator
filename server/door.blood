@@ -1,0 +1,95 @@
+/// The door: who calls from another Hero, and what they may do here. Everything the domain `guest` answers goes
+/// through this file.
+namespace comm
+
+/// Who calls. The router proved both keys; `contact` is who that is in our address book.
+pub struct Guest { pub router_key: str, pub user_key: str, pub contact: Option<comm.contacts.Contact> }
+
+/// The contact with these keys. The person counts before the Hero, and a Hero that calls for another person than
+/// the one in our address book is not that contact. When more than one fits, a blocked one wins.
+pub fn contact_with(router_key: str, user_key: str) -> Option<comm.contacts.Contact> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let found: Vec<comm.contacts.Contact> = []
+    if user_key.len() > 0 { found = store.having<comm.contacts.Contact>([store.word_cell("user_key", user_key)])? }
+    if router_key.len() > 0 {
+        for c in store.having<comm.contacts.Contact>([store.word_cell("router_key", router_key)])? {
+            if c.user_key.len() == 0 || user_key.len() == 0 || c.user_key == user_key { found.push(c.clone()) }
+        }
+    }
+    let best: Option<comm.contacts.Contact> = .None
+    for c in found {
+        if c.trust == .Blocked { return .Some(c.clone()) }
+        if c.trashed { continue }
+        if best is .None || c.trust == .Allowed { best = .Some(c.clone()) }
+    }
+    best
+}
+
+pub fn guest() -> Guest needs { sql.Db, store.Place, rpcbin.Caller } fails { rpcbin.Fault } {
+    let who = rpcbin.Caller.who()
+    let router_key = std.text.lower(who.router_key ?? "")
+    let user_key = std.text.lower(who.user_key ?? "")
+    let contact = contact_with(router_key, user_key)?
+    Guest { router_key, user_key, contact }
+}
+
+pub fn Guest.is_blocked(g: Guest) -> bool { if g.contact is .Some(c) { c.trust == .Blocked } else { false } }
+
+/// May write and invite.
+pub fn Guest.accepted(g: Guest) -> bool { if g.contact is .Some(c) { c.trust == .Allowed && !c.trashed } else { false } }
+
+/// The contact, or the error that says to ask first. Somebody blocked gets the same one.
+pub fn Guest.must_be_accepted(g: Guest) -> comm.contacts.Contact needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    if g.accepted() && g.contact is .Some(c) { return c.clone() }
+    let asked = false
+    if g.router_key.len() > 0 && !g.is_blocked() {
+        for r in store.having<comm.contacts.ContactRequest>([store.word_cell("router_key", g.router_key)])? { if r.status == .Pending { asked = true } }
+    }
+    fail rpcbin.declared(0, "you are not a contact here yet: ask with contact_ask", .Some(std.json.encode(comm.guest.NotAccepted { asked })))
+}
+
+/// The Hero that calls. What is told to us must come from one.
+pub fn Guest.hero(g: Guest) -> str fails { rpcbin.Fault } {
+    if g.router_key.len() == 0 { fail store.refused("only another Hero can call this") }
+    g.router_key.clone()
+}
+
+/// The grants that count for `contact` now, or for a stranger.
+pub fn grants_of(contact: Option<comm.contacts.Contact>) -> Vec<comm.access.Grant> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let good: Vec<comm.access.Grant> = []
+    let time = now()
+    let (sid, accepted) = match contact {
+        .Some(c) => { if c.trust == .Blocked { return good }; ((c.sid ?? "").clone(), c.trust == .Allowed && !c.trashed) },
+        .None => ("", false),
+    }
+    for g in store.all<comm.access.Grant>()? {
+        if g.ends_at is .Some(t) && t.secs <= time { continue }
+        let subject = (g.subject_sid ?? "").clone()
+        let counts = match g.subject_kind {
+            .Anyone => true,
+            .Contacts => accepted,
+            .Contact => accepted && subject == sid,
+            .Group => accepted && (if store.find<comm.contacts.Group>(subject)? is .Some(x) { x.member_sids.contains(sid) } else { false }),
+        }
+        if counts { good.push(g.clone()) }
+    }
+    good
+}
+
+/// Whether one right holds the other: who may read a calendar may also see when it is busy.
+priv fn holds(given: comm.access.Right, asked: comm.access.Right) -> bool { given == asked || (given == .CalendarRead && asked == .CalendarBusy) }
+
+/// Whether these grants give `right` on `item`. A grant without an item is for all of them.
+pub fn allows(grants: Vec<comm.access.Grant>, right: comm.access.Right, item: str) -> bool {
+    grants.any({ g => holds(g.right, right) && (g.item_sid is .None || (g.item_sid ?? "") == item) })
+}
+
+pub fn not_allowed(right: comm.access.Right) -> rpcbin.Fault {
+    rpcbin.declared(0, "you have no right `${store.word(right)}` here", .Some(std.json.encode(comm.guest.NotAllowed { right })))
+}
+
+/// The calendars on which these grants give `right`.
+pub fn calendars_with(grants: Vec<comm.access.Grant>, right: comm.access.Right) -> Vec<comm.calendar.Calendar> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let good: Vec<comm.calendar.Calendar> = []
+    for c in store.all<comm.calendar.Calendar>()? { if allows(grants, right, c.sid ?? "") { good.push(c.clone()) } }
+    good
+}

@@ -21,7 +21,6 @@ InvitePut = {
   end_time:    otime
   is_all_day:  bool
   repeat:      str
-  accepted:    bool   # the owner of this Hero booked it, so there is nothing to ask
 }
 
 InviteReply = {

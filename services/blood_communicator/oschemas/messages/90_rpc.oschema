@@ -11,7 +11,7 @@ MessageEditReq = {
   text:        str
 }
 
-MessageListReq = {
+MessageThreadReq = {
   conversation_sid: str
   before_sid?:      str  # ?=newest
   limit:            u32  # 0=50; max 200
@@ -34,7 +34,7 @@ service MessagesService {
   conversation_flags_set(flags: ConversationFlags) -> Conversation
 
   # ── messages ─────────────────────────────────────────────────────────────
-  message_list(req: MessageListReq)  -> [Message] @readonly                    # oldest first
+  message_thread(req: MessageThreadReq) -> [Message] @readonly                    # oldest first
   message_send(req: MessageSendReq)  -> Message
   message_edit(req: MessageEditReq)  -> Message                                # own only
   message_remove(message_sid: str)   -> Message                                # own only; gone on both sides

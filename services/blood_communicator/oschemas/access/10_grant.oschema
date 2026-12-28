@@ -9,7 +9,7 @@ Right = "calendar_busy" | "calendar_read" | "calendar_book" | "contacts_read"
 SubjectKind = "contact" | "group" | "contacts" | "anyone"
 
 # Grant [rootobject]
-# One right for one contact, group or all, on one thing. A trashed, blocked or unknown contact has none, but for anyone.
+# One right for one contact, group or all, on one thing. A blocked contact has none; a trashed or unknown one is a stranger.
 Grant = {
   subject_kind: SubjectKind @index
   subject_sid?: str @index            # Contact or Group; ?=contacts, anyone

@@ -1,0 +1,35 @@
+/// The rules of `calendar` that its schema cannot say.
+namespace comm.calendar
+
+impl store.Rules for Calendar {}
+impl store.Rules for Event {
+    fn before(mut x: Self) fails { rpcbin.Fault } {
+        comm.times_ok(x.start_time, x.end_time)?
+        comm.at_most("description", x.description, comm.LONGEST_TEXT)?
+        let _ = comm.repeat_of(x.repeat)?
+        if x.attendees.len() > 500 { fail store.refused("attendees: at most 500") }
+    }
+}
+impl store.Rules for Invite {
+    fn before(mut x: Self) fails { rpcbin.Fault } {
+        comm.times_ok(x.start_time, x.end_time)?
+        comm.at_most("title", x.title, 1000)?
+        comm.at_most("place", x.place, 1000)?
+        comm.at_most("description", x.description, comm.LONGEST_TEXT)?
+        comm.at_most("note", x.note, 4000)?
+        let _ = comm.repeat_of(x.repeat)?
+    }
+}
+impl store.Rules for BookingRule {
+    fn before(mut x: Self) fails { rpcbin.Fault } {
+        if x.minutes < 5 || x.minutes > 1440 { fail store.refused("minutes: 5 to 1440") }
+        if x.days_ahead < 1 || x.days_ahead > 366 { fail store.refused("days_ahead: 1 to 366") }
+        if x.notice_minutes > 527040 { fail store.refused("notice_minutes: at most 366 days") }
+        if x.utc_offset < -720 || x.utc_offset > 840 { fail store.refused("utc_offset: -720 to 840 minutes") }
+        if x.hours.len() > 50 { fail store.refused("hours: at most 50") }
+        for h in x.hours {
+            if h.weekday < 1 || h.weekday > 7 { fail store.refused("weekday: 1 is Monday, 7 is Sunday") }
+            if h.end_minute > 1440 || h.start_minute >= h.end_minute { fail store.refused("hours: start_minute before end_minute, at most 1440") }
+        }
+    }
+}

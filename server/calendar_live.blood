@@ -1,0 +1,61 @@
+/// What the domain `calendar` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace comm.calendar
+
+pub layer CalendarApi.Live: CalendarApi needs { sql.Db, store.Place, std.sys.Clock } {
+    fn event_save(event: Event) -> Event fails { rpcbin.Fault } {
+        let e = event.clone()
+        if e.calendar_sid.len() == 0 { e.calendar_sid = comm.default_calendar()? }
+        // Who is invited, and what they said, is not the caller's to write: event_invite and their own answer do that.
+        e.attendees = if e.sid is .Some(sid) { store.get<Event>(sid)?.attendees.clone() } else { [] }
+        let saved = store.put(e)?
+        comm.tell_guests(saved)?
+        saved
+    }
+    fn event_remove(event_sid: str) -> bool fails { rpcbin.Fault } {
+        let .Some(e) = store.find<Event>(event_sid)? else { return false }
+        for a in e.attendees { comm.tell_guest(e, a.router_key, false)? }
+        store.delete<Event>(event_sid)?
+    }
+    fn occurrence_list(range: Range) -> std.Vec<Occurrence> fails { rpcbin.Fault } {
+        comm.range_ok(range)?
+        comm.occurrences(range, .None)?
+    }
+    fn busy_list(range: Range) -> std.Vec<BusyBlock> fails { rpcbin.Fault } {
+        comm.range_ok(range)?
+        comm.busy(range, .None)?
+    }
+    fn event_invite(req: EventInviteReq) -> Event fails { rpcbin.Fault } {
+        let e = store.get<Event>(req.event_sid)?
+        if e.attendees.any({ a => (a.contact_sid ?? "") == req.contact_sid }) { return e }
+        let c = store.get<comm.contacts.Contact>(req.contact_sid)?
+        e.attendees.push(Attendee { contact_sid: .Some(req.contact_sid.clone()), router_key: c.router_key.clone(), name: c.display_name.clone(), required: req.required, status: .Invited, note: "", booked: false })
+        let saved = store.put(e)?
+        if saved.status == .Published { comm.tell_guest(saved, c.router_key, true)? }
+        saved
+    }
+    fn event_uninvite(req: EventGuestReq) -> Event fails { rpcbin.Fault } {
+        let e = store.get<Event>(req.event_sid)?
+        let left: Vec<Attendee> = []
+        for a in e.attendees { if (a.contact_sid ?? "") == req.contact_sid { comm.tell_guest(e, a.router_key, false)? } else { left.push(a.clone()) } }
+        e.attendees = left
+        store.put(e)?
+    }
+    fn invite_box() -> std.Vec<Invite> fails { rpcbin.Fault } {
+        let all: Vec<Invite> = []
+        for i in store.all<Invite>()? { if !i.withdrawn { all.push(i.clone()) } }
+        all.sort_by({ a, b =>
+            let (na, nb) = (a.status == .Invited, b.status == .Invited)
+            if na != nb { if na { std.Ordering.Less } else { std.Ordering.Greater } } else { a.start_time.secs.cmp(b.start_time.secs) }
+        })
+        all
+    }
+    fn invite_answer(req: InviteAnswerReq) -> Invite fails { rpcbin.Fault } {
+        let i = store.get<Invite>(req.invite_sid)?
+        if i.withdrawn { fail store.refused("this event is off") }
+        i.status = req.status
+        i.note = req.note.clone()
+        let saved = store.put(i)?
+        comm.queue(saved.router_key, .InviteReply, req.invite_sid)?
+        saved
+    }
+}

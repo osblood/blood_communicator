@@ -1,0 +1,35 @@
+/// Conversations, for the owner and for who writes to them.
+namespace comm
+
+pub fn conversation_with(contact_sid: str) -> comm.messages.Conversation needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let there = store.having<comm.messages.Conversation>([store.word_cell("contact_sid", contact_sid)])?
+    if there.len() > 0 { return there[0].clone() }
+    store.put(comm.messages.Conversation { contact_sid: contact_sid.clone(), last_at: at(0), last_preview: "", unread: 0, read_at: at(0), their_read_at: at(0), muted: false, pinned: false })?
+}
+
+/// The first line, at most 100 characters.
+pub fn preview(text: str) -> str {
+    let n: u64 = 0
+    let end: u64 = 0
+    while end < text.len() {
+        let b = text.byte(end)
+        // A byte of 128 to 191 goes on with the letter before it.
+        if b < 128 || b > 191 { if b == 10 || n == 100 { break }; n += 1 }
+        end += 1
+    }
+    text[0..end].clone()
+}
+
+/// Who a conversation is with, when they have a Hero.
+pub fn hero_of(contact_sid: str) -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let c = store.get<comm.contacts.Contact>(contact_sid)?
+    if c.router_key.len() == 0 { fail store.refused("${c.display_name} is not on a Hero: the contact has no router_key") }
+    c.router_key.clone()
+}
+
+test "a preview is one line, and never half a letter" {
+    assert preview("one\ntwo") == "one"
+    let long = ""
+    for _ in 0..150 { long.push("é") }
+    assert preview(long).len() == 200
+}

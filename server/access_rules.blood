@@ -1,0 +1,19 @@
+/// The rules of `access` that its schema cannot say.
+namespace comm.access
+
+impl store.Rules for Grant {
+    fn before(mut x: Self) fails { rpcbin.Fault } {
+        if x.subject_sid is .Some(s) && s.len() == 0 { x.subject_sid = .None }
+        if x.item_sid is .Some(s) && s.len() == 0 { x.item_sid = .None }
+        let named = x.subject_kind == .Contact || x.subject_kind == .Group
+        if named && x.subject_sid is .None { fail store.refused("subject_sid: say which ${store.word(x.subject_kind)}") }
+        if !named && x.subject_sid is .Some(_) { fail store.refused("subject_sid: none for `${store.word(x.subject_kind)}`") }
+        // All contacts at once is never given by leaving something out.
+        if x.right == .ContactsRead && x.item_sid is .None { fail store.refused("item_sid: say which group of contacts they may see") }
+    }
+    /// The same right twice is one grant.
+    fn same(x: Self) -> Vec<store.Cell> { [store.word_cell("subject_kind", store.word(x.subject_kind)), store.word_cell("right", store.word(x.right))] }
+    fn is_same(x: Self, other: Self) -> bool {
+        (x.subject_sid ?? "") == (other.subject_sid ?? "") && (x.item_sid ?? "") == (other.item_sid ?? "") && x.ends_at == other.ends_at
+    }
+}

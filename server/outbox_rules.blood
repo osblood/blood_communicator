@@ -1,0 +1,4 @@
+/// The rules of `outbox` that its schema cannot say.
+namespace comm.outbox
+
+impl store.Rules for Sending {}

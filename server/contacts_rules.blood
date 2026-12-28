@@ -1,0 +1,42 @@
+/// The rules of `contacts` that its schema cannot say.
+namespace comm.contacts
+
+/// The name to show, from what there is.
+priv fn name_of(c: Contact) -> str {
+    let full = std.text.trim("${std.text.trim(c.first_name)} ${std.text.trim(c.last_name)}")
+    if full.len() > 0 { return full.clone() }
+    if c.ledger_name.len() > 0 { return c.ledger_name.clone() }
+    if c.emails.len() > 0 && c.emails[0].value.len() > 0 { return c.emails[0].value.clone() }
+    c.display_name.clone()
+}
+
+impl store.Rules for Contact {
+    fn before(mut x: Self) fails { rpcbin.Fault } {
+        x.router_key = comm.key_of("router_key", x.router_key, 64)?
+        x.user_key = comm.key_of("user_key", x.user_key, 40)?
+        x.ledger_name = std.text.lower(std.text.trim(x.ledger_name)).clone()
+        x.display_name = name_of(x)
+        if store.is_blank(x.display_name) { fail store.refused("a contact needs a name, an email address or a ledger name") }
+    }
+}
+
+impl store.Rules for Group {}
+
+impl store.Rules for ContactRequest {
+    fn before(mut x: Self) fails { rpcbin.Fault } {
+        comm.at_most("name", x.name, 200)?
+        comm.at_most("note", x.note, 1000)?
+    }
+}
+
+impl store.Rules for Profile {}
+
+test "a contact gets a name from what there is, and keys in small letters" {
+    let c = Contact { first_name: " Ann ", last_name: "", display_name: "x", router_key: "", user_key: "", ledger_name: "", trust: .Unknown, org: "", title: "", emails: [], phones: [], city: "", country: "", birthday: "", tags: [], notes: "", is_favorite: false, trashed: false }
+    store.Rules.before(mut c)?
+    assert c.display_name == "Ann"
+    c.first_name = ""
+    c.ledger_name = "Ann14.X"
+    store.Rules.before(mut c)?
+    assert c.display_name == "ann14.x"
+}

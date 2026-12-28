@@ -1,0 +1,78 @@
+/// What the domain `contacts` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace comm.contacts
+
+pub layer ContactsApi.Live: ContactsApi needs { sql.Db, store.Place, std.sys.Clock } {
+    fn contact_search(req: ContactSearchReq) -> std.Vec<Contact> fails { rpcbin.Fault } {
+        let query = std.text.lower(std.text.trim(req.query))
+        let members: Option<Vec<str>> = if req.group_sid is .Some(g) { .Some(store.get<Group>(g)?.member_sids.clone()) } else { .None }
+        let found: Vec<Contact> = []
+        for c in store.all<Contact>()? {
+            if c.trashed || (req.favorites_only && !c.is_favorite) { continue }
+            if members is .Some(m) && !m.contains(c.sid ?? "") { continue }
+            if req.tag is .Some(t) && !c.tags.contains(t) { continue }
+            if query.len() == 0 || has(c, query) { found.push(c.clone()) }
+        }
+        found.sort_by({ a, b => if a.is_favorite != b.is_favorite { if a.is_favorite { std.Ordering.Less } else { std.Ordering.Greater } } else { std.text.lower(a.display_name).cmp(std.text.lower(b.display_name)) } })
+        found
+    }
+    fn contact_trust_set(req: ContactTrustReq) -> Contact fails { rpcbin.Fault } {
+        let c = store.get<Contact>(req.contact_sid)?
+        c.trust = req.trust
+        store.put(c)?
+    }
+    fn contact_trash(contact_sid: str) -> bool fails { rpcbin.Fault } { set_trashed(contact_sid, true)? }
+    fn contact_restore(contact_sid: str) -> bool fails { rpcbin.Fault } { set_trashed(contact_sid, false)? }
+    fn group_member_add(req: GroupMemberReq) -> Group fails { rpcbin.Fault } {
+        let g = store.get<Group>(req.group_sid)?
+        if g.member_sids.contains(req.contact_sid) { return g }
+        g.member_sids.push(req.contact_sid.clone())
+        store.put(g)?
+    }
+    fn group_member_remove(req: GroupMemberReq) -> Group fails { rpcbin.Fault } {
+        let g = store.get<Group>(req.group_sid)?
+        let left: Vec<str> = []
+        for m in g.member_sids { if m != req.contact_sid { left.push(m.clone()) } }
+        g.member_sids = left
+        store.put(g)?
+    }
+    fn request_box() -> std.Vec<ContactRequest> fails { rpcbin.Fault } {
+        let all = store.all<ContactRequest>()?
+        all.sort_by({ a, b =>
+            let (pa, pb) = (a.status == .Pending, b.status == .Pending)
+            if pa != pb { if pa { std.Ordering.Less } else { std.Ordering.Greater } } else if pa { a.received_at.secs.cmp(b.received_at.secs) } else { b.received_at.secs.cmp(a.received_at.secs) }
+        })
+        all
+    }
+    fn request_accept(request_sid: str) -> Contact fails { rpcbin.Fault } {
+        let r = store.get<ContactRequest>(request_sid)?
+        let contact = comm.let_in(r.router_key, r.user_key, r.name)?
+        r.status = .Accepted
+        r.handled_at = .Some(comm.at(comm.now()))
+        let _ = store.set(r)?
+        contact
+    }
+    fn request_decline(request_sid: str) -> ContactRequest fails { rpcbin.Fault } {
+        let r = store.get<ContactRequest>(request_sid)?
+        r.status = .Declined
+        r.handled_at = .Some(comm.at(comm.now()))
+        store.put(r)?
+    }
+    fn profile_mine() -> Profile fails { rpcbin.Fault } { comm.profile()? }
+    fn profile_save(profile: Profile) -> Profile fails { rpcbin.Fault } {
+        let p = profile.clone()
+        p.sid = comm.profile()?.sid.clone()
+        store.put(p)?
+    }
+}
+
+priv fn has(c: Contact, query: str) -> bool {
+    std.text.lower("${c.display_name}\n${c.org}\n${c.title}\n${c.ledger_name}\n${c.city}").contains(query) || c.emails.any({ e => std.text.lower(e.value).contains(query) })
+}
+
+priv fn set_trashed(contact_sid: str, trashed: bool) -> bool needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let c = store.get<Contact>(contact_sid)?
+    if c.trashed == trashed { return false }
+    c.trashed = trashed
+    let _ = store.set(c)?
+    true
+}

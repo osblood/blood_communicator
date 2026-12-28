@@ -1,0 +1,106 @@
+/// What the domain `messages` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace comm.messages
+
+pub layer MessagesApi.Live: MessagesApi needs { sql.Db, store.Place, std.sys.Clock } {
+    fn conversation_inbox() -> std.Vec<Conversation> fails { rpcbin.Fault } {
+        let all = store.all<Conversation>()?
+        all.sort_by({ a, b => if a.pinned != b.pinned { if a.pinned { std.Ordering.Less } else { std.Ordering.Greater } } else { b.last_at.secs.cmp(a.last_at.secs) } })
+        all
+    }
+    fn conversation_open(contact_sid: str) -> Conversation fails { rpcbin.Fault } {
+        let _ = store.get<comm.contacts.Contact>(contact_sid)?
+        comm.conversation_with(contact_sid)?
+    }
+    fn conversation_mark_read(conversation_sid: str) -> Conversation fails { rpcbin.Fault } {
+        let c = store.get<Conversation>(conversation_sid)?
+        let newest = c.read_at.secs
+        for m in in_conversation(conversation_sid)? { if !m.mine && m.sent_at.secs > newest { newest = m.sent_at.secs } }
+        if c.unread == 0 && newest == c.read_at.secs { return c }
+        c.unread = 0
+        c.read_at = comm.at(newest)
+        let saved = store.put(c)?
+        let to = store.get<comm.contacts.Contact>(saved.contact_sid)?.router_key.clone()
+        if to.len() > 0 { comm.queue(to, .MessageRead, conversation_sid)? }
+        saved
+    }
+    fn conversation_flags_set(flags: ConversationFlags) -> Conversation fails { rpcbin.Fault } {
+        let c = store.get<Conversation>(flags.conversation_sid)?
+        c.muted = flags.muted
+        c.pinned = flags.pinned
+        store.put(c)?
+    }
+    fn message_thread(req: MessageThreadReq) -> std.Vec<Message> fails { rpcbin.Fault } {
+        let _ = store.get<Conversation>(req.conversation_sid)?
+        let all = in_conversation(req.conversation_sid)?
+        let end = all.len()
+        if req.before_sid is .Some(sid) {
+            let place: Option<u64> = .None
+            for i in 0..all.len() { if (all[i].sid ?? "") == sid { place = .Some(i) } }
+            let .Some(i) = place else { fail comm.missing("message `$sid`") }
+            end = i
+        }
+        let most = if req.limit == 0 { 50 } else if req.limit > 200 { 200 } else { req.limit.to_u64() }
+        let out: Vec<Message> = []
+        for i in (if end > most { end - most } else { 0 })..end { out.push(all[i].clone()) }
+        out
+    }
+    fn message_send(req: MessageSendReq) -> Message fails { rpcbin.Fault } {
+        let to = comm.hero_of(req.contact_sid)?
+        let c = comm.conversation_with(req.contact_sid)?
+        let sid = (c.sid ?? "").clone()
+        if req.reply_to_sid is .Some(r) && store.get<Message>(r)?.conversation_sid != sid { fail store.refused("reply_to_sid: a message of another conversation") }
+        let m = store.put(Message { conversation_sid: sid, mine: true, text: req.text.clone(), sent_at: comm.at(comm.now()), state: .Waiting, their_sid: "", reply_to_sid: req.reply_to_sid.clone(), edited_at: .None, deleted: false })?
+        c.last_at = m.sent_at
+        c.last_preview = comm.preview(m.text)
+        let _ = store.set(c)?
+        comm.queue(to, .Message, m.sid ?? "")?
+        m
+    }
+    fn message_edit(req: MessageEditReq) -> Message fails { rpcbin.Fault } {
+        let m = own(req.message_sid)?
+        m.text = req.text.clone()
+        m.edited_at = .Some(comm.at(comm.now()))
+        changed(m)?
+    }
+    fn message_remove(message_sid: str) -> Message fails { rpcbin.Fault } {
+        let m = own(message_sid)?
+        m.text = ""
+        m.deleted = true
+        changed(m)?
+    }
+    fn message_search(text: str) -> std.Vec<Message> fails { rpcbin.Fault } {
+        let query = std.text.lower(std.text.trim(text))
+        let found: Vec<Message> = []
+        if query.len() == 0 { return found }
+        for m in store.all<Message>()? { if std.text.lower(m.text).contains(query) { found.push(m.clone()) } }
+        found.sort_by({ a, b => b.sent_at.secs.cmp(a.sent_at.secs) })
+        let out: Vec<Message> = []
+        for m in found { if out.len() < 200 { out.push(m.clone()) } }
+        out
+    }
+}
+
+/// All messages of a conversation, oldest first.
+priv fn in_conversation(sid: str) -> Vec<Message> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all = store.having<Message>([store.word_cell("conversation_sid", sid)])?
+    all.sort_by({ a, b => if a.sent_at.secs != b.sent_at.secs { a.sent_at.secs.cmp(b.sent_at.secs) } else { (rpcbin.number_of(a.sid ?? "") ?? 0).cmp(rpcbin.number_of(b.sid ?? "") ?? 0) } })
+    all
+}
+
+priv fn own(sid: str) -> Message needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let m = store.get<Message>(sid)?
+    if !m.mine { fail store.refused("only your own messages can be changed") }
+    if m.deleted { fail store.refused("this message is deleted") }
+    m
+}
+
+/// Stores a changed message, and lets the other Hero know.
+priv fn changed(m: Message) -> Message needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let x = m.clone()
+    let c = store.get<Conversation>(m.conversation_sid)?
+    let to = comm.hero_of(c.contact_sid)?
+    x.state = .Waiting
+    let saved = store.put(x)?
+    comm.queue(to, .Message, saved.sid ?? "")?
+    saved
+}

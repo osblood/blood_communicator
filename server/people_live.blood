@@ -1,0 +1,54 @@
+/// What the domain `people` does: the methods of `guest`, at the Hero of a contact. This file is yours: `oschema`
+/// made it once, and never writes it again.
+///
+/// No transaction is open while another Hero is asked: see `App` in main.blood.
+namespace comm.people
+
+pub layer PeopleApi.Live: PeopleApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.tasks.Tasks, comm.Router } {
+    fn person_ask(req: PersonAskReq) -> comm.contacts.RequestStatus fails { rpcbin.Fault } {
+        let hero = comm.key_of("router_key", req.router_key, 64)?
+        let person = comm.key_of("user_key", req.user_key, 40)?
+        if hero.len() == 0 { fail store.refused("router_key: say which Hero") }
+        let _ = comm.let_in(hero, person, req.name)?
+        let ask = comm.guest.ContactAsk { name: comm.owner_name()?, note: req.note.clone() }
+        try { with_timeout(std.time.millis(comm.PATIENCE_MS)) { let p = comm.open_at(hero)?; defer { comm.close_at(p) }; provide { comm.guest.GuestApi.Remote(p) } { comm.guest.GuestApi.contact_ask(ask)? } } } catch { std.tasks.Timeout => fail comm.no_answer(), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+    fn person_rights(contact_sid: str) -> comm.guest.Visitor fails { rpcbin.Fault } {
+        let hero = comm.hero_of(contact_sid)?
+        try { with_timeout(std.time.millis(comm.PATIENCE_MS)) { let p = comm.open_at(hero)?; defer { comm.close_at(p) }; provide { comm.guest.GuestApi.Remote(p) } { comm.guest.GuestApi.visitor_whoami()? } } } catch { std.tasks.Timeout => fail comm.no_answer(), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+    fn person_card(contact_sid: str) -> comm.guest.Card fails { rpcbin.Fault } {
+        let hero = comm.hero_of(contact_sid)?
+        try { with_timeout(std.time.millis(comm.PATIENCE_MS)) { let p = comm.open_at(hero)?; defer { comm.close_at(p) }; provide { comm.guest.GuestApi.Remote(p) } { comm.guest.GuestApi.card_get()? } } } catch { std.tasks.Timeout => fail comm.no_answer(), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+    fn person_calendars(contact_sid: str) -> std.Vec<comm.guest.SharedCalendar> fails { rpcbin.Fault } {
+        let hero = comm.hero_of(contact_sid)?
+        try { with_timeout(std.time.millis(comm.PATIENCE_MS)) { let p = comm.open_at(hero)?; defer { comm.close_at(p) }; provide { comm.guest.GuestApi.Remote(p) } { comm.guest.GuestApi.calendar_list()? } } } catch { std.tasks.Timeout => fail comm.no_answer(), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+    fn person_busy(req: PersonRange) -> std.Vec<comm.calendar.BusyBlock> fails { rpcbin.Fault } {
+        let hero = comm.hero_of(req.contact_sid)?
+        try { with_timeout(std.time.millis(comm.PATIENCE_MS)) { let p = comm.open_at(hero)?; defer { comm.close_at(p) }; provide { comm.guest.GuestApi.Remote(p) } { comm.guest.GuestApi.busy_list(req.range)? } } } catch { std.tasks.Timeout => fail comm.no_answer(), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+    fn person_events(req: PersonRange) -> std.Vec<comm.guest.SharedEvent> fails { rpcbin.Fault } {
+        let hero = comm.hero_of(req.contact_sid)?
+        try { with_timeout(std.time.millis(comm.PATIENCE_MS)) { let p = comm.open_at(hero)?; defer { comm.close_at(p) }; provide { comm.guest.GuestApi.Remote(p) } { comm.guest.GuestApi.event_list(req.range)? } } } catch { std.tasks.Timeout => fail comm.no_answer(), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+    fn person_slots(req: PersonSlots) -> std.Vec<comm.guest.Slot> fails { rpcbin.Fault } {
+        let hero = comm.hero_of(req.contact_sid)?
+        try { with_timeout(std.time.millis(comm.PATIENCE_MS)) { let p = comm.open_at(hero)?; defer { comm.close_at(p) }; provide { comm.guest.GuestApi.Remote(p) } { comm.guest.GuestApi.slot_list(req.question)? } } } catch { std.tasks.Timeout => fail comm.no_answer(), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+    fn person_book(req: PersonBook) -> comm.guest.Booking fails { rpcbin.Fault } {
+        let hero = comm.hero_of(req.contact_sid)?
+        let booked = try { with_timeout(std.time.millis(comm.PATIENCE_MS)) { let p = comm.open_at(hero)?; defer { comm.close_at(p) }; provide { comm.guest.GuestApi.Remote(p) } { comm.guest.GuestApi.event_book(req.book)? } } } catch { std.tasks.Timeout => fail comm.no_answer(), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+        comm.note_booking(hero, req.contact_sid, booked)?
+        booked
+    }
+    fn person_booking_cancel(req: PersonBooking) -> bool fails { rpcbin.Fault } {
+        let hero = comm.hero_of(req.contact_sid)?
+        try { with_timeout(std.time.millis(comm.PATIENCE_MS)) { let p = comm.open_at(hero)?; defer { comm.close_at(p) }; provide { comm.guest.GuestApi.Remote(p) } { comm.guest.GuestApi.booking_cancel(req.event_sid)? } } } catch { std.tasks.Timeout => fail comm.no_answer(), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+    fn person_contacts(contact_sid: str) -> std.Vec<comm.guest.Card> fails { rpcbin.Fault } {
+        let hero = comm.hero_of(contact_sid)?
+        try { with_timeout(std.time.millis(comm.PATIENCE_MS)) { let p = comm.open_at(hero)?; defer { comm.close_at(p) }; provide { comm.guest.GuestApi.Remote(p) } { comm.guest.GuestApi.contact_list()? } } } catch { std.tasks.Timeout => fail comm.no_answer(), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    }
+}

@@ -1,0 +1,112 @@
+/// When the owner is busy, and what is free to book.
+namespace comm
+
+priv const MOST_SLOTS: u64 = 500
+
+pub fn range_ok(range: comm.calendar.Range) fails { rpcbin.Fault } { times_ok(range.start_time, range.end_time)? }
+
+/// The calendar where new events and invitations go: the default one, else the first, else one is made.
+pub fn default_calendar() -> str needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let all = store.all<comm.calendar.Calendar>()?
+    for c in all { if c.is_default { return (c.sid ?? "").clone() } }
+    if all.len() > 0 { return (all[0].sid ?? "").clone() }
+    store.set(comm.calendar.Calendar { name: "Calendar", description: "", color: "", is_default: true })?
+}
+
+/// The same, without making one.
+priv fn default_there() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all = store.all<comm.calendar.Calendar>()?
+    for c in all { if c.is_default { return (c.sid ?? "").clone() } }
+    if all.len() > 0 { (all[0].sid ?? "").clone() } else { "" }
+}
+
+/// All that happens in the range, by start. `within`: only these calendars; an invitation is in the default one.
+pub fn occurrences(range: comm.calendar.Range, within: Option<Vec<str>>) -> Vec<comm.calendar.Occurrence> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let (from, to) = (range.start_time.secs, range.end_time.secs)
+    let out: Vec<comm.calendar.Occurrence> = []
+    for e in store.all<comm.calendar.Event>()? {
+        if within is .Some(only) && !only.contains(e.calendar_sid) { continue }
+        for t in times(e.start_time.secs, e.end_time.secs, e.repeat, from, to)? { out.push(comm.calendar.Occurrence { start_time: at(t.0), end_time: at(t.1), event: .Some(e.clone()), invite: .None }) }
+    }
+    let shown = if within is .Some(only) { only.contains(default_there()?) } else { true }
+    if shown {
+        for i in store.all<comm.calendar.Invite>()? {
+            if i.withdrawn || (i.status != .Accepted && i.status != .Tentative) { continue }
+            for t in times(i.start_time.secs, i.end_time.secs, i.repeat, from, to)? { out.push(comm.calendar.Occurrence { start_time: at(t.0), end_time: at(t.1), event: .None, invite: .Some(i.clone()) }) }
+        }
+    }
+    out.sort_by({ a, b => a.start_time.secs.cmp(b.start_time.secs) })
+    out
+}
+
+/// When the owner is busy, cut to the range: times only.
+pub fn busy(range: comm.calendar.Range, within: Option<Vec<str>>) -> Vec<comm.calendar.BusyBlock> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let blocks: Vec<(i64, i64)> = []
+    for o in occurrences(range, within)? {
+        if o.event is .Some(e) && (e.show_free || e.status != .Published) { continue }
+        let s = if o.start_time.secs < range.start_time.secs { range.start_time.secs } else { o.start_time.secs }
+        let e = if o.end_time.secs > range.end_time.secs { range.end_time.secs } else { o.end_time.secs }
+        if e > s { blocks.push((s, e)) }
+    }
+    let out: Vec<comm.calendar.BusyBlock> = []
+    for b in joined(blocks) { out.push(comm.calendar.BusyBlock { start_time: at(b.0), end_time: at(b.1) }) }
+    out
+}
+
+pub fn booking_rule(calendar_sid: str) -> Option<comm.calendar.BookingRule> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    for r in store.having<comm.calendar.BookingRule>([store.word_cell("calendar_sid", calendar_sid)])? { if r.enabled { return .Some(r.clone()) } }
+    .None
+}
+
+/// The free times of a rule within the range. What is busy on any calendar is not free: the owner is one person.
+pub fn slots(rule: comm.calendar.BookingRule, range: comm.calendar.Range) -> Vec<comm.guest.Slot> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let out: Vec<comm.guest.Slot> = []
+    let (offset, long) = (rule.utc_offset.to_i64() * MINUTE, rule.minutes.to_i64() * MINUTE)
+    let soonest = now() + rule.notice_minutes.to_i64() * MINUTE
+    let latest = now() + rule.days_ahead.to_i64() * DAY
+    let from = if range.start_time.secs > soonest { range.start_time.secs } else { soonest }
+    let to = if range.end_time.secs < latest + long { range.end_time.secs } else { latest + long }
+    if to <= from { return out }
+    let taken = busy(comm.calendar.Range { start_time: at(from), end_time: at(to) }, .None)?
+    let hours = rule.hours.clone()
+    hours.sort_by({ a, b => a.start_minute.cmp(b.start_minute) })
+    for day in (from + offset) / DAY..(to + offset) / DAY + 1 {
+        for h in hours {
+            if h.weekday.to_i64() != weekday(day) + 1 { continue }
+            let s = day * DAY + h.start_minute.to_i64() * MINUTE - offset
+            let close = day * DAY + h.end_minute.to_i64() * MINUTE - offset
+            while s + long <= close {
+                let e = s + long
+                if s >= from && e <= to && !taken.any({ b => b.start_time.secs < e && b.end_time.secs > s }) {
+                    out.push(comm.guest.Slot { start_time: at(s), end_time: at(e) })
+                    if out.len() == MOST_SLOTS { return out }
+                }
+                s = e
+            }
+        }
+    }
+    out
+}
+
+/// Tells each guest on another Hero of the event as it is now: an invitation, or that it is off.
+pub fn tell_guests(event: comm.calendar.Event) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    for a in event.attendees { tell_guest(event, a.router_key, event.status == .Published)? }
+}
+
+pub fn tell_guest(event: comm.calendar.Event, router_key: str, invited: bool) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    if router_key.len() == 0 { return () }
+    let sid = event.sid ?? ""
+    forget(router_key, if invited { .InviteWithdraw } else { .Invite }, sid)?
+    queue(router_key, if invited { .Invite } else { .InviteWithdraw }, sid)?
+}
+
+/// A time that the owner took at another Hero, in the calendar here. That Hero also sends it as an invitation, before
+/// or after this; it is one row, and only from here can it be accepted.
+pub fn note_booking(hero: str, contact_sid: str, b: comm.guest.Booking) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let there = store.having<comm.calendar.Invite>([store.word_cell("event_sid", b.event_sid), store.word_cell("router_key", hero)])?
+    let i = if there.len() > 0 { there[0].clone() } else {
+        comm.calendar.Invite { router_key: hero.clone(), event_sid: b.event_sid.clone(), contact_sid: .Some(contact_sid.clone()), title: b.title.clone(), description: "", place: "", start_time: b.start_time, end_time: b.end_time, is_all_day: false, repeat: "", status: .Accepted, note: "", withdrawn: false }
+    }
+    i.status = .Accepted
+    let _ = store.set(i)?
+}

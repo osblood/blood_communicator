@@ -1,0 +1,239 @@
+/// What the domain `guest` does: all that another Hero can call. Each method starts at the door (door.blood), and
+/// answers with types made for guests, never with a stored row.
+namespace comm.guest
+
+priv const MOST_REQUESTS: u64 = 500
+priv const MOST_BOOKINGS: u64 = 20
+
+pub layer GuestApi.Live: GuestApi needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Caller } {
+    fn visitor_whoami() -> Visitor fails { rpcbin.Fault } {
+        let g = comm.guest()?
+        let rights: Vec<comm.access.Right> = []
+        for x in comm.grants_of(g.contact)? { if !rights.contains(x.right) { rights.push(x.right) } }
+        Visitor { router_key: g.router_key.clone(), user_key: g.user_key.clone(), accepted: g.accepted(), rights }
+    }
+    fn contact_ask(ask: ContactAsk) -> comm.contacts.RequestStatus fails { rpcbin.Fault } {
+        let g = comm.guest()?
+        let hero = g.hero()?
+        if g.accepted() { return .Accepted }
+        // Somebody blocked hears what every stranger hears, and nothing is kept.
+        if g.is_blocked() { return .Pending }
+        let there = store.having<comm.contacts.ContactRequest>([store.word_cell("router_key", hero)])?
+        if there.len() > 0 {
+            let r = there[0].clone()
+            if r.status != .Accepted { return r.status }
+            // Let in once, and no contact any more: that is asking again.
+            r.status = .Pending
+            r.handled_at = .None
+            let _ = store.set(r)?
+            return .Pending
+        }
+        if store.having<comm.contacts.ContactRequest>([store.word_cell("status", "pending")])?.len() >= MOST_REQUESTS { fail store.refused("too many requests wait here: try again later") }
+        let _ = store.set(comm.contacts.ContactRequest { router_key: hero, user_key: g.user_key.clone(), name: ask.name.clone(), note: ask.note.clone(), status: .Pending, received_at: comm.at(comm.now()), handled_at: .None })?
+        .Pending
+    }
+    fn card_get() -> Card fails { rpcbin.Fault } {
+        let g = comm.guest()?
+        let _ = g.must_be_accepted()?
+        let p = comm.profile()?
+        Card { name: comm.owner_name()?, description: p.description.clone(), org: p.org.clone(), emails: p.emails.clone(), phones: p.phones.clone() }
+    }
+
+    fn calendar_list() -> std.Vec<SharedCalendar> fails { rpcbin.Fault } {
+        let grants = comm.grants_of(comm.guest()?.contact)?
+        let out: Vec<SharedCalendar> = []
+        for c in store.all<comm.calendar.Calendar>()? {
+            let sid = (c.sid ?? "").clone()
+            let readable = comm.allows(grants, .CalendarRead, sid)
+            let bookable = comm.allows(grants, .CalendarBook, sid) && comm.booking_rule(sid)? is .Some(_)
+            if readable || bookable || comm.allows(grants, .CalendarBusy, sid) { out.push(SharedCalendar { calendar_sid: sid, name: c.name.clone(), readable, bookable }) }
+        }
+        out
+    }
+    fn busy_list(range: comm.calendar.Range) -> std.Vec<comm.calendar.BusyBlock> fails { rpcbin.Fault } {
+        let which = calendars(.CalendarBusy)?
+        comm.range_ok(range)?
+        comm.busy(range, .Some(which))?
+    }
+    fn event_list(range: comm.calendar.Range) -> std.Vec<SharedEvent> fails { rpcbin.Fault } {
+        let which = calendars(.CalendarRead)?
+        comm.range_ok(range)?
+        let out: Vec<SharedEvent> = []
+        for o in comm.occurrences(range, .Some(which))? {
+            // An invitation is of its organizer: here it only counts as busy.
+            let .Some(e) = o.event else { continue }
+            if e.private || e.status != .Published { continue }
+            out.push(SharedEvent { calendar_sid: e.calendar_sid.clone(), title: e.title.clone(), description: e.description.clone(), place: e.place.clone(), start_time: o.start_time, end_time: o.end_time, is_all_day: e.is_all_day })
+        }
+        out
+    }
+    fn slot_list(question: SlotQuestion) -> std.Vec<Slot> fails { rpcbin.Fault } {
+        let rule = bookable(question.calendar_sid)?
+        comm.range_ok(question.range)?
+        comm.slots(rule, question.range)?
+    }
+    fn event_book(book: EventBook) -> Booking fails { rpcbin.Fault } {
+        let g = comm.guest()?
+        let hero = g.hero()?
+        let rule = bookable(book.calendar_sid)?
+        comm.at_most("name", book.name, 200)?
+        comm.at_most("note", book.note, 4000)?
+        let end = comm.at(book.start_time.secs + rule.minutes.to_i64() * comm.MINUTE)
+        comm.times_ok(book.start_time, end)?
+        let open: u64 = 0
+        for e in store.all<comm.calendar.Event>()? {
+            if e.status != .Published || !is_booked_by(e, hero) { continue }
+            // The same call twice is one booking.
+            if e.start_time == book.start_time && e.calendar_sid == book.calendar_sid { return booking(e) }
+            if e.start_time.secs > comm.now() { open += 1 }
+        }
+        if open >= MOST_BOOKINGS { fail store.refused("you have $MOST_BOOKINGS bookings here already") }
+        let free = comm.slots(rule, comm.calendar.Range { start_time: book.start_time, end_time: end })?
+        if !free.any({ s => s.start_time == book.start_time }) { fail rpcbin.declared(1, "this time is not free", .Some(std.json.encode(SlotTaken { start_time: book.start_time }))) }
+        let contact_sid: Option<str> = if g.contact is .Some(c) { c.sid.clone() } else { .None }
+        let name = if g.contact is .Some(c) { c.display_name.clone() } else if store.is_blank(book.name) { "Hero ${hero[0..16]}" } else { book.name.clone() }
+        let e = store.put(comm.calendar.Event {
+            title: "${rule.title}: $name", description: book.note.clone(), place: "", start_time: book.start_time, end_time: end, is_all_day: false, status: .Published, calendar_sid: book.calendar_sid.clone(),
+            private: false, show_free: false, repeat: "", tags: [],
+            attendees: [comm.calendar.Attendee { contact_sid, router_key: hero, name, required: true, status: .Accepted, note: "", booked: true, answered_at: .Some(comm.at(comm.now())) }],
+        })?
+        comm.tell_guests(e)?
+        booking(e)
+    }
+    fn booking_cancel(event_sid: str) -> bool fails { rpcbin.Fault } {
+        let hero = comm.guest()?.hero()?
+        let .Some(e) = store.find<comm.calendar.Event>(event_sid)? else { return false }
+        if e.status != .Published || !is_booked_by(e, hero) { return false }
+        e.status = .Cancelled
+        comm.tell_guests(store.put(e)?)?
+        true
+    }
+
+    fn contact_list() -> std.Vec<Card> fails { rpcbin.Fault } {
+        let shown: Vec<str> = []
+        let given = false
+        for x in comm.grants_of(comm.guest()?.contact)? {
+            if x.right != .ContactsRead { continue }
+            given = true
+            if store.find<comm.contacts.Group>(x.item_sid ?? "")? is .Some(group) { for m in group.member_sids { if !shown.contains(m) { shown.push(m.clone()) } } }
+        }
+        if !given { fail comm.not_allowed(.ContactsRead) }
+        let out: Vec<Card> = []
+        for sid in shown { if store.find<comm.contacts.Contact>(sid)? is .Some(c) && !c.trashed { out.push(comm.card_of(c)) } }
+        out
+    }
+
+    fn message_put(message: MessagePut) -> bool fails { rpcbin.Fault } {
+        let g = comm.guest()?
+        let hero = g.hero()?
+        let from = g.must_be_accepted()?
+        need_sid("message_sid", message.message_sid)?
+        let c = comm.conversation_with(from.sid ?? "")?
+        let sid = (c.sid ?? "").clone()
+        let theirs = "$hero/${message.message_sid}"
+        for m in store.having<comm.messages.Message>([store.word_cell("their_sid", theirs)])? {
+            if m.conversation_sid != sid { continue }
+            let new = m.clone()
+            new.text = if message.deleted { "" } else { message.text.clone() }
+            new.deleted = message.deleted
+            new.edited_at = message.edited_at
+            let _ = store.set(new)?
+            return false
+        }
+        let time = comm.now()
+        // A clock that runs ahead would keep a message on top for ever.
+        let sent = if message.sent_at.secs > time || message.sent_at.secs < 0 { comm.at(time) } else { message.sent_at }
+        let m = store.put(comm.messages.Message { conversation_sid: sid.clone(), mine: false, text: if message.deleted { "" } else { message.text.clone() }, sent_at: sent, state: .Received, their_sid: theirs, reply_to_sid: answered(message, hero, sid)?, edited_at: message.edited_at, deleted: message.deleted })?
+        if !m.deleted { c.unread += 1; c.last_preview = comm.preview(m.text) }
+        if sent.secs > c.last_at.secs { c.last_at = sent }
+        let _ = store.set(c)?
+        true
+    }
+    fn message_read(up_to: rpcbin.Time) -> bool fails { rpcbin.Fault } {
+        let from = comm.guest()?.must_be_accepted()?
+        let c = comm.conversation_with(from.sid ?? "")?
+        if up_to.secs <= c.their_read_at.secs { return false }
+        c.their_read_at = if up_to.secs > comm.now() { comm.at(comm.now()) } else { up_to }
+        let _ = store.set(c)?
+        true
+    }
+
+    fn invite_put(invite: InvitePut) -> comm.calendar.AttendanceStatus fails { rpcbin.Fault } {
+        let g = comm.guest()?
+        let hero = g.hero()?
+        let from = g.must_be_accepted()?
+        need_sid("event_sid", invite.event_sid)?
+        let i = invite_of(hero, invite.event_sid)? ?? comm.calendar.Invite {
+            router_key: hero.clone(), event_sid: invite.event_sid.clone(), contact_sid: from.sid.clone(), title: "", description: "", place: "", start_time: invite.start_time, end_time: invite.end_time,
+            is_all_day: false, repeat: "", status: .Invited, note: "", withdrawn: false,
+        }
+        // An answer was for that time; another time is another question.
+        let moved = i.start_time != invite.start_time || i.end_time != invite.end_time || i.repeat != invite.repeat
+        if moved { i.status = .Invited }
+        i.title = invite.title.clone()
+        i.description = invite.description.clone()
+        i.place = invite.place.clone()
+        i.start_time = invite.start_time
+        i.end_time = invite.end_time
+        i.is_all_day = invite.is_all_day
+        i.repeat = invite.repeat.clone()
+        i.withdrawn = false
+        store.put(i)?.status
+    }
+    fn invite_withdraw(event_sid: str) -> bool fails { rpcbin.Fault } {
+        let hero = comm.guest()?.hero()?
+        let .Some(i) = invite_of(hero, event_sid)? else { return false }
+        i.withdrawn = true
+        let _ = store.set(i)?
+        true
+    }
+    fn invite_reply(reply: InviteReply) -> bool fails { rpcbin.Fault } {
+        let hero = comm.guest()?.hero()?
+        comm.at_most("note", reply.note, 4000)?
+        let .Some(e) = store.find<comm.calendar.Event>(reply.event_sid)? else { return false }
+        let .Some(i) = comm.guest_place(e, hero) else { return false }
+        e.attendees[i].status = reply.status
+        e.attendees[i].note = reply.note.clone()
+        e.attendees[i].answered_at = .Some(comm.at(comm.now()))
+        let _ = store.set(e)?
+        true
+    }
+}
+
+/// The calendars on which the caller has `right`; an error when there is none.
+priv fn calendars(right: comm.access.Right) -> Vec<str> needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Caller } fails { rpcbin.Fault } {
+    let grants = comm.grants_of(comm.guest()?.contact)?
+    let out: Vec<str> = []
+    for c in comm.calendars_with(grants, right)? { out.push((c.sid ?? "").clone()) }
+    if out.len() == 0 { fail comm.not_allowed(right) }
+    out
+}
+
+/// How the caller may book on this calendar. One that is not there and one that is not theirs give the same error.
+priv fn bookable(calendar_sid: str) -> comm.calendar.BookingRule needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Caller } fails { rpcbin.Fault } {
+    if !calendars(.CalendarBook)?.contains(calendar_sid) { fail comm.not_allowed(.CalendarBook) }
+    let .Some(rule) = comm.booking_rule(calendar_sid)? else { fail comm.not_allowed(.CalendarBook) }
+    rule
+}
+
+priv fn is_booked_by(e: comm.calendar.Event, hero: str) -> bool { e.attendees.any({ a => a.booked && a.router_key == hero }) }
+
+priv fn booking(e: comm.calendar.Event) -> Booking { Booking { event_sid: (e.sid ?? "").clone(), title: e.title.clone(), start_time: e.start_time, end_time: e.end_time } }
+
+priv fn need_sid(field: str, sid: str) fails { rpcbin.Fault } { if rpcbin.number_of(sid) is .None { fail store.refused("$field: not a sid") } }
+
+priv fn invite_of(hero: str, event_sid: str) -> Option<comm.calendar.Invite> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let found = store.having<comm.calendar.Invite>([store.word_cell("event_sid", event_sid), store.word_cell("router_key", hero)])?
+    if found.len() > 0 { .Some(found[0].clone()) } else { .None }
+}
+
+/// The message here that a new one answers. One that is not in this conversation is left out.
+priv fn answered(m: MessagePut, hero: str, conversation_sid: str) -> Option<str> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let .Some(sid) = m.reply_to_sid else { return .None }
+    if m.reply_mine {
+        if store.find<comm.messages.Message>(sid)? is .Some(x) && x.conversation_sid == conversation_sid { return .Some(sid.clone()) }
+        return .None
+    }
+    for x in store.having<comm.messages.Message>([store.word_cell("their_sid", "$hero/$sid")])? { if x.conversation_sid == conversation_sid { return x.sid.clone() } }
+    .None
+}

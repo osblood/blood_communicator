@@ -1,0 +1,26 @@
+/// Contacts and the owner, for all domains.
+namespace comm
+
+/// The owner's row, or an empty one.
+pub fn profile() -> comm.contacts.Profile needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all = store.all<comm.contacts.Profile>()?
+    if all.len() > 0 { return all[0].clone() }
+    comm.contacts.Profile { first_name: "", last_name: "", description: "", org: "", emails: [], phones: [] }
+}
+
+pub fn owner_name() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } { let p = profile()?; std.text.trim("${p.first_name} ${p.last_name}").clone() }
+
+/// The contact with these keys, allowed from now on: the one that is there, or a new one.
+pub fn let_in(router_key: str, user_key: str, name: str) -> comm.contacts.Contact needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let c = contact_with(router_key, user_key)? ?? comm.contacts.Contact {
+        display_name: if store.is_blank(name) { "Hero ${router_key[0..16]}" } else { std.text.trim(name).clone() }, first_name: "", last_name: "", router_key: router_key.clone(), user_key: user_key.clone(),
+        ledger_name: "", trust: .Allowed, org: "", title: "", emails: [], phones: [], city: "", country: "", birthday: "", tags: [], notes: "", is_favorite: false, trashed: false,
+    }
+    c.trust = .Allowed
+    if c.router_key.len() == 0 { c.router_key = router_key.clone() }
+    if c.user_key.len() == 0 { c.user_key = user_key.clone() }
+    store.put(c)?
+}
+
+/// A contact as others may see it: nothing of what the owner wrote about them.
+pub fn card_of(c: comm.contacts.Contact) -> comm.guest.Card { comm.guest.Card { name: c.display_name.clone(), description: c.title.clone(), org: c.org.clone(), emails: c.emails.clone(), phones: c.phones.clone() } }

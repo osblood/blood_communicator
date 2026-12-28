@@ -1,0 +1,163 @@
+/// When a repeating event happens: RFC 5545 RRULE, as far as FREQ=DAILY and WEEKLY go. All in UTC, so a weekly
+/// event of nine o'clock moves an hour when summer time comes. What is not known here is refused when it is written.
+namespace comm
+
+pub struct Repeat { pub weekly: bool, pub every: i64, pub count: Option<i64>, pub until: Option<i64>, pub days: Vec<i64> }
+
+priv const DAY_NAMES: str = "MOTUWETHFRSASU"
+
+priv fn number(name: str, text: str, most: i64) -> i64 fails { rpcbin.Fault } {
+    let n: i64 = 0
+    if text.len() == 0 || text.len() > 6 { fail store.refused("repeat: $name must be a number") }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 { fail store.refused("repeat: $name must be a number") }
+        n = n * 10 + (b - 48).to_i64()
+    }
+    if n < 1 || n > most { fail store.refused("repeat: $name must be 1 to $most") }
+    n
+}
+
+/// The digits of `text` from one place to another.
+priv fn digits(text: str, from: u64, to: u64) -> i64 {
+    let n: i64 = 0
+    for i in from..to { n = n * 10 + text.byte(i).to_i64() - 48 }
+    n
+}
+
+/// `20270131` or `20270131T235959Z`.
+priv fn until_of(text: str) -> i64 fails { rpcbin.Fault } {
+    let wrong = store.refused("repeat: UNTIL is a date as 20270131 or 20270131T235959Z")
+    if text.len() != 8 && !(text.len() == 16 && text.byte(8) == 84 && text.byte(15) == 90) { fail wrong }
+    for i in 0..text.len() { if i != 8 && i != 15 && (text.byte(i) < 48 || text.byte(i) > 57) { fail wrong } }
+    let (y, m, d) = (digits(text, 0, 4), digits(text, 4, 6), digits(text, 6, 8))
+    if y < 1970 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31 { fail wrong }
+    // Days from 1970, after Howard Hinnant.
+    let (yy, mm) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) }
+    let era = yy / 400
+    let yoe = yy - era * 400
+    let doy = (153 * mm + 2) / 5 + d - 1
+    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+    if text.len() == 8 { days * DAY + DAY - 1 } else { days * DAY + digits(text, 9, 11) * 3600 + digits(text, 11, 13) * 60 + digits(text, 13, 15) }
+}
+
+/// The rule in `text`; nothing for an event that is there once.
+pub fn repeat_of(text: str) -> Option<Repeat> fails { rpcbin.Fault } {
+    let rule = std.text.upper(std.text.trim(text))
+    if rule.starts_with("RRULE:") { rule = rule[6..rule.len()].clone() }
+    if rule.len() == 0 { return .None }
+    if rule.len() > 200 { fail store.refused("repeat: too long") }
+    let r = Repeat { weekly: false, every: 1, count: .None, until: .None, days: [] }
+    let known = false
+    for part in rule.split(";") {
+        let eq = part.find("=") catch { _ => fail store.refused("repeat: `$part` is not NAME=VALUE") }
+        let (name, value) = (part[0..eq].clone(), part[eq + 1..part.len()].clone())
+        match name {
+            "FREQ" => {
+                if value != "DAILY" && value != "WEEKLY" { fail store.refused("repeat: FREQ=$value is not supported, only DAILY and WEEKLY") }
+                r.weekly = value == "WEEKLY"
+                known = true
+            },
+            "INTERVAL" => r.every = number(name, value, 1000)?,
+            "COUNT" => r.count = .Some(number(name, value, 1000)?),
+            "UNTIL" => r.until = .Some(until_of(value)?),
+            "WKST" => if value != "MO" { fail store.refused("repeat: a week starts on MO") },
+            "BYDAY" => for day in value.split(",") {
+                let place: i64 = -1
+                for i in 0..7 { if day.len() == 2 && DAY_NAMES[i * 2..i * 2 + 2] == day { place = i.to_i64() } }
+                if place < 0 { fail store.refused("repeat: BYDAY=$day is not a day") }
+                if !r.days.contains(place) { r.days.push(place) }
+            },
+            _ => fail store.refused("repeat: $name is not supported"),
+        }
+    }
+    if !known { fail store.refused("repeat: FREQ is missing") }
+    if !r.weekly && r.days.len() > 0 { fail store.refused("repeat: BYDAY goes with FREQ=WEEKLY") }
+    r.days.sort_by({ a, b => a.cmp(b) })
+    .Some(r)
+}
+
+/// The day of the week, 0 for Monday. 1 January 1970 was a Thursday.
+pub fn weekday(day: i64) -> i64 { ((day + 3) % 7 + 7) % 7 }
+
+priv fn meets(start: i64, end: i64, from: i64, to: i64) -> bool { start < to && (end > from || (start == end && start >= from)) }
+
+/// Each time that an event happens and that touches `from` to `to`, in order.
+pub fn times(start: i64, end: i64, repeat: str, from: i64, to: i64) -> Vec<(i64, i64)> fails { rpcbin.Fault } {
+    let out: Vec<(i64, i64)> = []
+    let long = end - start
+    let .Some(r) = repeat_of(repeat)? else {
+        if meets(start, end, from, to) { out.push((start, end)) }
+        return out
+    }
+    let last = if r.until is .Some(u) && u < to { u + 1 } else { to }
+    if !r.weekly {
+        let step = r.every * DAY
+        // What is over before `from` is skipped, and still counts.
+        let k: i64 = if from - long > start { (from - long - start) / step } else { 0 }
+        loop {
+            let s = start + k * step
+            if s >= last || (r.count is .Some(c) && k >= c) { break }
+            if meets(s, s + long, from, to) { out.push((s, s + long)) }
+            k += 1
+        }
+        return out
+    }
+    let first_day = start / DAY
+    let clock = start - first_day * DAY
+    let monday = first_day - weekday(first_day)
+    let days: Vec<i64> = if r.days.len() > 0 { r.days.clone() } else { [weekday(first_day)] }
+    let step = r.every * 7
+    // With COUNT every one is counted from the first.
+    let week: i64 = if r.count is .None && from - long > start { ((from - long) / DAY - monday) / step } else { 0 }
+    if week > 0 { week -= 1 }
+    let n: i64 = 0
+    loop {
+        for d in days {
+            let s = (monday + week * step + d) * DAY + clock
+            if s < start { continue }
+            if s >= last || (r.count is .Some(c) && n >= c) { return out }
+            n += 1
+            if meets(s, s + long, from, to) { out.push((s, s + long)) }
+        }
+        week += 1
+    }
+    out
+}
+
+/// Joined where they touch, in order.
+pub fn joined(blocks: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    let all = blocks.clone()
+    all.sort_by({ a, b => a.0.cmp(b.0) })
+    let out: Vec<(i64, i64)> = []
+    for b in all {
+        let n = out.len()
+        if n > 0 && b.0 <= out[n - 1].1 { if b.1 > out[n - 1].1 { out[n - 1] = (out[n - 1].0, b.1) } } else { out.push((b.0, b.1)) }
+    }
+    out
+}
+
+// 4 January 2027 is a Monday, day 20822.
+priv const MON: i64 = 1799020800
+
+test "an event is once, daily or weekly, and only what is asked for is given" {
+    assert weekday(MON / DAY) == 0
+    let nine = MON + 9 * 3600
+    assert times(nine, nine + 3600, "", MON, MON + DAY)?.len() == 1
+    assert times(nine, nine + 3600, "", MON + DAY, MON + 2 * DAY)?.len() == 0
+    assert times(nine, nine + 3600, "FREQ=DAILY", MON + 100 * DAY, MON + 103 * DAY)? == [(nine + 100 * DAY, nine + 100 * DAY + 3600), (nine + 101 * DAY, nine + 101 * DAY + 3600), (nine + 102 * DAY, nine + 102 * DAY + 3600)]
+    assert times(nine, nine + 3600, "FREQ=DAILY;COUNT=3", MON + 2 * DAY, MON + 9 * DAY)?.len() == 1
+    assert times(nine, nine + 3600, "FREQ=WEEKLY;BYDAY=MO,WE", MON, MON + 14 * DAY)?.len() == 4
+    assert times(nine, nine + 3600, "RRULE:FREQ=WEEKLY;INTERVAL=2", MON + 700 * DAY, MON + 728 * DAY)? == [(nine + 700 * DAY, nine + 700 * DAY + 3600), (nine + 714 * DAY, nine + 714 * DAY + 3600)]
+    assert times(nine, nine + 3600, "FREQ=DAILY;UNTIL=20270106", MON, MON + 30 * DAY)?.len() == 3
+    assert times(nine, nine + 3600, "FREQ=WEEKLY;BYDAY=WE;COUNT=2", MON, MON + 60 * DAY)?.len() == 2
+}
+
+test "a rule that is not known is refused" {
+    for bad in ["FREQ=MONTHLY", "DAILY", "INTERVAL=2", "FREQ=DAILY;BYDAY=MO", "FREQ=DAILY;COUNT=0", "FREQ=WEEKLY;BYDAY=XX", "FREQ=DAILY;UNTIL=tomorrow"] {
+        let refused: bool = try { let _ = repeat_of(bad)?; false } catch { rpcbin.Fault { .. } => true }
+        assert refused
+    }
+}
+
+test "blocks that touch are one" { assert joined([(5, 7), (1, 3), (3, 4), (6, 9)]) == [(1, 4), (5, 9)] }
