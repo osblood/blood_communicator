@@ -1,0 +1,45 @@
+/// `blood_mail`: the mail of this Hero in a window.
+namespace mail_app
+
+/// The window, and beside it the calls to the server.
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let about = command_line.About { name: "blood_mail", version: "0.1.0", line: "Mail with people on other Heroes, in a window.", serves: false, window: true }
+        if command_line.standard(about, args) is .Some(code) && args.len() > 0 { return code }
+        // Before the first task: one that was made earlier is ended by a signal, and all with it.
+        let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
+        let asks = std.sync.Channel.unbounded<link.Ask>()
+        let news = std.sync.Channel.unbounded<link.Got>()
+        let s = State.new(args.contains("--dark"))
+        let code = with_calls(mut s, asks, news, watch)
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move news)
+        std.sys.Signals.close(move watch) ?? ()
+        code
+    }
+}
+
+priv fn with_calls(mut s: State, asks: std.sync.Channel<link.Ask>, news: std.sync.Channel<link.Got>, watch: std.sys.SignalWatcher) -> u8
+    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
+    let way = link.way()
+    scope {
+        let calls = fork { link.work(way, asks, news) }
+        let code = ui_debug.run_with(
+            "Mail", 1280.0, 820.0, if s.t.is_dark() { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, watch, mut s, { s, mut v => s.draw(mut v) },
+            { mut s, move msg, move cmds => { s.on(move msg, mut cmds); cmds } },
+            { mut s =>
+                let new = false
+                while news.try_recv() is .Ok(g) { s.take(g); new = true }
+                for a in move std.mem.take(mut s.asks) { let _ = asks.send(a) }
+                ui_debug.Turn { changed: new }
+            })
+        // What was still being written is kept.
+        s.keep_draft()
+        for a in move std.mem.take(mut s.asks) { let _ = asks.send(a) }
+        asks.close()
+        std.tasks.Task.join(move calls)
+        code
+    }
+}

@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.25"
-    members: ["server", "lib/rpcbin", "lib/store", "lib/command_line"]
+    members: ["server", "client", "link", "mail", "chat", "lib/rpcbin", "lib/store", "lib/command_line", "lib/ui_debug_api", "lib/ui_debug"]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] },
     ]

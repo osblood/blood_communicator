@@ -4,7 +4,40 @@ namespace comm
 pub fn conversation_with(contact_sid: str) -> comm.messages.Conversation needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     let there = store.having<comm.messages.Conversation>([store.word_cell("contact_sid", contact_sid)])?
     if there.len() > 0 { return there[0].clone() }
-    store.put(comm.messages.Conversation { contact_sid: contact_sid.clone(), last_at: at(0), last_preview: "", unread: 0, read_at: at(0), their_read_at: at(0), muted: false, pinned: false })?
+    store.put(comm.messages.Conversation { contact_sid: .Some(contact_sid.clone()), group_key: "", title: "", admin_key: "", members: [], left: false, last_from: "", last_at: at(0), last_preview: "", unread: 0, read_at: at(0), their_read_at: at(0), muted: false, pinned: false })?
+}
+
+pub fn group_with(group_key: str) -> Option<comm.messages.Conversation> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    if group_key.len() == 0 { return .None }
+    let there = store.having<comm.messages.Conversation>([store.word_cell("group_key", group_key)])?
+    if there.len() > 0 { .Some(there[0].clone()) } else { .None }
+}
+
+/// The Heroes that must hear what is said in `c`.
+pub fn hearers(c: comm.messages.Conversation) -> Vec<str> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    if c.contact_sid is .Some(sid) { return [hero_of(sid)?] }
+    let me = our_key()?
+    [m.router_key.clone() for m in c.members if m.router_key != me]
+}
+
+/// What a group calls who has this key: our own name for them, or that of who made the group.
+pub fn name_in(members: Vec<comm.messages.ChatMember>, key: str) -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    if contact_with(key, "")? is .Some(c) { return c.display_name.clone() }
+    for m in members { if m.router_key == key { return m.name.clone() } }
+    "Hero ${key[0..16]}"
+}
+
+/// The conversation in which the caller may write: a group with both of us in it, or the one with that contact.
+pub fn conversation_of_guest(g: Guest, group_key: str) -> comm.messages.Conversation needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    if group_key.len() == 0 { return conversation_with(g.must_be_accepted()?.sid ?? "")? }
+    let hero = g.hero()?
+    if !g.is_blocked() && group_with(group_key)? is .Some(c) && !c.left && c.members.any({ m => m.router_key == hero }) { return c }
+    fail rpcbin.declared(0, "you are not in this group here", .Some(std.json.encode(comm.guest.NotAccepted { asked: false })))
+}
+
+/// A new key for a group or a thread: 32 hex.
+pub fn new_key() -> str needs { std.sys.Random } fails { rpcbin.Fault } {
+    std.text.to_hex(std.sys.Random.bytes(16) catch { e => fail rpcbin.Fault { status: 1, code: -32603, text: "no random number: $e" } })
 }
 
 /// The first line, at most 100 characters.

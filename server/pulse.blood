@@ -1,0 +1,19 @@
+/// Whether something changed: a number that is another one after each call that writes, and after each round of the
+/// outbox. A screen asks it every second, and asks the rest only when it moved.
+namespace comm
+
+pub shareable service Pulse {
+    fn beat()
+    fn count() -> u64
+}
+
+pub layer Pulse.On(n: std.sync.Atomic<u64>): Pulse {
+    fn beat() { let _ = n.fetch_add(1, .AcqRel) }
+    fn count() -> u64 { n.load(.Acquire) }
+}
+
+/// For tests, which do not look at it.
+pub layer Pulse.Still: Pulse {
+    fn beat() { () }
+    fn count() -> u64 { 0 }
+}

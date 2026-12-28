@@ -3,12 +3,36 @@
 # A message as it is now: new, edited or deleted
 MessagePut = {
   message_sid:   str    # at the caller
+  group_key:     str    # ""=to us alone
   text:          str    # at most 64 KiB; ""=deleted
   sent_at:       otime
   edited_at?:    otime
   deleted:       bool
   reply_to_sid?: str    # sid at the caller
   reply_mine:    bool   # reply_to_sid is one the caller got from us: a sid here
+}
+
+MessageRead = {
+  group_key: str    # ""=with us alone
+  up_to:     otime
+}
+
+# A group as it is now, from who made it. We are out of it when we are not in members.
+GroupPut = {
+  group_key: str
+  title:     str
+  members:   [messages:ChatMember]
+}
+
+# A mail. Once sent it never changes.
+MailPut = {
+  mail_sid:   str             # at the caller
+  thread_key: str             # 32 hex, the same on every Hero
+  to:         [mail:Party]
+  cc:         [mail:Party]
+  subject:    str             # at most 1000 bytes
+  text:       str             # at most 256 KiB
+  sent_at:    otime
 }
 
 # An event the caller organizes, as it is now

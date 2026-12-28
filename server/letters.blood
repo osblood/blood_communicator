@@ -1,0 +1,168 @@
+/// Mail as people see it: threads, boxes and searching. A stored row is one mail; a box shows threads.
+namespace comm
+
+/// The parties by the names we know them by.
+pub fn known_as(parties: Vec<comm.mail.Party>) -> Vec<comm.mail.Party> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let out: Vec<comm.mail.Party> = []
+    for p in parties {
+        let key = key_of("router_key", p.router_key, 64)?
+        let name = if key.len() > 0 && contact_with(key, "")? is .Some(c) { c.display_name.clone() } else { std.text.trim(p.name).clone() }
+        out.push(comm.mail.Party { name, router_key: key })
+    }
+    out
+}
+
+pub fn thread(key: str) -> Vec<comm.mail.Mail> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all = store.having<comm.mail.Mail>([store.word_cell("thread_key", key)])?
+    all.sort_by({ a, b => if a.draft != b.draft { if a.draft { std.Ordering.Greater } else { std.Ordering.Less } } else if a.sent_at.secs != b.sent_at.secs { a.sent_at.secs.cmp(b.sent_at.secs) } else { (rpcbin.number_of(a.sid ?? "") ?? 0).cmp(rpcbin.number_of(b.sid ?? "") ?? 0) } })
+    all
+}
+
+/// What somebody typed in the search field, in parts that must all be so.
+pub struct Search { words: Vec<str> = [], author: Vec<str> = [], to: Vec<str> = [], subject: Vec<str> = [], label: Vec<str> = [], place: Option<str> = .None, unread: bool = false, starred: bool = false }
+
+/// `from:ann "two words" is:unread`: a word in quotes may have spaces.
+pub fn search_of(text: str) -> Search {
+    let s = Search {}
+    for w in words_of(std.text.lower(text)) {
+        let at = w.find(":") ?? w.len()
+        let (field, value) = if at < w.len() { (w[0..at].clone(), w[at + 1..w.len()].clone()) } else { ("", w.clone()) }
+        if value.len() == 0 { continue }
+        match field {
+            "from" => s.author.push(value),
+            "to" => s.to.push(value),
+            "subject" => s.subject.push(value),
+            "label" => s.label.push(value),
+            "in" => s.place = .Some(value),
+            "is" => { if value == "unread" { s.unread = true } else if value == "starred" { s.starred = true } else { s.words.push(w.clone()) } },
+            _ => s.words.push(w.clone()),
+        }
+    }
+    s
+}
+
+priv fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (word, quoted) = ("", false)
+    for c in text.chars() {
+        if c == '"' { quoted = !quoted; continue }
+        if !quoted && (c == ' ' || c == '\n' || c == '\t') { if word.len() > 0 { out.push(word.clone()) }; word = "" } else { word.push_char(c) }
+    }
+    if word.len() > 0 { out.push(word) }
+    out
+}
+
+priv fn names(parties: Vec<comm.mail.Party>) -> str { std.text.lower(std.text.join([p.name.clone() for p in parties], "\n")) }
+
+/// `labels`: name by sid, in small letters.
+pub fn Search.fits(s: Search, m: comm.mail.Mail, labels: Map<str, str>) -> bool {
+    let everybody = "${names(m.to)}\n${names(m.cc)}\n${names(m.bcc)}"
+    let author = if m.mine { "me\n${std.text.lower(m.author.name)}" } else { std.text.lower(m.author.name) }
+    let subject = std.text.lower(m.subject)
+    if s.unread && m.read { return false }
+    if s.starred && !m.starred { return false }
+    if s.place is .Some(p) {
+        let there = match p { "sent" => m.mine && !m.draft, "drafts" | "draft" => m.draft, "anywhere" => true, "all" => true, _ => store.word(m.place) == p }
+        if !there { return false }
+    } else if m.place == .Trash || m.place == .Spam { return false }
+    if !s.author.all({ w => author.contains(w) }) || !s.to.all({ w => everybody.contains(w) }) || !s.subject.all({ w => subject.contains(w) }) { return false }
+    for w in s.label { if !m.label_sids.any({ l => (labels.lookup(l) ?? "") == w }) { return false } }
+    if s.words.len() == 0 { return true }
+    let text = "$subject\n$author\n$everybody\n${std.text.lower(m.text)}"
+    s.words.all({ w => text.contains(w) })
+}
+
+/// Whether a box shows `m`.
+priv fn is_in_box(m: comm.mail.Mail, box: comm.mail.MailBox, label: str) -> bool {
+    let kept = m.place != .Trash && m.place != .Spam
+    match box {
+        .Inbox => m.place == .Inbox && !m.draft,
+        .Starred => m.starred && kept,
+        .Sent => m.mine && !m.draft && kept,
+        .Drafts => m.draft && kept,
+        .All => kept,
+        .Spam => m.place == .Spam,
+        .Trash => m.place == .Trash,
+        .Label => kept && m.label_sids.contains(label),
+        .Search => false,
+    }
+}
+
+/// The beginning of a mail on one line, without what it answers.
+pub fn snippet(text: str) -> str {
+    let out = ""
+    for line in text.split("\n") {
+        let l = std.text.trim(line)
+        if l.starts_with(">") || l.len() == 0 { continue }
+        // `On 3 Jan, Ann wrote:` begins what is quoted.
+        if l.starts_with("On ") && l.ends_with(" wrote:") { break }
+        if out.len() > 0 { out.push(" ") }
+        out.push(l)
+        if out.len() > 200 { break }
+    }
+    if out.len() > 200 { out[0..out.floor_char_boundary(200)].clone() } else { out }
+}
+
+/// One thread as a line. `all` is what is kept of it, oldest first and drafts last.
+priv fn line_of(key: str, all: Vec<comm.mail.Mail>) -> comm.mail.MailLine {
+    let line = comm.mail.MailLine { thread_key: key.clone(), who: [], to: [], subject: "", snippet: "", last_at: at(0), count: 0, unread: false, starred: false, in_inbox: false, draft_sid: "", label_sids: [], trouble: "" }
+    for m in all {
+        if m.draft { line.draft_sid = (m.sid ?? "").clone() } else {
+            let name = if m.mine { "" } else { m.author.name.clone() }
+            if !line.who.contains(name) { line.who.push(name) }
+            line.count += 1
+        }
+        if m.mine { for list in [m.to.clone(), m.cc.clone(), m.bcc.clone()] { for p in list { if !line.to.contains(p.name) { line.to.push(p.name.clone()) } } } }
+        if line.subject.len() == 0 { line.subject = m.subject.clone() }
+        line.snippet = snippet(m.text)
+        if m.sent_at.secs >= line.last_at.secs { line.last_at = m.sent_at }
+        if !m.read { line.unread = true }
+        if m.starred { line.starred = true }
+        if m.place == .Inbox && !m.draft { line.in_inbox = true }
+        for l in m.label_sids { if !line.label_sids.contains(l) { line.label_sids.push(l.clone()) } }
+        if m.mine && !m.draft {
+            line.trouble = ""
+            for d in m.deliveries { if d.state == .Refused || d.state == .Held { line.trouble = d.why.clone() } }
+        }
+    }
+    line
+}
+
+/// The threads of a box, newest first.
+pub fn lines_in(req: comm.mail.MailListReq) -> Vec<comm.mail.MailLine> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let labels: Map<str, str> = Map.new()
+    for l in store.all<comm.mail.MailLabel>()? { let _ = labels.insert((l.sid ?? "").clone(), std.text.lower(l.name)) }
+    let search = search_of(req.query)
+    let threads: Map<str, Vec<comm.mail.Mail>> = Map.new()
+    let shown: Set<str> = Set.new()
+    for m in store.all<comm.mail.Mail>()? {
+        let hit = if req.box == .Search { search.fits(m, labels) } else { is_in_box(m, req.box, req.label_sid) }
+        if hit { let _ = shown.insert(m.thread_key.clone()) }
+        let list = (threads.lookup(m.thread_key) ?? []).clone()
+        list.push(m.clone())
+        let _ = threads.insert(m.thread_key.clone(), list)
+    }
+    let out: Vec<comm.mail.MailLine> = []
+    for (key, all) in threads.entries() {
+        if !shown.contains(key) { continue }
+        // In the trash and in spam a line shows what lies there; anywhere else, all the rest.
+        let place: Option<comm.mail.MailPlace> = match req.box { .Trash => .Some(.Trash), .Spam => .Some(.Spam), _ => .None }
+        let kept: Vec<comm.mail.Mail> = []
+        for m in all { if (if place is .Some(p) { m.place == p } else { req.box == .Search || (m.place != .Trash && m.place != .Spam) }) { kept.push(m.clone()) } }
+        kept.sort_by({ a, b => if a.draft != b.draft { if a.draft { std.Ordering.Greater } else { std.Ordering.Less } } else { a.sent_at.secs.cmp(b.sent_at.secs) } })
+        out.push(line_of(key, kept))
+    }
+    out.sort_by({ a, b => if a.last_at.secs != b.last_at.secs { b.last_at.secs.cmp(a.last_at.secs) } else { a.thread_key.cmp(b.thread_key) } })
+    out
+}
+
+test "a search has words, words in quotes, and fields" {
+    let s = search_of("from:Ann \"two words\" is:unread in:trash lunch http://x")
+    assert s.author == ["ann"] && s.words == ["two words", "lunch", "http://x"] && s.unread && !s.starred
+    assert s.place == Option.Some("trash")
+}
+
+test "a line shows what is new in a mail, not what it answers" {
+    assert snippet("Yes,\n\nfine.\n\nOn 3 Jan 2027, Ann wrote:\n> can you?") == "Yes, fine."
+    assert snippet("> can you?\nyes") == "yes"
+}

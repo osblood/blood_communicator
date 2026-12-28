@@ -1,0 +1,5 @@
+/// The contract of blood_communicator as a client: gen/ is made from that of the server (scripts/client.sh).
+Package {
+    name: "comm_client"
+    deps: [ Dep { name: "rpcbin" } ]
+}

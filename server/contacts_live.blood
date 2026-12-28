@@ -60,7 +60,9 @@ pub layer ContactsApi.Live: ContactsApi needs { sql.Db, store.Place, std.sys.Clo
     fn profile_mine() -> Profile fails { rpcbin.Fault } { comm.profile()? }
     fn profile_save(profile: Profile) -> Profile fails { rpcbin.Fault } {
         let p = profile.clone()
-        p.sid = comm.profile()?.sid.clone()
+        let was = comm.profile()?
+        p.sid = was.sid.clone()
+        p.router_key = was.router_key.clone()
         store.put(p)?
     }
 }

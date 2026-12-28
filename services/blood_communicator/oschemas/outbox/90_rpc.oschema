@@ -6,4 +6,5 @@ service OutboxService {
 
   sending_open()                 -> [Sending] @readonly # oldest first
   sending_retry(sending_sid: str) -> Sending            # now; also a refused or expired one
+  change_count() -> u64 @readonly                       # another number after each change of any row: a screen asks this, and the rest only then
 }

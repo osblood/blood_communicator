@@ -1,0 +1,370 @@
+/// How it looks: the chats on the left, and on the right what is said.
+namespace chat_app
+
+pub const LEFT: f32 = 340.0
+
+priv fn root() -> ui.Id { ui.key("root") }
+/// The field in which a message is written.
+pub fn writing() -> ui.Id { root().child("all").child("chat").child("write").child("frame").child("text") }
+
+priv fn plain(size: f32, face: u8) -> ui.Font { ui.Font.sized(size, face) }
+
+priv fn tool(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName, t: hero.theme.Theme, move msg: Msg) {
+    hero.button(mut v, key, name, t, hero.Button { variant: .Ghost, size: .Sm, icon: .Some(icon), icon_only: true }, move msg)
+}
+
+pub fn State.draw(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
+        v.row("all", ui.Box { h: .Fill }) { mut v =>
+            s.left(mut v)
+            v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.divider(false))) }) })
+            // The colors of the paper behind the messages.
+            let paper = if t.is_dark() { hero.core.mix_oklab(t.background, t.accent, 0.05) } else { hero.core.mix_oklab(t.background_secondary(), t.accent, 0.10) }
+            v.col("chat", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(paper)) }) }) { mut v =>
+                if s.chat() is .Some(c) { s.head(mut v, c); s.messages(mut v, c); s.write(mut v, c) } else {
+                    v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.row("pill", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { radius: 15.0, bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
+                            let word = if !s.online && s.why.len() > 0 { "The communicator does not answer: ${s.why}" } else { "Select a chat to start messaging" }
+                            hero.text(mut v, "word", word, t, hero.Text { size: 13.0, muted: true })
+                        }
+                    }
+                }
+            }
+        }
+        if s.menu { s.chat_menu(mut v) }
+        if s.members { s.member_panel(mut v) }
+        if s.group { s.group_form(mut v) }
+        if s.trouble.len() > 0 { hero.toast_region(mut v, "trouble", [hero.Toast { key: "trouble", title: s.trouble.clone(), color: .Danger }], t) { _k => .TroubleOff } }
+        link.people_panel(mut v, s.people, t) { move m => .People(move m) }
+        if !s.people.open && !s.group && !s.members { v.key(.Escape, ui.Mods {}, .Leave) }
+    }
+}
+
+/// The search field, and the chats: pinned first, then the newest.
+priv fn State.left(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    v.col("left", ui.Box { w: .Fixed(LEFT), h: .Fill }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(56.0), align: .Center, gap: 4.0, pad: ui.Insets { left: 10.0, right: 8.0 } }) { mut v =>
+            let asking = s.people.requests.len()
+            hero.button(mut v, "people", if asking > 0 { "People: $asking ask to be let in" } else { "People" }, t, hero.Button { variant: if asking > 0 { .Primary } else { .Ghost }, size: .Sm, icon: .Some(.Users), icon_only: true }, .People(.Open))
+            hero.search_field(mut v, "find", "Search", s.search, t, hero.Input { secondary: true }) { move x => .Search(move x) }
+            tool(mut v, "group", "New group", .SquarePen, t, .GroupForm)
+        }
+        if !s.online && s.loaded { v.row("offline", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets { left: 16.0 } }) { mut v => hero.text(mut v, "word", "Connecting…", t, hero.Text { size: 13.0, color: .Some(t.warning) }) } }
+        v.scroll("chats", ui.Box { h: .Fill }) { mut v =>
+            let shown = s.shown()
+            for i in 0..shown.len() { s.chat_line(mut v, i, shown[i]) }
+            let others = s.others()
+            if others.len() > 0 {
+                v.row("others", ui.Box { h: .Fixed(30.0), align: .Center, pad: ui.Insets { left: 16.0 } }) { mut v => hero.text(mut v, "word", "Contacts", t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, muted: true }) }
+                for i in 0..others.len() {
+                    let c = others[i].clone()
+                    v.row_at("contact", i, ui.Box { h: .Fixed(56.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_secondary())) }) }) { mut v =>
+                        hero.avatar(mut v, "face", c.display_name, t, hero.Avatar { size: 40.0, color: link.color_of(c.display_name) })
+                        hero.text(mut v, "name", c.display_name, t, hero.Text { size: 14.0, face: ui.FACE_MEDIUM })
+                    }
+                    v.describe(0, "Write to ${c.display_name}")
+                    v.on_click(.OpenContact((c.sid ?? "").clone()))
+                }
+            }
+            if s.found.len() > 0 && s.search.len() > 0 {
+                v.row("found", ui.Box { h: .Fixed(30.0), align: .Center, pad: ui.Insets { left: 16.0 } }) { mut v => hero.text(mut v, "word", "Messages", t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, muted: true }) }
+                for i in 0..s.found.len() { if i < 30 { s.found_line(mut v, i, s.found[i]) } }
+            }
+            if s.loaded && shown.len() + others.len() + s.found.len() == 0 {
+                v.col("empty", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.all(28.0) }) { mut v =>
+                    hero.text(mut v, "word", if s.search.len() > 0 { "Nothing was found" } else { "Nobody here yet" }, t, hero.Text { muted: true })
+                    if s.search.len() == 0 { hero.button(mut v, "add", "Add somebody", t, hero.Button { size: .Sm, icon: .Some(.UserPlus) }, .People(.Open)) }
+                }
+            }
+        }
+        v.row("foot", ui.Box { h: .Fixed(44.0), align: .Center, gap: 8.0, pad: ui.Insets { left: 14.0, right: 8.0 } }) { mut v =>
+            hero.text(mut v, "me", if s.people.name.len() > 0 { s.people.name.clone() } else { "No name yet" }, t, hero.Text { size: 13.0, muted: true })
+            v.spacer("space", .Fill, .Hug)
+            tool(mut v, "dark", if t.is_dark() { "Light" } else { "Dark" }, .SunMoon, t, .Dark)
+        }
+    }
+}
+
+priv fn State.found_line(s: State, mut v: ui.View<Msg>, i: u64, m: comm_client.messages.Message) {
+    let t = s.t
+    let title = "Chat"
+    for c in s.chats { if (c.sid ?? "") == m.conversation_sid { title = s.title(c) } }
+    v.col_at("message", i, ui.Box { h: .Fixed(52.0), justify: .Center, gap: 3.0, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_secondary())) }) }) { mut v =>
+        v.row("line", ui.Box { align: .Center }) { mut v =>
+            hero.text(mut v, "name", title, t, hero.Text { size: 13.0, face: ui.FACE_SEMIBOLD })
+            v.spacer("space", .Fill, .Hug)
+            hero.text(mut v, "at", s.now.short(m.sent_at.secs), t, hero.Text { size: 11.0, muted: true })
+        }
+        let text = link.fit(mut v, m.text, plain(13.0, ui.FACE_REGULAR), LEFT - 36.0)
+        hero.text(mut v, "text", text, t, hero.Text { size: 13.0, muted: true })
+    }
+    v.on_click(.OpenFound(m.conversation_sid.clone()))
+}
+
+priv fn State.chat_line(s: State, mut v: ui.View<Msg>, i: u64, c: comm_client.messages.Conversation) {
+    let t = s.t
+    let sid = (c.sid ?? "").clone()
+    let on = sid == s.sid
+    let title = s.title(c)
+    let white = t.accent_foreground
+    let quiet = if on { hero.core.mix_oklab(t.accent, white, 0.75) } else { t.muted }
+    let style = v.style(ui.Style { bg: .Some(hero.ink(if on { t.accent } else { t.surface })), hover_bg: .Some(hero.ink(if on { t.accent } else { t.background_secondary() })) })
+    v.row_at("chat", i, ui.Box { h: .Fixed(68.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style }) { mut v =>
+        hero.avatar(mut v, "face", title, t, hero.Avatar { size: 50.0, color: link.color_of(title) })
+        v.col("two", ui.Box { gap: 5.0 }) { mut v =>
+            v.row("first", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                if c.group_key.len() > 0 { hero.hero_icon(mut v, "group", .Users, 14.0, if on { white } else { t.foreground }, "") }
+                let font = plain(14.0, ui.FACE_SEMIBOLD)
+                let name = link.fit(mut v, title, font, 160.0)
+                hero.text(mut v, "name", name, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD, color: .Some(if on { white } else { t.foreground }) })
+                if c.muted { hero.hero_icon(mut v, "muted", .BellOff, 13.0, quiet, "") }
+                v.spacer("space", .Fill, .Hug)
+                if c.last_at.secs > 0 { hero.text(mut v, "at", s.now.short(c.last_at.secs), t, hero.Text { size: 12.0, color: .Some(quiet) }) }
+            }
+            v.row("second", ui.Box { h: .Fixed(22.0), align: .Center, gap: 6.0 }) { mut v =>
+                // What was typed there and not sent comes first, as a reminder.
+                let typed = if on { "" } else { (s.kept.lookup(sid) ?? "").clone() }
+                let says = if typed.len() > 0 { "Draft: $typed" } else if c.last_preview.len() == 0 { if c.last_at.secs == 0 { "" } else if c.group_key.len() > 0 && c.last_from.len() == 0 { "New group" } else { "Message deleted" } } else if c.last_from.len() == 0 { "You: ${c.last_preview}" } else if c.group_key.len() > 0 { "${c.last_from}: ${c.last_preview}" } else { c.last_preview.clone() }
+                let text = link.fit(mut v, says, plain(13.0, ui.FACE_REGULAR), 200.0)
+                hero.text(mut v, "says", text, t, hero.Text { size: 13.0, color: .Some(if typed.len() > 0 { t.danger } else { quiet }) })
+                v.spacer("space", .Fill, .Hug)
+                if c.unread > 0 {
+                    let font = plain(12.0, ui.FACE_SEMIBOLD)
+                    let w = v.measure_text("${c.unread}", font) + 14.0
+                    let fill = if c.muted { t.muted } else { t.accent }
+                    v.row("unread", ui.Box { w: .Fixed(if w < 22.0 { 22.0 } else { w }), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 11.0, bg: .Some(hero.ink(fill)) }) }) { mut v => hero.text(mut v, "n", "${c.unread}", t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, color: .Some(white) }) }
+                    v.describe(ui.READ_ONLY, "${c.unread} unread")
+                } else if c.pinned { hero.hero_icon(mut v, "pinned", .Pin, 14.0, quiet, "") }
+            }
+        }
+    }
+    v.describe(0, "Chat with $title")
+    v.on_click(.Open(sid))
+}
+
+priv fn State.head(s: State, mut v: ui.View<Msg>, c: comm_client.messages.Conversation) {
+    let t = s.t
+    let title = s.title(c)
+    v.row("head", ui.Box { h: .Fixed(56.0), align: .Center, gap: 12.0, pad: ui.Insets { left: 16.0, right: 10.0 }, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
+        hero.avatar(mut v, "face", title, t, hero.Avatar { size: 38.0, color: link.color_of(title) })
+        v.col("who", ui.Box { gap: 2.0 }) { mut v =>
+            hero.text(mut v, "name", title, t, hero.Text { size: 15.0, face: ui.FACE_SEMIBOLD })
+            let below = if c.left { "you are not in this group any more" } else if c.group_key.len() > 0 { "${c.members.len()} members" } else if c.their_read_at.secs > 0 { "last read ${s.now.day_name(c.their_read_at.secs).lower()} at ${s.now.hour(c.their_read_at.secs)}" } else { "on another Hero" }
+            hero.text(mut v, "below", below, t, hero.Text { size: 12.0, muted: true })
+        }
+        v.spacer("space", .Fill, .Hug)
+        tool(mut v, "menu", "More", .EllipsisVertical, t, .Menu)
+    }
+}
+
+/// All that is said, the oldest first.
+priv fn State.messages(s: State, mut v: ui.View<Msg>, c: comm_client.messages.Conversation) {
+    let t = s.t
+    let width = v.width() - LEFT - 1.0
+    v.scroll("talk", ui.Box { h: .Fill, gap: 3.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
+        if s.talk.len() >= s.limit.to_u64() && s.limit < 200 { v.row("older", ui.Box { justify: .Center }) { mut v => hero.button(mut v, "more", "Older messages", t, hero.Button { variant: .Secondary, size: .Sm }, .Older) } }
+        let day: i64 = -1
+        for i in 0..s.talk.len() {
+            let m = s.talk[i].clone()
+            if s.now.day(m.sent_at.secs) != day {
+                day = s.now.day(m.sent_at.secs)
+                v.row_at("day", i, ui.Box { justify: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+                    v.row("pill", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: v.style(ui.Style { radius: 12.0, bg: .Some(hero.ink(hero.core.mix_oklab(t.surface, t.muted, 0.35))) }) }) { mut v => hero.text(mut v, "day", s.now.day_name(m.sent_at.secs), t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM }) }
+                }
+            }
+            // The name stands above the first of what one person says in a row.
+            let first = i == 0 || s.talk[i - 1].mine != m.mine || s.talk[i - 1].from_key != m.from_key
+            s.bubble(mut v, i, m, c, first, width)
+        }
+    }
+}
+
+priv fn State.bubble(s: State, mut v: ui.View<Msg>, i: u64, m: comm_client.messages.Message, c: comm_client.messages.Conversation, first: bool, width: f32) {
+    let t = s.t
+    let sid = (m.sid ?? "").clone()
+    let group = c.group_key.len() > 0
+    let hovered = v.hover_within(v.id_at("message", i))
+    let most = std.num.min(width * 0.66, 520.0)
+    let font = plain(14.0, ui.FACE_REGULAR)
+    let text = if m.deleted { "Message deleted" } else { m.text.clone() }
+    let end = "${if m.edited_at.is_some() && !m.deleted { "edited " } else { "" }}${s.now.hour(m.sent_at.secs)}"
+    let end_w = v.measure_text(end, plain(11.0, ui.FACE_REGULAR)) + (if m.mine { 22.0 } else { 0.0 })
+    let longest: f32 = 0.0
+    let lines: u64 = 0
+    for l in text.split("\n") { longest = std.num.max(longest, v.measure_text(l, font)); lines += 1 }
+    let fill = if m.mine { if t.is_dark() { hero.core.mix_oklab(t.surface, t.accent, 0.45) } else { hero.core.mix_oklab(t.surface, t.success, 0.22) } } else { t.surface }
+    // A short one has the time beside it, a long one below.
+    let beside = lines == 1 && longest + end_w + 34.0 < most
+    let answers: Option<comm_client.messages.Message> = if m.reply_to_sid is .Some(r) { s.message(r) } else { .None }
+    let inner = std.num.max(std.num.min(longest + 2.0, most - 24.0), end_w)
+    if beside { inner = longest + 2.0 + 10.0 + end_w }
+    if answers is .Some(a) { inner = std.num.max(inner, std.num.min(v.measure_text(a.text.replace("\n", " "), plain(12.0, ui.FACE_REGULAR)) + 14.0, 300.0)); inner = std.num.max(inner, 110.0) }
+    if group && first && !m.mine { inner = std.num.max(inner, v.measure_text(m.from_name, plain(13.0, ui.FACE_SEMIBOLD)) + 4.0) }
+    v.row_at("message", i, ui.Box { gap: 8.0, align: .End, justify: if m.mine { .End } else { .Start }, pad: ui.Insets { top: if first { 6.0 } else { 0.0 } } }) { mut v =>
+        if m.mine && hovered && !m.deleted { s.message_tools(mut v, sid, true) }
+        if group && !m.mine { if first { hero.avatar(mut v, "face", m.from_name, t, hero.Avatar { size: 32.0, color: link.color_of(m.from_name) }) } else { v.spacer("no_face", .Fixed(32.0), .Fixed(1.0)) } }
+        let style = v.style(ui.Style { radius: 14.0, bg: .Some(hero.ink(fill)), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.10 })
+        v.col("bubble", ui.Box { w: .Fixed(inner + 24.0), gap: 3.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 7.0, bottom: 7.0 }, style }) { mut v =>
+            if group && first && !m.mine { hero.text(mut v, "from", m.from_name, t, hero.Text { size: 13.0, face: ui.FACE_SEMIBOLD, color: .Some(t.soft_foreground(link.color_of(m.from_name))) }) }
+            if answers is .Some(a) { quoted(mut v, "answers", if a.mine { "You" } else { who_said(s, a, c) }, if a.deleted { "Message deleted" } else { a.text.clone() }, inner, t) }
+            let ink = if m.deleted { t.muted } else { t.foreground }
+            if beside {
+                v.row("line", ui.Box { align: .End }) { mut v =>
+                    hero.text(mut v, "text", text, t, hero.Text { size: 14.0, line_height: 19.0, color: .Some(ink) })
+                    v.spacer("space", .Fill, .Hug)
+                    s.end_of(mut v, m, c, end)
+                }
+            } else {
+                hero.text(mut v, "text", text, t, hero.Text { size: 14.0, line_height: 19.0, width: .Fill, color: .Some(ink) })
+                v.row("end", ui.Box { justify: .End }) { mut v => s.end_of(mut v, m, c, end) }
+            }
+        }
+        if !m.mine && hovered && !m.deleted { s.message_tools(mut v, sid, false) }
+    }
+}
+
+priv fn who_said(s: State, m: comm_client.messages.Message, c: comm_client.messages.Conversation) -> str { if m.from_name.len() > 0 { m.from_name.clone() } else { s.title(c) } }
+
+/// The time, and how far a message of ours came: a clock, one tick when it is there, two when it was read.
+priv fn State.end_of(s: State, mut v: ui.View<Msg>, m: comm_client.messages.Message, c: comm_client.messages.Conversation, end: str) {
+    let t = s.t
+    v.row("when", ui.Box { w: .Hug, h: .Fixed(14.0), align: .Center, gap: 4.0 }) { mut v =>
+        hero.text(mut v, "at", end, t, hero.Text { size: 11.0, muted: true })
+        if m.mine {
+            let read = m.state == .Delivered && c.their_read_at.secs >= m.sent_at.secs
+            let (icon, tint, word) = match m.state {
+                .Waiting => (hero.theme.IconName.Clock, t.muted, "On its way"), .Held => (hero.theme.IconName.Clock, t.warning, "Waits until they let you in"), .Refused => (hero.theme.IconName.CircleAlert, t.danger, "Not delivered"),
+                .Delivered | .Received => if read { (hero.theme.IconName.CheckCheck, t.success, "Read") } else { (hero.theme.IconName.Check, t.muted, "Delivered") },
+            }
+            hero.hero_icon(mut v, "state", icon, 14.0, tint, word)
+        }
+    }
+}
+
+priv fn State.message_tools(s: State, mut v: ui.View<Msg>, sid: str, mine: bool) {
+    let t = s.t
+    v.row("tools", ui.Box { w: .Hug, gap: 0.0 }) { mut v =>
+        tool(mut v, "reply", "Reply", .CornerDownLeft, t, .ReplyTo(sid.clone()))
+        if mine { tool(mut v, "edit", "Edit", .Pencil, t, .Edit(sid.clone())); tool(mut v, "remove", "Delete for everyone", .Trash2, t, .Remove(sid.clone())) }
+    }
+}
+
+/// What a message answers: a line at its left, who said it and what.
+priv fn quoted(mut v: ui.View<Msg>, key: str, who: str, text: str, width: f32, t: hero.theme.Theme) {
+    v.row(key, ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center }) { mut v =>
+        v.rect("mark", ui.Box { w: .Fixed(3.0), h: .Fill, style: v.style(ui.Style { radius: 1.5, bg: .Some(hero.ink(t.accent)) }) })
+        v.col("two", ui.Box { gap: 2.0 }) { mut v =>
+            hero.text(mut v, "who", who, t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, color: .Some(t.accent) })
+            let line = link.fit(mut v, text, plain(12.0, ui.FACE_REGULAR), width - 12.0)
+            hero.text(mut v, "text", line, t, hero.Text { size: 12.0, muted: true })
+        }
+    }
+}
+
+/// The field below. Enter sends, with Shift it is a new line.
+priv fn State.write(s: State, mut v: ui.View<Msg>, c: comm_client.messages.Conversation) {
+    let t = s.t
+    v.col("write", ui.Box { pad: ui.Insets { left: 14.0, right: 14.0, top: 8.0, bottom: 12.0 }, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
+        if c.left { v.row("left", ui.Box { h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v => hero.text(mut v, "word", "You left this group", t, hero.Text { muted: true }) }; return }
+        let about: Option<(str, str)> = match s.doing {
+            .New => .None,
+            .Reply(sid) => if s.message(sid) is .Some(m) { .Some(("Reply to ${if m.mine { "yourself" } else { who_said(s, m, c) }}", m.text.clone())) } else { .None },
+            .Edit(sid) => if s.message(sid) is .Some(m) { .Some(("Edit message", m.text.clone())) } else { .None },
+        }
+        if about is .Some(a) {
+            v.row("about", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
+                quoted(mut v, "what", a.0, a.1, v.width() - LEFT - 120.0, t)
+                tool(mut v, "drop", "Leave it", .X, t, .Drop)
+            }
+        }
+        v.row("frame", ui.Box { gap: 8.0, align: .End }) { mut v =>
+            let lines = s.text.value().count("\n") + 1 + s.text.value().len() / 90
+            let height = std.num.min(48.0 + 19.0 * (if lines > 1 { lines - 1 } else { 0 }).to_f32(), 180.0)
+            hero.text_area(mut v, "text", "Write a message…", s.text, height, t, hero.Input { secondary: true }) { move c => .Text(move c) }
+            v.on_key(.Enter, ui.Mods {}, .Send)
+            v.on_key(.Enter, ui.Mods { ctrl: true }, .Newline)
+            if s.text.value().len() == 0 { v.on_key(.Up, ui.Mods {}, .EditLast) }
+            hero.button(mut v, "send", if s.doing is .Edit(_) { "Save" } else { "Send" }, t, hero.Button { size: .Lg, icon: .Some(if s.doing is .Edit(_) { hero.theme.IconName.Check } else { hero.theme.IconName.Send }), icon_only: true, disabled: std.text.trim(s.text.value()).len() == 0 }, .Send)
+        }
+    }
+}
+
+priv fn State.chat_menu(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    let .Some(c) = s.chat() else { return }
+    let group = c.group_key.len() > 0
+    hero.popover(mut v, "menu", t, hero.Popover { anchor: ui.Rect.new(v.width() - 50.0, 12.0, 36.0, 36.0), placement: .BottomEnd, width: 220.0, height: if group { 226.0 } else { 136.0 }, padding: 8.0 }, .Menu) { mut v =>
+        let spec = hero.Button { variant: .Ghost, size: .Sm, full_width: true }
+        hero.button(mut v, "pin", if c.pinned { "Unpin" } else { "Pin" }, t, hero.Button { icon: .Some(.Pin), ..spec }, .Pin)
+        hero.button(mut v, "mute", if c.muted { "Unmute" } else { "Mute" }, t, hero.Button { icon: .Some(if c.muted { hero.theme.IconName.Bell } else { hero.theme.IconName.BellOff }), ..spec }, .Mute)
+        if group {
+            hero.button(mut v, "members", "Members", t, hero.Button { icon: .Some(.Users), ..spec }, .Members)
+            if !c.left { hero.button(mut v, "leave", "Leave group", t, hero.Button { variant: .DangerSoft, icon: .Some(.LogOut), ..spec }, .LeaveGroup) }
+        }
+        hero.button(mut v, "erase", "Delete chat", t, hero.Button { variant: .DangerSoft, icon: .Some(.Trash2), ..spec }, .Erase)
+    }
+}
+
+priv fn State.member_panel(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    let .Some(c) = s.chat() else { return }
+    let owner = c.admin_key == s.people.router_key
+    hero.modal(mut v, "members", c.title, t, hero.Panel { width: 420.0 }, .Members) { mut v =>
+        for i in 0..c.members.len() {
+            let m = c.members[i].clone()
+            let me = m.router_key == s.people.router_key
+            let name = if me { "You" } else { s.known(m) }
+            v.row_at("member", i, ui.Box { h: .Fixed(42.0), gap: 10.0, align: .Center }) { mut v =>
+                hero.avatar(mut v, "face", name, t, hero.Avatar { size: 34.0, color: link.color_of(name) })
+                hero.text(mut v, "name", name, t, hero.Text { face: ui.FACE_MEDIUM })
+                v.spacer("space", .Fill, .Hug)
+                if m.router_key == c.admin_key { hero.text(mut v, "owner", "owner", t, hero.Text { size: 12.0, muted: true }) } else if owner { tool(mut v, "out", "Take $name out", .UserMinus, t, .MemberOut(m.router_key.clone())) }
+            }
+        }
+        if owner {
+            let more = [p.clone() for p in s.people.matching("") if !c.members.any({ m => m.router_key == p.router_key })]
+            if more.len() > 0 { hero.text(mut v, "add", "Add", t, hero.Text { face: ui.FACE_SEMIBOLD }); s.choose(mut v, more); hero.button(mut v, "do", "Add to the group", t, hero.Button { size: .Sm, disabled: s.group_who.len() == 0 }, .GroupMake) }
+        }
+    }
+}
+
+/// Our own name for a member, or that of who made the group.
+priv fn State.known(s: State, m: comm_client.messages.ChatMember) -> str {
+    for p in s.people.contacts { if p.router_key == m.router_key { return p.display_name.clone() } }
+    m.name.clone()
+}
+
+/// Contacts to choose from.
+priv fn State.choose(s: State, mut v: ui.View<Msg>, from: Vec<comm_client.contacts.Contact>) {
+    let t = s.t
+    let height = std.num.min(44.0 * from.len().to_f32(), 220.0)
+    v.scroll("choose", ui.Box { h: .Fixed(height) }) { mut v =>
+        for i in 0..from.len() {
+            let p = from[i].clone()
+            let sid = (p.sid ?? "").clone()
+            v.row_at("one", i, ui.Box { h: .Fixed(44.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_secondary())) }) }) { mut v =>
+                hero.hero_icon(mut v, "on", if s.group_who.contains(sid) { .CircleCheck } else { .Circle }, 19.0, if s.group_who.contains(sid) { t.accent } else { t.muted }, "")
+                hero.avatar(mut v, "face", p.display_name, t, hero.Avatar { size: 30.0, color: link.color_of(p.display_name) })
+                hero.text(mut v, "name", p.display_name, t, hero.Text {})
+            }
+            v.describe(0, "Choose ${p.display_name}")
+            v.on_click(.GroupPick(sid))
+        }
+    }
+}
+
+priv fn State.group_form(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    hero.modal(mut v, "group", "New group", t, hero.Panel { width: 420.0 }, .GroupForm) { mut v =>
+        hero.input(mut v, "title", "Name of the group", s.group_title, t, hero.Input { secondary: true }) { move x => .GroupTitle(move x) }
+        let all = s.people.matching("")
+        if all.len() == 0 { hero.text(mut v, "none", "You have no contacts yet: add somebody first.", t, hero.Text { muted: true }) } else { s.choose(mut v, all) }
+        v.row("foot", ui.Box { gap: 8.0 }) { mut v =>
+            v.spacer("space", .Fill, .Hug)
+            hero.button(mut v, "cancel", "Cancel", t, hero.Button { variant: .Tertiary, size: .Sm }, .GroupForm)
+            hero.button(mut v, "make", "Create", t, hero.Button { size: .Sm, disabled: s.group_who.len() == 0 || std.text.trim(s.group_title).len() == 0 }, .GroupMake)
+        }
+    }
+}

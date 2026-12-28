@@ -1,0 +1,475 @@
+/// What the window shows, and what each click does. Nothing here waits: it leaves an `Ask`, and `take` gets the answer.
+namespace mail_app
+
+priv const PAGE: u32 = 50
+priv const LABEL_COLORS: [str; 6] = ["#4285f4", "#0f9d58", "#f4b400", "#db4437", "#ab47bc", "#00acc1"]
+
+@derive(Copy, Eq)
+pub enum Act { Archive, Spam, NotSpam, Trash, Restore, Forever, Read, Unread, Star, Unstar }
+
+@derive(Copy, Eq)
+pub enum Reply { One, All, Forward }
+
+pub enum Msg {
+    Go { box: comm_client.mail.MailBox, label: str }
+    Search { text: str }
+    SearchGo
+    Page { next: bool }
+    Refresh
+    Pick { key: str }
+    PickAll
+    Step { down: bool }
+    OpenCursor
+    PickCursor
+    Open { key: str }
+    Back
+    /// `key`: "" is all that is picked, or the thread that is open.
+    Do { act: Act, key: str }
+    LabelMenu
+    LabelPut { sid: str }
+    LabelNew
+    LabelName { text: str }
+    LabelAdd
+    LabelDelete { sid: str }
+    Unfold { sid: str }
+    Quote { sid: str }
+    Compose
+    Reply { how: Reply, sid: str }
+    To { field: u64, text: str }
+    ToPick { field: u64, party: comm_client.mail.Party }
+    ToEnter { field: u64 }
+    ToDrop { field: u64, at: u64 }
+    ShowCc
+    Subject { text: str }
+    Body { change: ui.FieldChange }
+    Send
+    CloseDraft
+    Discard
+    Small
+    ShowQuote
+    Autosave { no: u64, rev: u64 }
+    Undo
+    SnackEnd { no: u64 }
+    People { msg: link.PeopleMsg }
+    Dark
+    Nothing
+}
+
+/// A mail that is being written.
+pub struct Draft {
+    pub no: u64
+    pub sid: str = ""
+    pub answer_to: str = ""
+    /// The thread in which it is written. "": in the corner of the window.
+    pub thread: str = ""
+    /// to, cc and bcc: who is chosen, and what is typed.
+    pub parties: Vec<Vec<comm_client.mail.Party>> = [[], [], []]
+    pub typed: Vec<str> = ["", "", ""]
+    pub show_cc: bool = false
+    pub subject: str = ""
+    pub body: hero.TextAreaState
+    /// What it answers. Shown when asked for, and always sent.
+    pub quote: str = ""
+    pub show_quote: bool = false
+    pub small: bool = false
+    pub rev: u64 = 0
+    pub saved: u64 = 0
+    pub saving: bool = false
+    pub leaving: bool = false
+    pub error: str = ""
+}
+
+pub fn Draft.is_empty(d: Draft) -> bool { d.parties.all({ p => p.len() == 0 }) && std.text.trim(d.subject).len() == 0 && std.text.trim(d.body.value()).len() == 0 }
+
+fn Draft.req(d: Draft) -> comm_client.mail.MailDraftReq {
+    let text = if d.quote.len() > 0 { "${std.text.trim_end(d.body.value())}\n\n${d.quote}" } else { "${d.body.value()}" }
+    comm_client.mail.MailDraftReq { draft_sid: d.sid.clone(), answer_to_sid: d.answer_to.clone(), to: d.parties[0].clone(), cc: d.parties[1].clone(), bcc: d.parties[2].clone(), subject: d.subject.clone(), text }
+}
+
+pub enum Back { Nothing, Unsend { sid: str }, Move { keys: Vec<str>, inbox: bool } }
+
+/// The line below, about what was just done.
+pub struct Snack { pub no: u64, pub text: str, pub back: Back }
+
+pub struct State {
+    pub t: hero.theme.Theme
+    pub now: link.Now = link.Now {}
+    pub online: bool = false
+    pub why: str = ""
+    pub people: link.People = link.People {}
+    pub asked: comm_client.mail.MailListReq = comm_client.mail.MailListReq { box: .Inbox, label_sid: "", query: "", offset: 0, limit: 50 }
+    pub page: Option<comm_client.mail.MailPage> = .None
+    pub search: str = ""
+    pub counts: comm_client.mail.MailCounts = comm_client.mail.MailCounts { inbox: 0, spam: 0, drafts: 0, labels: [] }
+    pub labels: Vec<comm_client.mail.MailLabel> = []
+    pub picked: Vec<str> = []
+    pub cursor: u64 = 0
+    /// The thread that is read. "": the list is shown.
+    pub thread: str = ""
+    pub mails: Vec<comm_client.mail.Mail> = []
+    pub unfolded: Vec<str> = []
+    pub quotes: Vec<str> = []
+    pub label_menu: bool = false
+    pub label_new: bool = false
+    pub label_name: str = ""
+    pub draft: Option<Draft> = .None
+    /// The thread whose draft must open when it comes.
+    pub wants_draft: str = ""
+    pub snack: Option<Snack> = .None
+    pub count: u64 = 0
+    pub asks: Vec<link.Ask> = []
+}
+
+pub fn State.new(dark: bool) -> State { State { t: if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() } } }
+
+fn State.lines(s: State) -> Vec<comm_client.mail.MailLine> { if s.page is .Some(p) { p.lines.clone() } else { [] } }
+
+fn State.line(s: State, key: str) -> Option<comm_client.mail.MailLine> {
+    for l in s.lines() { if l.thread_key == key { return .Some(l.clone()) } }
+    .None
+}
+
+/// What a button in the bar is about.
+pub fn State.chosen(s: State) -> Vec<str> { if s.thread.len() > 0 { [s.thread.clone()] } else { s.picked.clone() } }
+
+fn State.next(mut s: State) -> u64 { s.count += 1; s.count }
+
+fn State.refresh(mut s: State) {
+    s.asks.push(.Box(s.asked.clone()))
+    s.asks.push(.Counts)
+    s.asks.push(.People)
+    if s.thread.len() > 0 { s.asks.push(.Mails(s.thread.clone())) }
+}
+
+fn State.go(mut s: State, box: comm_client.mail.MailBox, label: str, query: str) {
+    s.asked = comm_client.mail.MailListReq { box, label_sid: label.clone(), query: query.clone(), offset: 0, limit: PAGE }
+    if box != .Search { s.search = "" }
+    s.page = .None
+    s.picked = []
+    s.cursor = 0
+    s.leave_thread()
+    s.asks.push(.Box(s.asked.clone()))
+}
+
+fn State.leave_thread(mut s: State) {
+    if s.draft is .Some(d) && d.thread.len() > 0 { s.keep_draft() }
+    s.thread = ""
+    s.mails = []
+    s.unfolded = []
+    s.quotes = []
+    s.label_menu = false
+}
+
+fn State.say(mut s: State, text: str, move back: Back, mut cmds: ui.Cmds<Msg>) {
+    let no = s.next()
+    s.snack = .Some(Snack { no, text: text.clone(), back })
+    cmds.after(std.time.millis(6000), .SnackEnd(no))
+}
+
+/// Takes in what the server said.
+pub fn State.take(mut s: State, got: link.Got) {
+    match got {
+        .Online => { s.online = true; s.why = "" },
+        .Offline(why) => { s.online = false; s.why = why.clone() },
+        .Changed => s.refresh(),
+        .Clock { now, offset } => s.now = link.Now { secs: now, offset },
+        .People { profile, contacts, requests } => s.people.take(profile, contacts, requests),
+        .Box { req, page } => if req.box == s.asked.box && req.label_sid == s.asked.label_sid && req.query == s.asked.query && req.offset == s.asked.offset {
+            let keys: Vec<str> = [l.thread_key.clone() for l in page.lines]
+            s.picked = [k.clone() for k in s.picked if keys.contains(k)]
+            if s.cursor >= keys.len() { s.cursor = if keys.len() > 0 { keys.len() - 1 } else { 0 } }
+            s.page = .Some(page.clone())
+        },
+        .Counts { counts, labels } => { s.counts = counts.clone(); s.labels = labels.clone(); s.labels.sort_by({ a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }) },
+        .Mails { thread_key, mails } => {
+            if s.wants_draft == thread_key {
+                s.wants_draft = ""
+                for m in mails { if m.draft { s.open_draft(m, s.thread == thread_key) } }
+            }
+            if s.thread == thread_key {
+                // The last one is open, and all that was not read.
+                for i in 0..mails.len() {
+                    let sid = (mails[i].sid ?? "").clone()
+                    let known = s.mails.any({ m => m.sid == mails[i].sid })
+                    if !known && !mails[i].draft && (!mails[i].read || is_last(mails, i)) && !s.unfolded.contains(sid) { s.unfolded.push(sid) }
+                }
+                if mails.any({ m => !m.read && !m.draft }) { s.asks.push(.Mark(comm_client.mail.MailMarkReq { thread_keys: [thread_key.clone()], read: .Some(true), starred: .None })) }
+                if mails.len() == 0 { s.leave_thread() }
+                s.mails = mails.clone()
+            }
+        },
+        .Draft { compose, mail } => if s.draft is .Some(now) && now.no == compose {
+            let d = now.clone()
+            d.sid = (mail.sid ?? "").clone()
+            d.saving = false
+            s.draft = .Some(d.clone())
+            if d.leaving { s.send_now() } else if d.saved != d.rev { s.save_draft() }
+        },
+        .Sent { compose, mail } => {
+            if s.draft is .Some(d) && d.no == compose { s.draft = .None }
+            let no = s.next()
+            s.snack = .Some(Snack { no, text: "Message sent", back: .Unsend((mail.sid ?? "").clone()) })
+        },
+        .Unsent(mail) => { s.snack = .None; s.open_draft(mail, false) },
+        .Trouble { text, compose } => {
+            if compose > 0 && s.draft is .Some(now) && now.no == compose {
+                let d = now.clone()
+                d.saving = false
+                d.leaving = false
+                d.error = text.clone()
+                s.draft = .Some(d)
+            } else { let no = s.next(); s.snack = .Some(Snack { no, text: text.clone(), back: .Nothing }) }
+        },
+        _ => (),
+    }
+}
+
+priv fn is_last(mails: Vec<comm_client.mail.Mail>, at: u64) -> bool {
+    for i in at + 1..mails.len() { if !mails[i].draft { return false } }
+    true
+}
+
+/// The text of a mail, and what it quotes: from the line `On … wrote:` to the end.
+pub fn split_quote(text: str) -> (str, str) {
+    let at: u64 = 0
+    for line in text.split("\n") {
+        if (line.starts_with("On ") && line.ends_with(" wrote:")) || line == FORWARDED { return (std.text.trim_end(text[0..at]).clone(), text[at..text.len()].clone()) }
+        at += line.len() + 1
+    }
+    (std.text.trim_end(text).clone(), "")
+}
+
+pub const FORWARDED: str = "---------- Forwarded message ----------"
+
+/// `subject` with `Re: ` or `Fwd: ` before it, once.
+pub fn again(word: str, subject: str) -> str { if std.text.lower(subject).starts_with(std.text.lower(word)) { subject.clone() } else { "$word $subject" } }
+
+fn State.open_draft(mut s: State, m: comm_client.mail.Mail, inside: bool) {
+    s.keep_draft()
+    let (body, quote) = split_quote(m.text)
+    let no = s.next()
+    s.draft = .Some(Draft {
+        no, sid: (m.sid ?? "").clone(), thread: if inside { m.thread_key.clone() } else { "" }, parties: [m.to.clone(), m.cc.clone(), m.bcc.clone()], show_cc: m.cc.len() + m.bcc.len() > 0,
+        subject: m.subject.clone(), body: hero.TextAreaState.new(body), quote,
+    })
+}
+
+/// Saves what is written, and closes it.
+pub fn State.keep_draft(mut s: State) {
+    if s.draft is .Some(d) {
+        if d.is_empty() { if d.sid.len() > 0 { s.asks.push(.DraftDiscard(d.sid.clone())) } } else if d.saved != d.rev && !d.saving { s.asks.push(.DraftSave { compose: 0, req: d.req() }) }
+        s.draft = .None
+    }
+}
+
+fn State.save_draft(mut s: State) {
+    let .Some(now) = s.draft else { return }
+    // A second one before the first has its number would be a second draft.
+    if now.saving || now.is_empty() { return }
+    let d = now.clone()
+    d.saving = true
+    d.saved = d.rev
+    d.error = ""
+    s.asks.push(.DraftSave { compose: d.no, req: d.req() })
+    s.draft = .Some(d)
+}
+
+fn State.send_now(mut s: State) {
+    let .Some(now) = s.draft else { return }
+    let d = now.clone()
+    d.leaving = true
+    if !d.saving { d.saving = true; s.asks.push(.DraftSend { compose: d.no, req: d.req() }) }
+    s.draft = .Some(d)
+}
+
+/// `change` on what is being written, and saves it when nothing more is typed.
+fn State.writes(mut s: State, mut cmds: ui.Cmds<Msg>, change: |mut Draft| -> ()) {
+    let .Some(now) = s.draft else { return }
+    let d = now.clone()
+    change(mut d)
+    d.rev += 1
+    d.error = ""
+    cmds.after(std.time.millis(1200), .Autosave { no: d.no, rev: d.rev })
+    s.draft = .Some(d)
+}
+
+fn State.add_party(mut s: State, field: u64, party: comm_client.mail.Party, mut cmds: ui.Cmds<Msg>) {
+    s.writes(mut cmds) { mut d =>
+        let all = d.parties[field].clone()
+        if !all.any({ p => p.router_key == party.router_key }) { all.push(party.clone()) }
+        d.parties[field] = all
+        d.typed[field] = ""
+    }
+}
+
+/// Whom the typed text means: the first contact with that name, or a key.
+fn State.party_of(s: State, text: str) -> Option<comm_client.mail.Party> {
+    let t = std.text.trim(text)
+    if t.len() == 0 { return .None }
+    let found = s.people.matching(t)
+    if found.len() > 0 { return .Some(comm_client.mail.Party { name: found[0].display_name.clone(), router_key: found[0].router_key.clone() }) }
+    let key = std.text.lower(t)
+    if link.is_key(key) { .Some(comm_client.mail.Party { name: "", router_key: key }) } else { .None }
+}
+
+fn State.reply(mut s: State, how: Reply, sid: str) {
+    let of: Option<comm_client.mail.Mail> = .None
+    for m in s.mails { if m.draft { continue }; if sid.len() == 0 || (m.sid ?? "") == sid { of = .Some(m.clone()) } }
+    let .Some(m) = of else { return }
+    s.keep_draft()
+    let me = s.people.router_key.clone()
+    let to: Vec<comm_client.mail.Party> = if how == .Forward { [] } else if m.mine { m.to.clone() } else { [m.author.clone()] }
+    let cc: Vec<comm_client.mail.Party> = []
+    if how == .All {
+        for list in [m.to.clone(), m.cc.clone()] { for p in list { if p.router_key != me && !to.any({ x => x.router_key == p.router_key }) && !cc.any({ x => x.router_key == p.router_key }) { cc.push(p.clone()) } } }
+    }
+    let who = if m.mine { s.people.name.clone() } else { m.author.name.clone() }
+    let quote = if how == .Forward {
+        "$FORWARDED\nFrom: $who\nDate: ${s.now.long(m.sent_at.secs)}\nSubject: ${m.subject}\nTo: ${std.text.join([p.name.clone() for p in m.to], ", ")}\n\n${m.text}"
+    } else { "On ${s.now.long(m.sent_at.secs)}, $who wrote:\n${std.text.join(["> $l" for l in m.text.split("\n")], "\n")}" }
+    let no = s.next()
+    s.draft = .Some(Draft {
+        no, answer_to: if how == .Forward { "" } else { (m.sid ?? "").clone() }, thread: if how == .Forward { "" } else { m.thread_key.clone() }, show_cc: cc.len() > 0, parties: [to, cc, []],
+        subject: again(if how == .Forward { "Fwd:" } else { "Re:" }, m.subject), body: hero.TextAreaState.new(""), quote, show_quote: how == .Forward,
+    })
+}
+
+priv fn mark(keys: Vec<str>, read: Option<bool>, starred: Option<bool>) -> link.Ask { .Mark(comm_client.mail.MailMarkReq { thread_keys: keys.clone(), read, starred }) }
+priv fn place(keys: Vec<str>, to: comm_client.mail.MailPlace) -> link.Ask { .Move(comm_client.mail.MailMoveReq { thread_keys: keys.clone(), place: to }) }
+
+fn State.act(mut s: State, act: Act, key: str, mut cmds: ui.Cmds<Msg>) {
+    let keys: Vec<str> = if key.len() > 0 { [key.clone()] } else { s.chosen() }
+    if keys.len() == 0 { return }
+    let what = if keys.len() == 1 { "Conversation" } else { "${keys.len()} conversations" }
+    // In `All mail` a thing may be outside the inbox: undo brings it back there.
+    let inbox = keys.any({ k => if s.line(k) is .Some(l) { l.in_inbox } else { true } })
+    match act {
+        .Read => { s.asks.push(mark(keys, .Some(true), .None)); s.picked = []; return },
+        .Star => { s.asks.push(mark(keys, .None, .Some(true))); return },
+        .Unstar => { s.asks.push(mark(keys, .None, .Some(false))); return },
+        // One that is unread again is not read any more: back to the list, or it would be read at once.
+        .Unread => { s.leave_thread(); s.asks.push(mark(keys, .Some(false), .None)); s.picked = []; return },
+        .Archive => { s.asks.push(place(keys, .Archive)); s.say("$what archived", .Move { keys: keys.clone(), inbox: true }, mut cmds) },
+        .Spam => { s.asks.push(place(keys, .Spam)); s.say("$what marked as spam", .Move { keys: keys.clone(), inbox }, mut cmds) },
+        .Trash => {
+            // A draft has no trash: what was not sent is thrown away.
+            if s.asked.box == .Drafts { s.asks.push(.Erase(keys.clone())); s.say(if keys.len() == 1 { "Draft discarded" } else { "${keys.len()} drafts discarded" }, .Nothing, mut cmds) }
+            else { s.asks.push(place(keys, .Trash)); s.say("$what moved to the trash", .Move { keys: keys.clone(), inbox }, mut cmds) }
+        },
+        .Restore | .NotSpam => { s.asks.push(place(keys, .Inbox)); s.say("$what moved to the inbox", .Nothing, mut cmds) },
+        .Forever => { s.asks.push(.Erase(keys.clone())); s.say("$what deleted for ever", .Nothing, mut cmds) },
+    }
+    s.picked = [k.clone() for k in s.picked if !keys.contains(k)]
+    if s.thread.len() > 0 && keys.contains(s.thread) { s.leave_thread() }
+}
+
+pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Go { box, label } => s.go(box, label, ""),
+        .Search(text) => { s.search = text.clone(); if text.len() == 0 && s.asked.box == .Search { s.go(.Inbox, "", "") } },
+        .SearchGo => if std.text.trim(s.search).len() > 0 { let q = s.search.clone(); s.go(.Search, "", q) },
+        .Page(next) => {
+            let to = if next { s.asked.offset + PAGE } else if s.asked.offset >= PAGE { s.asked.offset - PAGE } else { 0 }
+            if s.page is .Some(p) && to < p.total { s.asked.offset = to; s.picked = []; s.cursor = 0; s.asks.push(.Box(s.asked.clone())) }
+        },
+        .Refresh => s.refresh(),
+        .Pick(key) => if s.picked.contains(key) { s.picked = [k.clone() for k in s.picked if k != key] } else { s.picked.push(key.clone()) },
+        .PickAll => { let all: Vec<str> = [l.thread_key.clone() for l in s.lines()]; s.picked = if s.picked.len() == 0 { all } else { [] } },
+        .Step(down) => { let n = s.lines().len(); if down { if s.cursor + 1 < n { s.cursor += 1 } } else if s.cursor > 0 { s.cursor -= 1 } },
+        .OpenCursor => { let l = s.lines(); if s.cursor < l.len() { s.on(.Open(l[s.cursor].thread_key.clone()), mut cmds) } },
+        .PickCursor => { let l = s.lines(); if s.cursor < l.len() { s.on(.Pick(l[s.cursor].thread_key.clone()), mut cmds) } },
+        .Open(key) => {
+            let line = s.line(key)
+            if line is .Some(l) && l.draft_sid.len() > 0 { s.wants_draft = key.clone() }
+            // A draft of its own opens to be written, and not to be read.
+            if line is .Some(l) && l.count == 0 { s.asks.push(.Mails(key.clone())); return }
+            s.leave_thread()
+            s.thread = key.clone()
+            s.asks.push(.Mails(key.clone()))
+        },
+        .Back => { s.leave_thread(); s.asks.push(.Box(s.asked.clone())) },
+        .Do { act, key } => s.act(act, key, mut cmds),
+        .LabelMenu => s.label_menu = !s.label_menu,
+        .LabelPut(sid) => {
+            let keys = s.chosen()
+            let on = !s.has_label(sid)
+            s.asks.push(.Label(comm_client.mail.MailLabelReq { thread_keys: keys, label_sid: sid.clone(), on }))
+            s.label_menu = false
+        },
+        .LabelNew => { s.label_new = !s.label_new; s.label_name = ""; s.label_menu = false },
+        .LabelName(text) => s.label_name = text.clone(),
+        .LabelAdd => if std.text.trim(s.label_name).len() > 0 {
+            s.asks.push(.LabelNew { name: std.text.trim(s.label_name).clone(), color: LABEL_COLORS[s.labels.len() % 6].clone() })
+            s.label_new = false
+        },
+        .LabelDelete(sid) => { s.asks.push(.LabelDelete(sid.clone())); if s.asked.label_sid == sid { s.go(.Inbox, "", "") } },
+        .Unfold(sid) => if s.unfolded.contains(sid) { s.unfolded = [x.clone() for x in s.unfolded if x != sid] } else { s.unfolded.push(sid.clone()) },
+        .Quote(sid) => if s.quotes.contains(sid) { s.quotes = [x.clone() for x in s.quotes if x != sid] } else { s.quotes.push(sid.clone()) },
+        .Compose => {
+            s.keep_draft()
+            let no = s.next()
+            s.draft = .Some(Draft { no, body: hero.TextAreaState.new("") })
+            cmds.focus(to_field("corner", 0))
+        },
+        .Reply { how, sid } => { s.reply(how, sid); if how == .Forward { cmds.focus(to_field("corner", 0)) } else { cmds.focus(body_field("inside")) } },
+        .To { field, text } => s.writes(mut cmds) { mut d => d.typed[field] = text.clone() },
+        .ToPick { field, party } => { s.add_party(field, party, mut cmds); cmds.focus(to_field(s.place(), field)) },
+        .ToEnter(field) => {
+            let text = if s.draft is .Some(d) { d.typed[field].clone() } else { "" }
+            if s.party_of(text) is .Some(p) { s.add_party(field, p, mut cmds) }
+        },
+        .ToDrop { field, at } => s.writes(mut cmds) { mut d => let all = d.parties[field].clone(); d.parties[field] = [all[i].clone() for i in 0..all.len() if i != at] },
+        .ShowCc => { s.writes(mut cmds) { mut d => d.show_cc = true }; cmds.focus(to_field(s.place(), 1)) },
+        .Subject(text) => s.writes(mut cmds) { mut d => d.subject = text.clone() },
+        .Body(change) => {
+            let typed = !(change.operation is .Select)
+            if typed { s.writes(mut cmds) { mut d => let _ = d.body.apply(change) } } else if s.draft is .Some(now) { let d = now.clone(); let _ = d.body.apply(change); s.draft = .Some(d) }
+        },
+        .Send => {
+            // A name that was typed and not chosen counts too.
+            for i in 0..3u64 {
+                let text = if s.draft is .Some(d) { d.typed[i].clone() } else { "" }
+                if std.text.trim(text).len() == 0 { continue }
+                if s.party_of(text) is .Some(p) { s.add_party(i, p, mut cmds) } else { s.fault("Nobody here is called “${std.text.trim(text)}”. Add them under People first."); return }
+            }
+            let .Some(d) = s.draft else { return }
+            if d.parties.all({ p => p.len() == 0 }) { s.fault("Say who it is for"); return }
+            s.send_now()
+        },
+        .CloseDraft => s.keep_draft(),
+        .Discard => { if s.draft is .Some(d) { if d.sid.len() > 0 { s.asks.push(.DraftDiscard(d.sid.clone())) } }; s.draft = .None; s.say("Draft discarded", .Nothing, mut cmds) },
+        .Small => if s.draft is .Some(now) { let d = now.clone(); d.small = !d.small; s.draft = .Some(d) },
+        .ShowQuote => if s.draft is .Some(now) { let d = now.clone(); d.show_quote = !d.show_quote; s.draft = .Some(d) },
+        .Autosave { no, rev } => if s.draft is .Some(d) && d.no == no && d.rev == rev { s.save_draft() },
+        .Undo => {
+            let .Some(sn) = s.snack else { return }
+            match sn.back {
+                .Unsend(sid) => s.asks.push(.Unsend(sid.clone())),
+                .Move { keys, inbox } => {
+                    s.asks.push(.Move(comm_client.mail.MailMoveReq { thread_keys: keys.clone(), place: .Inbox }))
+                    if !inbox { s.asks.push(.Move(comm_client.mail.MailMoveReq { thread_keys: keys.clone(), place: .Archive })) }
+                },
+                .Nothing => (),
+            }
+            s.snack = .None
+        },
+        .SnackEnd(no) => if s.snack is .Some(sn) && sn.no == no { s.snack = .None },
+        .People(m) => if s.people.on(m) is .Some(ask) { s.asks.push(ask) },
+        .Dark => s.t = if s.t.is_dark() { hero.theme.Theme.light() } else { hero.theme.Theme.dark() },
+        .Nothing => (),
+    }
+}
+
+/// Where the draft is written: in the thread, or in the corner.
+pub fn State.place(s: State) -> str { if s.draft is .Some(d) && d.thread.len() > 0 && d.thread == s.thread { "inside" } else { "corner" } }
+
+fn State.fault(mut s: State, why: str) { if s.draft is .Some(now) { let d = now.clone(); d.error = why.clone(); s.draft = .Some(d) } }
+
+/// Whether all that is chosen has this label.
+pub fn State.has_label(s: State, sid: str) -> bool { s.chosen().all({ k => if s.line(k) is .Some(l) { l.label_sids.contains(sid) } else { s.mails.any({ m => m.label_sids.contains(sid) }) } }) }
+
+test "a quote is what comes after who wrote it, and a subject gets one Re:" {
+    assert split_quote("Yes!\n\nOn Mon 4 Jan 2027, 10:00, Ann wrote:\n> Lunch?") == ("Yes!", "On Mon 4 Jan 2027, 10:00, Ann wrote:\n> Lunch?")
+    assert split_quote("On time\n") == ("On time", "")
+    assert again("Re:", "Lunch") == "Re: Lunch" && again("Re:", "RE: Lunch") == "RE: Lunch"
+}

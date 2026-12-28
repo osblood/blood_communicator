@@ -1,7 +1,7 @@
 # blood_communicator.outbox — what other Heroes must still hear
 
-# The method of `guest` that is called there: message=message_put, message_read, invite=invite_put, invite_withdraw, invite_reply
-SendingKind = "message" | "message_read" | "invite" | "invite_withdraw" | "invite_reply"
+# The method of `guest` that is called there: message=message_put, message_read, group=group_put, group_leave, mail=mail_put, invite=invite_put, invite_withdraw, invite_reply
+SendingKind = "message" | "message_read" | "group" | "group_leave" | "mail" | "invite" | "invite_withdraw" | "invite_reply"
 
 # waiting=not reached yet; held=they did not let us in yet; both are tried again, for 7 days
 SendingState = "waiting" | "held" | "refused" | "expired"
@@ -11,7 +11,7 @@ SendingState = "waiting" | "held" | "refused" | "expired"
 Sending = {
   router_key: str @nonblank @index
   kind:       SendingKind @index
-  item_sid:   str @nonblank @index @unique(router_key, kind)  # Message, Conversation, Event or Invite
+  item_sid:   str @nonblank @index @unique(router_key, kind)  # Message, Conversation, Mail, Event or Invite
   state:      SendingState @index
   since:      otime
   attempts:   u32

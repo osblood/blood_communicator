@@ -154,7 +154,7 @@ def steps():
     print(f"   {len(others)} methods refused")
 
     print("3. it asks to be let in, and writes")
-    message = lambda sid, words: packed(message_sid=text(sid), text=text(words), sent_at=when(int(time.time())), edited_at=None, deleted=False, reply_to_sid=None, reply_mine=False)
+    message = lambda sid, words: packed(message_sid=text(sid), group_key=text(""), text=text(words), sent_at=when(int(time.time())), edited_at=None, deleted=False, reply_to_sid=None, reply_mine=False)
     status, why = guest(ann, "message_put", message("0001", "hello"))
     must(status == 1 and b"contact_ask" in why, f"a stranger may write: {status} {why!r}")
     must(guest(ann, "contact_ask", packed(name=text("Ann"), note=text("it is me")))[0] == 0, "it may not ask")
@@ -183,7 +183,7 @@ def steps():
 
     print("5. nobody writes past the methods, and a message for a Hero that is not there waits")
     must(refused("calendar/event_delete", sid=event["sid"]), "event_delete is open")
-    own("messages/message_send", req={"contact_sid": contact["sid"], "text": "hello Ann"})
+    own("messages/message_send", req={"contact_sid": contact["sid"], "conversation_sid": "", "text": "hello Ann"})
     for _ in range(300):
         waiting = own("outbox/sending_open")
         if waiting and waiting[0]["attempts"] > 0:

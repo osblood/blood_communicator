@@ -1,0 +1,106 @@
+/// The people of this Hero, in a panel that both windows have: who asks to be let in, whom to ask, and our own key.
+namespace link
+
+pub struct People {
+    pub open: bool = false
+    pub name: str = ""
+    pub router_key: str = ""
+    pub contacts: Vec<comm_client.contacts.Contact> = []
+    pub requests: Vec<comm_client.contacts.ContactRequest> = []
+    /// What is typed: our own name, and somebody new.
+    pub own: str = ""
+    pub who: str = ""
+    pub key: str = ""
+    pub note: str = ""
+    pub error: str = ""
+}
+
+pub enum PeopleMsg { Open, Close, Own { text: str }, OwnSave, Who { text: str }, Key { text: str }, Note { text: str }, Add, Answer { sid: str, yes: bool } }
+
+pub fn People.take(mut p: People, profile: comm_client.contacts.Profile, contacts: Vec<comm_client.contacts.Contact>, requests: Vec<comm_client.contacts.ContactRequest>) {
+    let name = std.text.trim("${profile.first_name} ${profile.last_name}").clone()
+    if p.own == p.name { p.own = name.clone() }
+    p.name = name
+    p.router_key = profile.router_key.clone()
+    p.contacts = contacts.clone()
+    p.requests = [r.clone() for r in requests if r.status == .Pending]
+}
+
+/// What must be asked of the server for this.
+pub fn People.on(mut p: People, msg: PeopleMsg) -> Option<Ask> {
+    match msg {
+        .Open => { p.open = true; return .Some(.People) },
+        .Close => { p.open = false; p.error = "" },
+        .Own(t) => p.own = t.clone(),
+        .OwnSave => return .Some(.NameSave(std.text.trim(p.own).clone())),
+        .Who(t) => { p.who = t.clone(); p.error = "" },
+        .Key(t) => { p.key = std.text.trim(t).clone(); p.error = "" },
+        .Note(t) => p.note = t.clone(),
+        .Add => {
+            let key = std.text.lower(p.key)
+            if std.text.trim(p.who).len() == 0 { p.error = "Give them a name"; return .None }
+            if !is_key(key) { p.error = "The key of a Hero is 64 characters: 0 to 9 and a to f"; return .None }
+            if key == p.router_key { p.error = "That is your own key"; return .None }
+            let req = comm_client.people.PersonAskReq { router_key: key, user_key: "", name: std.text.trim(p.who).clone(), note: std.text.trim(p.note).clone() }
+            p.who = ""
+            p.key = ""
+            p.note = ""
+            return .Some(.PersonAdd(req))
+        },
+        .Answer { sid, yes } => return .Some(.RequestAnswer { sid: sid.clone(), yes }),
+    }
+    .None
+}
+
+pub fn is_key(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64u64 { let b = s.byte(i); if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false } }
+    true
+}
+
+/// Those whose name has `text` in it, and who are on a Hero.
+pub fn People.matching(p: People, text: str) -> Vec<comm_client.contacts.Contact> {
+    let t = std.text.lower(std.text.trim(text))
+    [c.clone() for c in p.contacts if c.router_key.len() > 0 && std.text.lower(c.display_name).contains(t)]
+}
+
+pub fn people_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, p: People, t: hero.theme.Theme, wrap: |move PeopleMsg| -> Msg) {
+    if !p.open { return }
+    hero.modal(mut v, "people", "People", t, hero.Panel { width: 520.0 }, wrap(.Close)) { mut v =>
+        if p.requests.len() > 0 {
+            hero.text(mut v, "asking", "They ask to be let in", t, hero.Text { face: ui.FACE_SEMIBOLD })
+            for i in 0..p.requests.len() {
+                if i == 5 { break }
+                let r = p.requests[i].clone()
+                v.row_at("request", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    hero.avatar(mut v, "face", r.name, t, hero.Avatar { size: 34.0, color: color_of(r.name), soft: true })
+                    v.col("who", ui.Box { gap: 2.0 }) { mut v =>
+                        hero.text(mut v, "name", if r.name.len() > 0 { r.name.clone() } else { "No name" }, t, hero.Text { face: ui.FACE_MEDIUM })
+                        hero.text(mut v, "note", if r.note.len() > 0 { r.note.clone() } else { "${r.router_key[0..16]}…" }, t, hero.Text { size: 12.0, muted: true })
+                    }
+                    hero.button(mut v, "no", "Decline", t, hero.Button { variant: .Tertiary, size: .Sm }, wrap(.Answer { sid: (r.sid ?? "").clone(), yes: false }))
+                    hero.button(mut v, "yes", "Accept", t, hero.Button { size: .Sm }, wrap(.Answer { sid: (r.sid ?? "").clone(), yes: true }))
+                }
+            }
+            hero.separator(mut v, "line1", .Horizontal, t)
+        }
+        hero.text(mut v, "new", "Add somebody", t, hero.Text { face: ui.FACE_SEMIBOLD })
+        hero.input(mut v, "who", "Their name", p.who, t, hero.Input { secondary: true }) { move s => wrap(.Who(move s)) }
+        hero.input(mut v, "key", "The key of their Hero (64 characters)", p.key, t, hero.Input { secondary: true, invalid: p.error.len() > 0 }) { move s => wrap(.Key(move s)) }
+        hero.input(mut v, "note", "A word to them, so they know it is you", p.note, t, hero.Input { secondary: true }) { move s => wrap(.Note(move s)) }
+        if p.error.len() > 0 { hero.field_error(mut v, "error", p.error, t) }
+        v.row("add", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            hero.text(mut v, "help", "They must accept before you can write to them.", t, hero.Text { size: 12.0, muted: true })
+            v.spacer("space", .Fill, .Hug)
+            hero.button(mut v, "ask", "Ask", t, hero.Button { size: .Sm, icon: .Some(.UserPlus) }, wrap(.Add))
+        }
+        hero.separator(mut v, "line2", .Horizontal, t)
+        hero.text(mut v, "you", "You", t, hero.Text { face: ui.FACE_SEMIBOLD })
+        v.row("own", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            hero.input(mut v, "name", "Your name, as others see it", p.own, t, hero.Input { secondary: true }) { move s => wrap(.Own(move s)) }
+            hero.button(mut v, "save", "Save", t, hero.Button { size: .Sm, variant: .Secondary, disabled: std.text.trim(p.own) == p.name }, wrap(.OwnSave))
+        }
+        hero.text(mut v, "mine", "Your key, for those who want to add you:", t, hero.Text { size: 12.0, muted: true })
+        hero.input(mut v, "key_mine", "Your key", p.router_key, t, hero.Input { secondary: true, size: .Sm }) { move _s => wrap(.Open) }
+    }
+}

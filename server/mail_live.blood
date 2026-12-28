@@ -1,0 +1,168 @@
+/// What the domain `mail` does.
+namespace comm.mail
+
+/// So long a mail waits before it leaves, and can be called back.
+priv const HOLD: i64 = 5
+
+pub layer MailApi.Live: MailApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } {
+    fn mail_box(req: MailListReq) -> MailPage fails { rpcbin.Fault } {
+        let all = comm.lines_in(req)?
+        let most = if req.limit == 0 { 50 } else if req.limit > 200 { 200 } else { req.limit.to_u64() }
+        let from = req.offset.to_u64()
+        let lines: Vec<MailLine> = []
+        for i in from..all.len() { if lines.len() == most { break }; lines.push(all[i].clone()) }
+        MailPage { lines, total: all.len().to_u32() }
+    }
+    fn mail_counts() -> MailCounts fails { rpcbin.Fault } {
+        let (inbox, spam): (Set<str>, Set<str>) = (Set.new(), Set.new())
+        let drafts: u32 = 0
+        let labels: Map<str, Set<str>> = Map.new()
+        for m in store.all<Mail>()? {
+            if m.draft { if m.place != .Trash { drafts += 1 }; continue }
+            if m.read || m.place == .Trash { continue }
+            if m.place == .Spam { let _ = spam.insert(m.thread_key.clone()); continue }
+            if m.place == .Inbox { let _ = inbox.insert(m.thread_key.clone()) }
+            for l in m.label_sids {
+                let there = (labels.lookup(l) ?? Set.new()).clone()
+                let _ = there.insert(m.thread_key.clone())
+                let _ = labels.insert(l.clone(), there)
+            }
+        }
+        MailCounts { inbox: inbox.len().to_u32(), spam: spam.len().to_u32(), drafts, labels: [LabelCount { label_sid: k.clone(), unread: v.len().to_u32() } for (k, v) in labels.entries()] }
+    }
+    fn mail_thread(thread_key: str) -> std.Vec<Mail> fails { rpcbin.Fault } { comm.thread(thread_key)? }
+
+    fn mail_draft_save(req: MailDraftReq) -> Mail fails { rpcbin.Fault } {
+        let d = if req.draft_sid.len() > 0 { draft(req.draft_sid)? } else {
+            let key = if req.answer_to_sid.len() > 0 { store.get<Mail>(req.answer_to_sid)?.thread_key.clone() } else { comm.new_key()? }
+            Mail { thread_key: key, mine: true, draft: true, author: Party { name: "", router_key: "" }, to: [], cc: [], bcc: [], subject: "", text: "", sent_at: comm.at(0), read: true, starred: false, place: .Archive, label_sids: [], their_sid: "", deliveries: [] }
+        }
+        d.author = Party { name: comm.owner_name()?, router_key: comm.profile()?.router_key.clone() }
+        d.to = comm.known_as(req.to)?
+        d.cc = comm.known_as(req.cc)?
+        d.bcc = comm.known_as(req.bcc)?
+        d.subject = req.subject.clone()
+        d.text = req.text.clone()
+        d.sent_at = comm.at(comm.now())
+        store.put(d)?
+    }
+    fn mail_send(draft_sid: str) -> Mail fails { rpcbin.Fault } {
+        let m = draft(draft_sid)?
+        let me = comm.our_key()?
+        let keys: Vec<str> = []
+        for list in [m.to.clone(), m.cc.clone(), m.bcc.clone()] { for p in list { if !keys.contains(p.router_key) { keys.push(p.router_key.clone()) } } }
+        if keys.len() == 0 { fail store.refused("to: say who it is for") }
+        m.draft = false
+        m.author = Party { name: comm.owner_name()?, router_key: me.clone() }
+        m.sent_at = comm.at(comm.now())
+        // Also to ourselves: then it lies in the inbox, as from anybody else.
+        let to_us = keys.contains(me)
+        m.place = if to_us { .Inbox } else { .Archive }
+        m.read = !to_us
+        m.deliveries = [Delivery { router_key: k.clone(), state: .Waiting, why: "" } for k in keys if k != me]
+        let saved = store.put(m)?
+        for d in saved.deliveries { comm.queue_after(d.router_key, .Mail, draft_sid, HOLD)? }
+        saved
+    }
+    fn mail_unsend(mail_sid: str) -> Mail fails { rpcbin.Fault } {
+        let m = store.get<Mail>(mail_sid)?
+        if !m.mine || m.draft { fail store.refused("this is not a mail you sent") }
+        let time = comm.now()
+        for d in m.deliveries {
+            let waits = false
+            for s in store.having<comm.outbox.Sending>([store.word_cell("item_sid", mail_sid), store.word_cell("router_key", d.router_key), store.word_cell("kind", "mail")])? { if s.attempts == 0 && s.next_at.secs > time { waits = true } }
+            if !waits { fail store.refused("it is too late: this mail has left") }
+        }
+        for d in m.deliveries { comm.forget(d.router_key, .Mail, mail_sid)? }
+        m.draft = true
+        m.read = true
+        m.place = .Archive
+        m.deliveries = []
+        store.put(m)?
+    }
+
+    fn mail_move(req: MailMoveReq) -> u32 fails { rpcbin.Fault } {
+        let n: u32 = 0
+        for key in req.thread_keys {
+            let all = comm.thread(key)?
+            // What we wrote ourselves only lies in the inbox when there is nothing else.
+            let received = all.any({ m => !m.mine })
+            let moved = false
+            for m in all {
+                if m.draft { continue }
+                let place: MailPlace = match req.place {
+                    .Inbox => if m.mine && received { MailPlace.Archive } else { MailPlace.Inbox },
+                    .Spam => if m.mine { m.place } else { MailPlace.Spam },
+                    // Out of the inbox; the trash and spam are emptied by moving to the inbox.
+                    .Archive => if m.place == .Inbox { MailPlace.Archive } else { m.place },
+                    .Trash => .Trash,
+                }
+                if place == m.place { continue }
+                let x = m.clone()
+                x.place = place
+                let _ = store.set(x)?
+                moved = true
+            }
+            if moved { n += 1 }
+        }
+        n
+    }
+    fn mail_mark(req: MailMarkReq) -> u32 fails { rpcbin.Fault } {
+        let n: u32 = 0
+        for key in req.thread_keys {
+            let all: Vec<Mail> = [m.clone() for m in comm.thread(key)? if !m.draft]
+            if all.len() == 0 { continue }
+            let last = all.len() - 1
+            let newest = last
+            for i in 0..all.len() { if !all[i].mine { newest = i } }
+            for i in 0..all.len() {
+                let x = all[i].clone()
+                if req.read is .Some(read) { if read { x.read = true } else if i == newest { x.read = false } }
+                if req.starred is .Some(star) { if !star { x.starred = false } else if i == last { x.starred = true } }
+                if x.read != all[i].read || x.starred != all[i].starred { let _ = store.set(x)? }
+            }
+            n += 1
+        }
+        n
+    }
+    fn mail_label(req: MailLabelReq) -> u32 fails { rpcbin.Fault } {
+        let _ = store.get<MailLabel>(req.label_sid)?
+        let n: u32 = 0
+        for key in req.thread_keys {
+            for m in comm.thread(key)? {
+                if m.label_sids.contains(req.label_sid) == req.on { continue }
+                let x = m.clone()
+                if req.on { x.label_sids.push(req.label_sid.clone()) } else { x.label_sids = [l.clone() for l in m.label_sids if l != req.label_sid] }
+                let _ = store.set(x)?
+            }
+            n += 1
+        }
+        n
+    }
+    fn mail_erase(thread_keys: std.Vec<str>) -> u32 fails { rpcbin.Fault } {
+        let n: u32 = 0
+        for key in thread_keys {
+            let gone = false
+            for m in comm.thread(key)? { if m.place == .Trash || m.place == .Spam || m.draft { erase(m)?; gone = true } }
+            if gone { n += 1 }
+        }
+        n
+    }
+    fn mail_draft_discard(draft_sid: str) -> bool fails { rpcbin.Fault } {
+        let .Some(m) = store.find<Mail>(draft_sid)? else { return false }
+        if !m.draft { fail store.refused("this is not a draft") }
+        store.delete<Mail>(draft_sid)?
+    }
+}
+
+priv fn draft(sid: str) -> Mail needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let m = store.get<Mail>(sid)?
+    if !m.draft { fail store.refused("this is not a draft: it was sent") }
+    m
+}
+
+/// What did not leave yet does not leave any more.
+priv fn erase(m: Mail) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    for d in m.deliveries { comm.forget(d.router_key, .Mail, m.sid ?? "")? }
+    let _ = store.delete<Mail>(m.sid ?? "")?
+}

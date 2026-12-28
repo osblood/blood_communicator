@@ -1,7 +1,8 @@
 # blood_communicator.messages — custom RPCs
 
 MessageSendReq = {
-  contact_sid:   str
+  contact_sid:   str  # one of these two
+  conversation_sid: str
   text:          str  # at most 64 KiB
   reply_to_sid?: str
 }
@@ -23,6 +24,18 @@ ConversationFlags = {
   pinned:           bool
 }
 
+GroupNewReq = {
+  title:        str
+  contact_sids: [str]
+}
+
+GroupEditReq = {
+  conversation_sid: str
+  title:            str   # ""=as it is
+  add_contact_sids: [str]
+  remove_keys:      [str] # router keys
+}
+
 service MessagesService {
   version:     "0.1.0"
   description: "Messages with contacts on other Heroes. Sending never waits: outbox.sending_list says what is still on its way."
@@ -32,6 +45,12 @@ service MessagesService {
   conversation_open(contact_sid: str)              -> Conversation             # made when not there
   conversation_mark_read(conversation_sid: str)    -> Conversation             # their Hero hears it
   conversation_flags_set(flags: ConversationFlags) -> Conversation
+  conversation_erase(conversation_sid: str)        -> u32                      # messages gone; only here, for ever. A group is left first
+
+  # ── groups ───────────────────────────────────────────────────────────────
+  group_new(req: GroupNewReq)          -> Conversation                        # their Heroes hear it
+  group_edit(req: GroupEditReq)        -> Conversation                        # only who made it
+  group_leave(conversation_sid: str)   -> Conversation                        # it stays here, to read
 
   # ── messages ─────────────────────────────────────────────────────────────
   message_thread(req: MessageThreadReq) -> [Message] @readonly                    # oldest first

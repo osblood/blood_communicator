@@ -1,0 +1,7 @@
+# blood_communicator.mail — MailLabel
+
+# MailLabel [rootobject]
+MailLabel = {
+  name:  str @nonblank @index @unique(fold)
+  color: str                                  # #rrggbb; ""=grey
+}

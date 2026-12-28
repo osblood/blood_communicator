@@ -1,0 +1,213 @@
+/// What the window shows, and what each click does. Nothing here waits: it leaves an `Ask`, and `take` gets the answer.
+namespace chat_app
+
+priv const MORE: u32 = 60
+
+pub enum Msg {
+    Search { text: str }
+    Open { sid: str }
+    OpenContact { sid: str }
+    OpenFound { sid: str }
+    Leave
+    Older
+    Text { change: ui.FieldChange }
+    Newline
+    Send
+    ReplyTo { sid: str }
+    Edit { sid: str }
+    Drop
+    Remove { sid: str }
+    EditLast
+    Menu
+    Mute
+    Pin
+    Members
+    MemberOut { key: str }
+    LeaveGroup
+    Erase
+    GroupForm
+    GroupTitle { text: str }
+    GroupPick { sid: str }
+    GroupMake
+    Bottom
+    People { msg: link.PeopleMsg }
+    Dark
+    TroubleOff
+    Nothing
+}
+
+/// What the text below is for.
+@derive(Eq)
+pub enum Doing { New, Reply { sid: str }, Edit { sid: str } }
+
+pub struct State {
+    pub t: hero.theme.Theme
+    pub now: link.Now = link.Now {}
+    pub online: bool = false
+    pub why: str = ""
+    pub people: link.People = link.People {}
+    pub chats: Vec<comm_client.messages.Conversation> = []
+    pub loaded: bool = false
+    pub search: str = ""
+    pub found: Vec<comm_client.messages.Message> = []
+    /// The chat that is open, or "".
+    pub sid: str = ""
+    pub talk: Vec<comm_client.messages.Message> = []
+    pub limit: u32 = 60
+    pub text: hero.TextAreaState
+    pub doing: Doing = .New
+    /// What was typed in each chat and not sent, until the window closes.
+    pub kept: Map<str, str>
+    /// Go to the last message.
+    pub fall: bool = false
+    pub menu: bool = false
+    pub members: bool = false
+    pub group: bool = false
+    pub group_title: str = ""
+    pub group_who: Vec<str> = []
+    pub trouble: str = ""
+    pub asks: Vec<link.Ask> = []
+}
+
+pub fn State.new(dark: bool) -> State { State { t: if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() }, text: hero.TextAreaState.new(""), kept: Map.new() } }
+
+pub fn State.chat(s: State) -> Option<comm_client.messages.Conversation> {
+    for c in s.chats { if (c.sid ?? "") == s.sid { return .Some(c.clone()) } }
+    .None
+}
+
+pub fn State.message(s: State, sid: str) -> Option<comm_client.messages.Message> {
+    for m in s.talk { if (m.sid ?? "") == sid { return .Some(m.clone()) } }
+    .None
+}
+
+/// What a chat is called.
+pub fn State.title(s: State, c: comm_client.messages.Conversation) -> str {
+    if c.group_key.len() > 0 { return c.title.clone() }
+    for p in s.people.contacts { if p.sid == c.contact_sid { return p.display_name.clone() } }
+    "Somebody"
+}
+
+/// The chats whose name has what is searched, as they are shown.
+pub fn State.shown(s: State) -> Vec<comm_client.messages.Conversation> {
+    let t = std.text.lower(std.text.trim(s.search))
+    [c.clone() for c in s.chats if t.len() == 0 || std.text.lower(s.title(c)).contains(t)]
+}
+
+/// Contacts with whom there is no chat yet.
+pub fn State.others(s: State) -> Vec<comm_client.contacts.Contact> { [p.clone() for p in s.people.matching(s.search) if !s.chats.any({ c => c.contact_sid == p.sid })] }
+
+fn State.refresh(mut s: State) {
+    s.asks.push(.Chats)
+    s.asks.push(.People)
+    if s.sid.len() > 0 { s.asks.push(.Talk { sid: s.sid.clone(), limit: s.limit }) }
+}
+
+fn State.open(mut s: State, sid: str) {
+    if s.sid == sid { return }
+    if s.sid.len() > 0 { let typed = if s.doing is .Edit(_) { "" } else { "${s.text.value()}" }; let _ = s.kept.insert(s.sid.clone(), typed) }
+    s.sid = sid.clone()
+    s.talk = []
+    s.limit = MORE
+    s.menu = false
+    s.members = false
+    s.doing = .New
+    s.text = hero.TextAreaState.new((s.kept.lookup(sid) ?? "").clone())
+    s.fall = true
+    if sid.len() > 0 { s.asks.push(.Talk { sid: sid.clone(), limit: MORE }) }
+    s.read_it()
+}
+
+/// The other side hears that it was read: only while the chat is open.
+fn State.read_it(mut s: State) { if s.chat() is .Some(c) && c.unread > 0 { s.asks.push(.ChatRead(s.sid.clone())) } }
+
+/// Takes in what the server said.
+pub fn State.take(mut s: State, got: link.Got) {
+    match got {
+        .Online => { s.online = true; s.why = "" },
+        .Offline(why) => { s.online = false; s.why = why.clone() },
+        .Changed => s.refresh(),
+        .Clock { now, offset } => s.now = link.Now { secs: now, offset },
+        .People { profile, contacts, requests } => s.people.take(profile, contacts, requests),
+        .Chats(all) => { s.chats = all.clone(); s.loaded = true; s.read_it() },
+        .Chat(c) => {
+            if !s.chats.any({ x => x.sid == c.sid }) { s.chats.push(c.clone()) }
+            s.search = ""
+            s.open((c.sid ?? "").clone())
+        },
+        .Talk { sid, messages } => if sid == s.sid {
+            let before = if s.talk.len() > 0 { (s.talk[s.talk.len() - 1].sid ?? "").clone() } else { "" }
+            let after = if messages.len() > 0 { (messages[messages.len() - 1].sid ?? "").clone() } else { "" }
+            if before != after { s.fall = true }
+            s.talk = messages.clone()
+        },
+        .Found { text, messages } => if text == std.text.trim(s.search) { s.found = messages.clone() },
+        .Trouble { text, .. } => s.trouble = text.clone(),
+        _ => (),
+    }
+}
+
+fn State.send(mut s: State) {
+    let text = std.text.trim(s.text.value()).clone()
+    if text.len() == 0 || s.sid.len() == 0 { return }
+    match s.doing {
+        .Edit(sid) => s.asks.push(.Edit(comm_client.messages.MessageEditReq { message_sid: sid.clone(), text })),
+        .Reply(sid) => s.asks.push(.Say(comm_client.messages.MessageSendReq { contact_sid: "", conversation_sid: s.sid.clone(), text, reply_to_sid: .Some(sid.clone()) })),
+        .New => s.asks.push(.Say(comm_client.messages.MessageSendReq { contact_sid: "", conversation_sid: s.sid.clone(), text, reply_to_sid: .None })),
+    }
+    s.doing = .New
+    s.text = hero.TextAreaState.new("")
+}
+
+fn State.type_in(mut s: State, text: str) { let _ = s.text.apply(ui.FieldChange { operation: .Commit, selection: s.text.range(), text: text.clone() }) }
+
+pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Search(text) => {
+            s.search = text.clone()
+            s.found = []
+            if std.text.trim(text).len() > 1 { s.asks.push(.Find(std.text.trim(text).clone())) }
+        },
+        .Open(sid) => { s.open(sid); cmds.focus(writing()) },
+        .OpenFound(sid) => { s.search = ""; s.open(sid); cmds.focus(writing()) },
+        .OpenContact(sid) => { s.asks.push(.ChatOpen(sid.clone())); cmds.focus(writing()) },
+        .Leave => if s.menu { s.menu = false } else if s.doing != .New { s.doing = .New; s.text = hero.TextAreaState.new("") } else if s.search.len() > 0 { s.search = "" } else { s.open("") },
+        .Older => { s.limit = if s.limit + MORE > 200 { 200 } else { s.limit + MORE }; s.asks.push(.Talk { sid: s.sid.clone(), limit: s.limit }) },
+        .Text(change) => { let _ = s.text.apply(change) },
+        .Newline => s.type_in("\n"),
+        .Send => s.send(),
+        .ReplyTo(sid) => { if s.doing is .Edit(_) { s.text = hero.TextAreaState.new("") }; s.doing = .Reply(sid.clone()); cmds.focus(writing()) },
+        .Edit(sid) => if s.message(sid) is .Some(m) { s.doing = .Edit(sid.clone()); s.text = hero.TextAreaState.new(m.text.clone()); cmds.focus(writing()) },
+        .EditLast => {
+            if s.text.value().len() > 0 { return }
+            let last = ""
+            for m in s.talk { if m.mine && !m.deleted { last = (m.sid ?? "").clone() } }
+            if last.len() > 0 { s.on(.Edit(last), mut cmds) }
+        },
+        .Drop => { if s.doing is .Edit(_) { s.text = hero.TextAreaState.new("") }; s.doing = .New },
+        .Remove(sid) => s.asks.push(.Unsay(sid.clone())),
+        .Menu => s.menu = !s.menu,
+        .Mute => { if s.chat() is .Some(c) { s.asks.push(.ChatFlags(comm_client.messages.ConversationFlags { conversation_sid: s.sid.clone(), muted: !c.muted, pinned: c.pinned })) }; s.menu = false },
+        .Pin => { if s.chat() is .Some(c) { s.asks.push(.ChatFlags(comm_client.messages.ConversationFlags { conversation_sid: s.sid.clone(), muted: c.muted, pinned: !c.pinned })) }; s.menu = false },
+        .Members => { s.members = !s.members; s.menu = false; s.group_who = [] },
+        .MemberOut(key) => s.asks.push(.GroupEdit(comm_client.messages.GroupEditReq { conversation_sid: s.sid.clone(), title: "", add_contact_sids: [], remove_keys: [key.clone()] })),
+        .LeaveGroup => { s.asks.push(.GroupLeave(s.sid.clone())); s.menu = false; s.members = false },
+        .Erase => { s.asks.push(.ChatErase(s.sid.clone())); let _ = s.kept.insert(s.sid.clone(), ""); s.text = hero.TextAreaState.new(""); s.open("") },
+        .GroupForm => { s.group = !s.group; s.group_title = ""; s.group_who = [] },
+        .GroupTitle(text) => s.group_title = text.clone(),
+        .GroupPick(sid) => if s.group_who.contains(sid) { s.group_who = [x.clone() for x in s.group_who if x != sid] } else { s.group_who.push(sid.clone()) },
+        .GroupMake => {
+            if s.group_who.len() == 0 { return }
+            if s.members { s.asks.push(.GroupEdit(comm_client.messages.GroupEditReq { conversation_sid: s.sid.clone(), title: "", add_contact_sids: std.mem.take(mut s.group_who), remove_keys: [] })); return }
+            if std.text.trim(s.group_title).len() == 0 { return }
+            s.asks.push(.GroupNew(comm_client.messages.GroupNewReq { title: std.text.trim(s.group_title).clone(), contact_sids: s.group_who.clone() }))
+            s.group = false
+            cmds.focus(writing())
+        },
+        .Bottom => s.fall = true,
+        .People(m) => if s.people.on(m) is .Some(ask) { s.asks.push(ask) },
+        .Dark => s.t = if s.t.is_dark() { hero.theme.Theme.light() } else { hero.theme.Theme.dark() },
+        .TroubleOff => s.trouble = "",
+        .Nothing => (),
+    }
+}

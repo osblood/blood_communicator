@@ -4,6 +4,8 @@
 Message = {
   conversation_sid: str @nonblank @index @ref(Conversation)
   mine:             bool @index
+  from_key:         str                                 # router key of who wrote it; ""=mine
+  from_name:        str                                 # their name at that moment; ""=mine
   text:             str
   sent_at:          otime                               # clock of the sender
   state:            MessageState @index

@@ -126,9 +126,8 @@ pub layer GuestApi.Live: GuestApi needs { sql.Db, store.Place, std.sys.Clock, rp
     fn message_put(message: MessagePut) -> bool fails { rpcbin.Fault } {
         let g = comm.guest()?
         let hero = g.hero()?
-        let from = g.must_be_accepted()?
         need_sid("message_sid", message.message_sid)?
-        let c = comm.conversation_with(from.sid ?? "")?
+        let c = comm.conversation_of_guest(g, message.group_key)?
         let sid = (c.sid ?? "").clone()
         let theirs = "$hero/${message.message_sid}"
         for m in store.having<comm.messages.Message>([store.word_cell("their_sid", theirs)])? {
@@ -138,23 +137,76 @@ pub layer GuestApi.Live: GuestApi needs { sql.Db, store.Place, std.sys.Clock, rp
             new.deleted = message.deleted
             new.edited_at = message.edited_at
             let _ = store.set(new)?
+            if c.last_at == new.sent_at { c.last_preview = if new.deleted { "" } else { comm.preview(new.text) }; let _ = store.set(c)? }
             return false
         }
         let time = comm.now()
         // A clock that runs ahead would keep a message on top for ever.
         let sent = if message.sent_at.secs > time || message.sent_at.secs < 0 { comm.at(time) } else { message.sent_at }
-        let m = store.put(comm.messages.Message { conversation_sid: sid.clone(), mine: false, text: if message.deleted { "" } else { message.text.clone() }, sent_at: sent, state: .Received, their_sid: theirs, reply_to_sid: answered(message, hero, sid)?, edited_at: message.edited_at, deleted: message.deleted })?
-        if !m.deleted { c.unread += 1; c.last_preview = comm.preview(m.text) }
+        let m = store.put(comm.messages.Message { conversation_sid: sid.clone(), mine: false, from_key: hero.clone(), from_name: comm.name_in(c.members, hero)?, text: if message.deleted { "" } else { message.text.clone() }, sent_at: sent, state: .Received, their_sid: theirs, reply_to_sid: answered(message, hero, sid)?, edited_at: message.edited_at, deleted: message.deleted })?
+        if !m.deleted { c.unread += 1; c.last_preview = comm.preview(m.text); c.last_from = m.from_name.clone() }
         if sent.secs > c.last_at.secs { c.last_at = sent }
         let _ = store.set(c)?
         true
     }
-    fn message_read(up_to: rpcbin.Time) -> bool fails { rpcbin.Fault } {
-        let from = comm.guest()?.must_be_accepted()?
-        let c = comm.conversation_with(from.sid ?? "")?
+    fn message_read(read: MessageRead) -> bool fails { rpcbin.Fault } {
+        let c = comm.conversation_of_guest(comm.guest()?, read.group_key)?
+        let up_to = read.up_to
         if up_to.secs <= c.their_read_at.secs { return false }
         c.their_read_at = if up_to.secs > comm.now() { comm.at(comm.now()) } else { up_to }
         let _ = store.set(c)?
+        true
+    }
+
+    fn group_put(group: GroupPut) -> bool fails { rpcbin.Fault } {
+        let g = comm.guest()?
+        let hero = g.hero()?
+        let me = comm.our_key()?
+        if !comm.is_hex(group.group_key, 32) { fail store.refused("group_key: 32 hex digits") }
+        if group.members.len() > 200 { fail store.refused("a group has at most 200 members") }
+        for m in group.members { if !comm.is_hex(m.router_key, 64) { fail store.refused("members: a router_key is 64 hex digits") }; comm.at_most("members", m.name, 200)? }
+        let inside = group.members.any({ m => m.router_key == me })
+        if comm.group_with(group.group_key)? is .Some(old) {
+            if old.admin_key != hero { fail store.refused("only who made the group can change it") }
+            let c = old.clone()
+            c.title = group.title.clone()
+            c.members = group.members.clone()
+            // Who went out by themselves is not brought back by a new name of the group.
+            if !inside { c.left = true }
+            let _ = store.set(c)?
+            return false
+        }
+        let _ = g.must_be_accepted()?
+        if !inside || !group.members.any({ m => m.router_key == hero }) { return false }
+        let _ = store.set(comm.messages.Conversation {
+            contact_sid: .None, group_key: group.group_key.clone(), title: group.title.clone(), admin_key: hero.clone(), members: group.members.clone(), left: false, last_at: comm.at(comm.now()), last_preview: "", last_from: "",
+            unread: 0, read_at: comm.at(0), their_read_at: comm.at(0), muted: false, pinned: false,
+        })?
+        true
+    }
+    fn group_leave(group_key: str) -> bool fails { rpcbin.Fault } {
+        let hero = comm.guest()?.hero()?
+        let .Some(c) = comm.group_with(group_key)? else { return false }
+        let left: Vec<comm.messages.ChatMember> = [m.clone() for m in c.members if m.router_key != hero]
+        if left.len() == c.members.len() { return false }
+        c.members = left
+        let _ = store.set(c)?
+        true
+    }
+
+    fn mail_put(mail: MailPut) -> bool fails { rpcbin.Fault } {
+        let g = comm.guest()?
+        let hero = g.hero()?
+        let from = g.must_be_accepted()?
+        need_sid("mail_sid", mail.mail_sid)?
+        let theirs = "$hero/${mail.mail_sid}"
+        if store.having<comm.mail.Mail>([store.word_cell("their_sid", theirs)])?.len() > 0 { return false }
+        let time = comm.now()
+        let _ = store.set(comm.mail.Mail {
+            thread_key: mail.thread_key.clone(), mine: false, draft: false, author: comm.mail.Party { name: from.display_name.clone(), router_key: hero.clone() }, to: comm.known_as(mail.to)?, cc: comm.known_as(mail.cc)?, bcc: [],
+            subject: mail.subject.clone(), text: mail.text.clone(), sent_at: if mail.sent_at.secs > time || mail.sent_at.secs < 0 { comm.at(time) } else { mail.sent_at }, read: false, starred: false, place: .Inbox,
+            label_sids: [], their_sid: theirs, deliveries: [],
+        })?
         true
     }
 

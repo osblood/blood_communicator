@@ -1,0 +1,10 @@
+# blood_communicator.mail — shared enums
+
+# Where a mail lies. archive=only in all mail
+MailPlace = "inbox" | "archive" | "spam" | "trash"
+
+# waiting=not at their Hero yet; held=they did not let us in yet; refused=will never arrive
+DeliveryState = "waiting" | "delivered" | "held" | "refused"
+
+# all=all but spam and trash; label and search need the field for it
+MailBox = "inbox" | "starred" | "sent" | "drafts" | "all" | "spam" | "trash" | "label" | "search"

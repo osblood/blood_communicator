@@ -1,0 +1,74 @@
+/// Times and text as people read them.
+namespace link
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+priv const DAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+/// The clock here: seconds since 1970, and how far the local time is ahead of it.
+@derive(Copy)
+pub struct Now { pub secs: i64 = 0, pub offset: i64 = 0 }
+
+/// Divided, downwards also below zero, and what is left.
+priv fn down(a: i64, b: i64) -> i64 { let q = a / b; if a % b < 0 { q - 1 } else { q } }
+priv fn rest(a: i64, b: i64) -> i64 { a - down(a, b) * b }
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn Now.day(n: Now, t: i64) -> i64 { down(t + n.offset, 86400) }
+
+pub fn Now.hour(n: Now, t: i64) -> str { let s = rest(t + n.offset, 86400); "${two(s / 3600)}:${two(s % 3600 / 60)}" }
+
+priv fn Now.date(n: Now, t: i64) -> std.time.Date { std.time.civil_from_days(std.num.clamp(n.day(t), std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY)) }
+
+/// `14:05`, `3 Jan` or `03/01/26`.
+pub fn Now.short(n: Now, t: i64) -> str {
+    if n.day(t) == n.day(n.secs) { return n.hour(t) }
+    let (d, today) = (n.date(t), n.date(n.secs))
+    if d.year == today.year { return "${d.day.to_i64()} ${MONTHS[d.month.to_u64() - 1]}" }
+    "${two(d.day.to_i64())}/${two(d.month.to_i64())}/${two(d.year.to_i64() % 100)}"
+}
+
+/// `Today`, `Yesterday`, `Monday 3 Jan` or `3 Jan 2026`.
+pub fn Now.day_name(n: Now, t: i64) -> str {
+    let (day, today) = (n.day(t), n.day(n.secs))
+    if day == today { return "Today" }
+    if day == today - 1 { return "Yesterday" }
+    let d = n.date(t)
+    let short = "${d.day.to_i64()} ${MONTHS[d.month.to_u64() - 1]}"
+    if d.year == n.date(n.secs).year { "${DAYS[rest(day + 3, 7).to_u64()]} $short" } else { "$short ${d.year}" }
+}
+
+/// `Mon 3 Jan 2027, 14:05`
+pub fn Now.long(n: Now, t: i64) -> str {
+    let d = n.date(t)
+    "${DAYS[rest(n.day(t) + 3, 7).to_u64()][0..3]} ${d.day.to_i64()} ${MONTHS[d.month.to_u64() - 1]} ${d.year}, ${n.hour(t)}"
+}
+
+/// `text` on one line, cut with `…` where `width` ends.
+pub fn fit<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    let line = text.replace("\n", " ")
+    if line.len() > 400 { line = line[0..line.floor_char_boundary(400)].clone() }
+    if v.measure_text(line, font) <= width { return line }
+    let (lo, hi): (u64, u64) = (0, line.len())
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if v.measure_text("${line[0..line.floor_char_boundary(mid)]}…", font) <= width { lo = mid } else { hi = mid }
+    }
+    "${std.text.trim_end(line[0..line.floor_char_boundary(lo)])}…"
+}
+
+/// Always the same color for the same name.
+pub fn color_of(name: str) -> hero.core.Color {
+    let n: u64 = 0
+    for i in 0..name.len() { n = (n * 31 + name.byte(i).to_u64()) % 1000003 }
+    [hero.core.Color.Accent, .Success, .Warning, .Danger][n % 4]
+}
+
+test "times are short, and in the local zone" {
+    // Thursday 31 December 2026, 23:30 in UTC: in a zone an hour ahead it is Friday.
+    let t: i64 = 1798759800
+    let n = Now { secs: t + 60, offset: 3600 }
+    assert n.hour(t) == "00:30" && n.short(t) == "00:30" && n.day_name(t) == "Today"
+    assert n.short(t - 7200) == "31/12/26" && n.day_name(t - 7200) == "Yesterday"
+    assert n.long(t) == "Fri 1 Jan 2027, 00:30"
+}

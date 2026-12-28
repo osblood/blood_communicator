@@ -1,0 +1,190 @@
+/// The calls to the server. They run in a task of their own, so a window never waits: it sends an `Ask`, and takes in a
+/// `Got` when it comes. After each change on the server comes `.Changed`, whoever made it.
+namespace link
+
+pub enum Ask {
+    Clock
+    // people
+    People
+    PersonAdd { req: comm_client.people.PersonAskReq }
+    RequestAnswer { sid: str, yes: bool }
+    NameSave { name: str }
+    // mail
+    Box { req: comm_client.mail.MailListReq }
+    Counts
+    Mails { thread_key: str }
+    DraftSave { compose: u64, req: comm_client.mail.MailDraftReq }
+    DraftSend { compose: u64, req: comm_client.mail.MailDraftReq }
+    DraftDiscard { sid: str }
+    Unsend { sid: str }
+    Move { req: comm_client.mail.MailMoveReq }
+    Mark { req: comm_client.mail.MailMarkReq }
+    Label { req: comm_client.mail.MailLabelReq }
+    LabelNew { name: str, color: str }
+    LabelDelete { sid: str }
+    Erase { keys: Vec<str> }
+    // chat
+    Chats
+    ChatOpen { contact_sid: str }
+    ChatRead { sid: str }
+    ChatErase { sid: str }
+    ChatFlags { flags: comm_client.messages.ConversationFlags }
+    GroupNew { req: comm_client.messages.GroupNewReq }
+    GroupEdit { req: comm_client.messages.GroupEditReq }
+    GroupLeave { sid: str }
+    Talk { sid: str, limit: u32 }
+    Say { req: comm_client.messages.MessageSendReq }
+    Edit { req: comm_client.messages.MessageEditReq }
+    Unsay { sid: str }
+    Find { text: str }
+}
+
+pub enum Got {
+    Online
+    Offline { why: str }
+    /// Something is different on the server: ask again for what is shown.
+    Changed
+    /// What was asked cannot be. `compose`: of which mail that is being written, or 0.
+    Trouble { text: str, compose: u64 }
+    Clock { now: i64, offset: i64 }
+    People { profile: comm_client.contacts.Profile, contacts: Vec<comm_client.contacts.Contact>, requests: Vec<comm_client.contacts.ContactRequest> }
+    Box { req: comm_client.mail.MailListReq, page: comm_client.mail.MailPage }
+    Counts { counts: comm_client.mail.MailCounts, labels: Vec<comm_client.mail.MailLabel> }
+    Mails { thread_key: str, mails: Vec<comm_client.mail.Mail> }
+    Draft { compose: u64, mail: comm_client.mail.Mail }
+    Sent { compose: u64, mail: comm_client.mail.Mail }
+    Unsent { mail: comm_client.mail.Mail }
+    Chats { all: Vec<comm_client.messages.Conversation> }
+    Chat { conversation: comm_client.messages.Conversation }
+    Talk { sid: str, messages: Vec<comm_client.messages.Message> }
+    Found { text: str, messages: Vec<comm_client.messages.Message> }
+}
+
+pub const SERVICE: str = "blood_communicator"
+/// So often it looks whether something changed.
+priv const LOOK: u64 = 700000000
+
+/// Where hero_router and the server are. Read before the first task: one beside the window may not look in the environment.
+pub struct Way { router: rpcbin.Peer, path: str }
+pub fn way() -> Way needs { std.sys.Env } { Way { router: rpcbin.router(), path: rpcbin.socket_of(SERVICE) } }
+
+priv fn connect(w: Way) -> rpcbin.Peer needs { std.sys.Net } fails { rpcbin.Fault } {
+    let opened = provide { rpcbin.Sessions.Remote(w.router) } { rpcbin.Sessions.session_open_local(rpcbin.LocalSession { service: SERVICE })? }
+    rpcbin.Peer { service: SERVICE, path: w.path.clone(), session: opened.rpc_session.bytes }
+}
+
+/// Does what is asked, until `asks` is closed.
+pub fn work(w: Way, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Got>) needs { std.sys.Net, std.sys.Clock } {
+    let peer: Option<rpcbin.Peer> = .None
+    let (seen, told, clock): (u64, bool, i64) = (0, false, 0)
+    while true {
+        let ask: Option<Ask> = match asks.recv_timeout(LOOK) { .Ok(a) => .Some(a.clone()), .Err(.Timeout) => .None, .Err(_) => return }
+        if peer is .None {
+            try {
+                peer = .Some(connect(w)?)
+                told = false
+                seen = 0
+                let _ = out.send(.Online)
+            } catch { rpcbin.Fault { text, .. } => {
+                if !told { let _ = out.send(.Offline(text)); told = true }
+            } }
+        }
+        let .Some(p) = peer else { continue }
+        // The day and the summer time change while a window is open.
+        let now = std.sys.Clock.wall()
+        if now.ns / 60000000000 != clock { clock = now.ns / 60000000000; let _ = out.send(clock_now()) }
+        if ask is .Some(a) {
+            let compose: u64 = match a { .DraftSave { compose, .. } | .DraftSend { compose, .. } => compose, _ => 0 }
+            try { for g in answers(p, a)? { let _ = out.send(g.clone()) } } catch { rpcbin.Fault { text, .. } => { let _ = out.send(.Trouble { text, compose }) } }
+        }
+        try {
+            let n = provide { comm_client.outbox.OutboxApi.Remote(p) } { comm_client.outbox.OutboxApi.change_count()? }
+            if n != seen { seen = n; let _ = out.send(.Changed) }
+        } catch { rpcbin.Fault { text, .. } => {
+            peer = .None
+            if !told { let _ = out.send(.Offline(text)); told = true }
+        } }
+    }
+}
+
+priv fn clock_now() -> Got needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    let now = t.ns / 1000000000
+    let offset: i64 = try { std.sys.Clock.zone_offset(t)? } catch { std.sys.IoError { .. } => 0 }
+    .Clock { now, offset }
+}
+
+priv fn answers(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net, std.sys.Clock } fails { rpcbin.Fault } {
+    match ask {
+        .Clock => [clock_now()],
+        .People | .PersonAdd(_) | .RequestAnswer { .. } | .NameSave(_) => people(p, ask)?,
+        .Chats | .ChatOpen(_) | .ChatRead(_) | .ChatErase(_) | .ChatFlags(_) | .GroupNew(_) | .GroupEdit(_) | .GroupLeave(_) | .Talk { .. } | .Say(_) | .Edit(_) | .Unsay(_) | .Find(_) => chat(p, ask)?,
+        _ => mail(p, ask)?,
+    }
+}
+
+priv fn people(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net } fails { rpcbin.Fault } {
+    provide { comm_client.contacts.ContactsApi.Remote(p), comm_client.people.PeopleApi.Remote(p) } {
+        match ask {
+            .PersonAdd(req) => { let _ = comm_client.people.PeopleApi.person_ask(req)? },
+            .RequestAnswer { sid, yes } => { if yes { let _ = comm_client.contacts.ContactsApi.request_accept(sid)? } else { let _ = comm_client.contacts.ContactsApi.request_decline(sid)? } },
+            .NameSave(name) => {
+                let mine = comm_client.contacts.ContactsApi.profile_mine()?
+                let cut = name.find(" ") ?? name.len()
+                mine.first_name = name[0..cut].clone()
+                mine.last_name = std.text.trim(name[cut..name.len()]).clone()
+                let _ = comm_client.contacts.ContactsApi.profile_save(mine)?
+            },
+            _ => (),
+        }
+        let contacts = comm_client.contacts.ContactsApi.contact_search(comm_client.contacts.ContactSearchReq { query: "", group_sid: .None, tag: .None, favorites_only: false })?
+        [.People { profile: comm_client.contacts.ContactsApi.profile_mine()?, contacts, requests: comm_client.contacts.ContactsApi.request_box()? }]
+    }
+}
+
+priv fn mail(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net } fails { rpcbin.Fault } {
+    provide { comm_client.mail.MailApi.Remote(p), comm_client.mail.MailRows.Remote(p) } {
+        match ask {
+            .Box(req) => return [.Box { req: req.clone(), page: comm_client.mail.MailApi.mail_box(req)? }],
+            .Counts => return [.Counts { counts: comm_client.mail.MailApi.mail_counts()?, labels: comm_client.mail.MailRows.mail_label_list_full()? }],
+            .Mails(key) => return [.Mails { thread_key: key.clone(), mails: comm_client.mail.MailApi.mail_thread(key)? }],
+            .DraftSave { compose, req } => return [.Draft { compose, mail: comm_client.mail.MailApi.mail_draft_save(req)? }],
+            .DraftSend { compose, req } => {
+                let d = comm_client.mail.MailApi.mail_draft_save(req)?
+                return [.Sent { compose, mail: comm_client.mail.MailApi.mail_send(d.sid ?? "")? }]
+            },
+            .Unsend(sid) => return [.Unsent { mail: comm_client.mail.MailApi.mail_unsend(sid)? }],
+            .DraftDiscard(sid) => { let _ = comm_client.mail.MailApi.mail_draft_discard(sid)? },
+            .Move(req) => { let _ = comm_client.mail.MailApi.mail_move(req)? },
+            .Mark(req) => { let _ = comm_client.mail.MailApi.mail_mark(req)? },
+            .Label(req) => { let _ = comm_client.mail.MailApi.mail_label(req)? },
+            .LabelNew { name, color } => { let _ = comm_client.mail.MailRows.mail_label_set(comm_client.mail.MailLabel { name: name.clone(), color: color.clone() })? },
+            .LabelDelete(sid) => { let _ = comm_client.mail.MailRows.mail_label_delete(sid)? },
+            .Erase(keys) => { let _ = comm_client.mail.MailApi.mail_erase(keys)? },
+            _ => (),
+        }
+        []
+    }
+}
+
+priv fn chat(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net } fails { rpcbin.Fault } {
+    provide { comm_client.messages.MessagesApi.Remote(p) } {
+        match ask {
+            .Chats => return [.Chats(comm_client.messages.MessagesApi.conversation_inbox()?)],
+            .ChatOpen(sid) => return [.Chat(comm_client.messages.MessagesApi.conversation_open(sid)?)],
+            .GroupNew(req) => return [.Chat(comm_client.messages.MessagesApi.group_new(req)?)],
+            .Talk { sid, limit } => return [.Talk { sid: sid.clone(), messages: comm_client.messages.MessagesApi.message_thread(comm_client.messages.MessageThreadReq { conversation_sid: sid.clone(), before_sid: .None, limit })? }],
+            .Find(text) => return [.Found { text: text.clone(), messages: comm_client.messages.MessagesApi.message_search(text)? }],
+            .ChatRead(sid) => { let _ = comm_client.messages.MessagesApi.conversation_mark_read(sid)? },
+            .ChatErase(sid) => { let _ = comm_client.messages.MessagesApi.conversation_erase(sid)? },
+            .ChatFlags(flags) => { let _ = comm_client.messages.MessagesApi.conversation_flags_set(flags)? },
+            .GroupEdit(req) => { let _ = comm_client.messages.MessagesApi.group_edit(req)? },
+            .GroupLeave(sid) => { let _ = comm_client.messages.MessagesApi.group_leave(sid)? },
+            .Say(req) => { let _ = comm_client.messages.MessagesApi.message_send(req)? },
+            .Edit(req) => { let _ = comm_client.messages.MessagesApi.message_edit(req)? },
+            .Unsay(sid) => { let _ = comm_client.messages.MessagesApi.message_remove(sid)? },
+            _ => (),
+        }
+        []
+    }
+}

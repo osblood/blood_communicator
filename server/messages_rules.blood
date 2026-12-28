@@ -1,7 +1,13 @@
 /// The rules of `messages` that its schema cannot say.
 namespace comm.messages
 
-impl store.Rules for Conversation {}
+impl store.Rules for Conversation {
+    fn before(mut x: Self) fails { rpcbin.Fault } {
+        if (x.contact_sid is .None) == (x.group_key.len() == 0) { fail store.refused("a conversation is with one contact, or a group") }
+        if x.group_key.len() > 0 && store.is_blank(x.title) { fail store.refused("title: a group has a name") }
+        comm.at_most("title", x.title, 200)?
+    }
+}
 impl store.Rules for Message {
     fn before(mut x: Self) fails { rpcbin.Fault } {
         comm.at_most("text", x.text, comm.LONGEST_TEXT)?

@@ -1,0 +1,31 @@
+/// The rules of `mail` that its schema cannot say.
+namespace comm.mail
+
+pub const LONGEST_SUBJECT: u64 = 1000
+pub const LONGEST_MAIL: u64 = 262144
+pub const MOST_PARTIES: u64 = 100
+
+impl store.Rules for Mail {
+    fn before(mut x: Self) fails { rpcbin.Fault } {
+        if !comm.is_hex(x.thread_key, 32) { fail store.refused("thread_key: 32 hex digits") }
+        // A subject is one line.
+        x.subject = std.text.trim(x.subject.replace("\r", "").replace("\n", " ")).clone()
+        comm.at_most("subject", x.subject, LONGEST_SUBJECT)?
+        comm.at_most("text", x.text, LONGEST_MAIL)?
+        if x.to.len() + x.cc.len() + x.bcc.len() > MOST_PARTIES { fail store.refused("a mail goes to at most $MOST_PARTIES people") }
+        for list in [x.to.clone(), x.cc.clone(), x.bcc.clone()] {
+            for p in list {
+                comm.at_most("name", p.name, 200)?
+                if !comm.is_hex(p.router_key, 64) { fail store.refused("${if store.is_blank(p.name) { "router_key" } else { p.name.clone() }}: this is not somebody on a Hero (a router_key is 64 hex digits)") }
+            }
+        }
+    }
+}
+
+impl store.Rules for MailLabel {
+    fn before(mut x: Self) fails { rpcbin.Fault } {
+        x.name = std.text.trim(x.name).clone()
+        comm.at_most("name", x.name, 60)?
+        if x.color.len() > 0 && !(x.color.starts_with("#") && comm.is_hex(std.text.lower(x.color[1..x.color.len()]), 6)) { fail store.refused("color: as #rrggbb, or empty") }
+    }
+}

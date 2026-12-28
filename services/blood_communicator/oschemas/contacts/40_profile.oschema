@@ -9,4 +9,5 @@ Profile = {
   org:         str
   emails:      [EmailAddress]
   phones:      [PhoneNumber]
+  router_key:   str              # of this Hero, from hero_router; ""=not asked yet. profile_save leaves it
 }

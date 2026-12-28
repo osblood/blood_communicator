@@ -1,14 +1,26 @@
 # blood_communicator.messages — Conversation
 
+# Somebody in a group
+ChatMember = {
+  router_key: str
+  name:       str  # as who made the group calls them
+}
+
 # Conversation [rootobject]
-# All that was said with one contact. Each of the two Heroes keeps its own.
+# All that was said with one contact, or in one group. Each Hero keeps its own.
 Conversation = {
-  contact_sid:   str @nonblank @index @unique @ref(contacts:Contact, restrict)
+  contact_sid?:  str @index @unique @ref(contacts:Contact, restrict)  # ?=a group
+  group_key:     str @index     # 32 hex, the same on every Hero; ""=with one contact
+  title:         str            # of a group; ""=with one contact
+  admin_key:     str            # router key of who made the group: only they change it
+  members:       [ChatMember]   # of a group, us too
+  left:          bool           # a group we are out of
   last_at:       otime          # 0=nothing said yet
   last_preview:  str
+  last_from:     str            # name of who said it; ""=we
   unread:        u32
-  read_at:       otime         # how far the owner has read
-  their_read_at: otime         # how far they have read
+  read_at:       otime          # how far the owner has read
+  their_read_at: otime          # how far they have read; of a group: the one who read most
   muted:         bool
   pinned:        bool
 }

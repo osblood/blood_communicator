@@ -9,9 +9,14 @@ priv const HELD_PAUSE: i64 = 120
 
 /// That Hero must hear of `item`. A row that waits already is replaced, so an answer to the old one cannot end the new one.
 pub fn queue(router_key: str, kind: comm.outbox.SendingKind, item: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    queue_after(router_key, kind, item, 0)?
+}
+
+/// The same, but not before `pause` seconds.
+pub fn queue_after(router_key: str, kind: comm.outbox.SendingKind, item: str, pause: i64) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     forget(router_key, kind, item)?
     let time = at(now())
-    let _ = store.set(comm.outbox.Sending { router_key: router_key.clone(), kind, item_sid: item.clone(), state: .Waiting, since: time, attempts: 0, next_at: time, last_error: "" })?
+    let _ = store.set(comm.outbox.Sending { router_key: router_key.clone(), kind, item_sid: item.clone(), state: .Waiting, since: time, attempts: 0, next_at: at(time.secs + pause), last_error: "" })?
 }
 
 pub fn forget(router_key: str, kind: comm.outbox.SendingKind, item: str) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
@@ -48,11 +53,23 @@ priv fn call(s: comm.outbox.Sending) needs { sql.Db, store.Place, comm.guest.Gue
         .Message => {
             let .Some(m) = store.find<comm.messages.Message>(s.item_sid)? else { return () }
             let (reply, reply_mine) = reply_of(m, s.router_key)?
-            let _ = comm.guest.GuestApi.message_put(comm.guest.MessagePut { message_sid: s.item_sid.clone(), text: m.text.clone(), sent_at: m.sent_at, edited_at: m.edited_at, deleted: m.deleted, reply_to_sid: reply, reply_mine })?
+            let _ = comm.guest.GuestApi.message_put(comm.guest.MessagePut { group_key: group_of(m.conversation_sid)?, message_sid: s.item_sid.clone(), text: m.text.clone(), sent_at: m.sent_at, edited_at: m.edited_at, deleted: m.deleted, reply_to_sid: reply, reply_mine })?
         },
         .MessageRead => {
             let .Some(c) = store.find<comm.messages.Conversation>(s.item_sid)? else { return () }
-            let _ = comm.guest.GuestApi.message_read(c.read_at)?
+            let _ = comm.guest.GuestApi.message_read(comm.guest.MessageRead { group_key: c.group_key.clone(), up_to: c.read_at })?
+        },
+        .Group => {
+            let .Some(c) = store.find<comm.messages.Conversation>(s.item_sid)? else { return () }
+            let _ = comm.guest.GuestApi.group_put(comm.guest.GroupPut { group_key: c.group_key.clone(), title: c.title.clone(), members: c.members.clone() })?
+        },
+        .GroupLeave => {
+            let .Some(c) = store.find<comm.messages.Conversation>(s.item_sid)? else { return () }
+            let _ = comm.guest.GuestApi.group_leave(c.group_key)?
+        },
+        .Mail => {
+            let .Some(m) = store.find<comm.mail.Mail>(s.item_sid)? else { return () }
+            let _ = comm.guest.GuestApi.mail_put(comm.guest.MailPut { mail_sid: s.item_sid.clone(), thread_key: m.thread_key.clone(), to: m.to.clone(), cc: m.cc.clone(), subject: m.subject.clone(), text: m.text.clone(), sent_at: m.sent_at })?
         },
         .Invite => {
             let .Some(e) = store.find<comm.calendar.Event>(s.item_sid)? else { return () }
@@ -68,6 +85,10 @@ priv fn call(s: comm.outbox.Sending) needs { sql.Db, store.Place, comm.guest.Gue
             let _ = comm.guest.GuestApi.invite_reply(comm.guest.InviteReply { event_sid: i.event_sid.clone(), status: i.status, note: i.note.clone() })?
         },
     }
+}
+
+priv fn group_of(conversation_sid: str) -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    if store.find<comm.messages.Conversation>(conversation_sid)? is .Some(c) { c.group_key.clone() } else { "" }
 }
 
 pub fn guest_place(e: comm.calendar.Event, router_key: str) -> Option<u64> {
@@ -98,32 +119,54 @@ pub fn settle(s: comm.outbox.Sending, outcome: Outcome) needs { sql.Db, store.Pl
     let time = now()
     let old = time - row.since.secs > GIVE_UP
     match outcome {
-        .Done => { let _ = store.delete<comm.outbox.Sending>(sid)?; return mark(s, .Delivered)? },
+        .Done => { let _ = store.delete<comm.outbox.Sending>(sid)?; return mark(s, .Delivered, "")? },
         .Held(why) => { row.state = if old { .Expired } else { .Held }; row.last_error = why.clone(); row.next_at = at(time + HELD_PAUSE) },
         .Refused(why) => { row.state = .Refused; row.last_error = why.clone() },
         .NotReached(why) => { row.state = if old { .Expired } else { .Waiting }; row.last_error = why.clone(); row.next_at = at(time + pause(row.attempts)) },
     }
     row.attempts += 1
     let _ = store.set(row)?
-    mark(s, match row.state { .Held => .Held, .Refused | .Expired => .Refused, .Waiting => .Waiting })?
+    mark(s, match row.state { .Held => .Held, .Refused | .Expired => .Refused, .Waiting => .Waiting }, row.last_error)?
 }
 
-/// A message says itself how far it came.
-priv fn mark(s: comm.outbox.Sending, state: comm.messages.MessageState) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+/// A message and a mail say themselves how far they came.
+priv fn mark(s: comm.outbox.Sending, new: comm.messages.MessageState, why: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    if s.kind == .Mail { return mark_mail(s, new, why)? }
     if s.kind != .Message { return () }
+    let state = new
+    // In a group it has arrived when it is everywhere.
+    if state == .Delivered {
+        for other in store.having<comm.outbox.Sending>([store.word_cell("item_sid", s.item_sid), store.word_cell("kind", "message")])? {
+            state = match other.state { .Held => .Held, .Refused | .Expired => .Refused, .Waiting => .Waiting }
+        }
+    }
     let .Some(m) = store.find<comm.messages.Message>(s.item_sid)? else { return () }
     if m.state == state { return () }
     m.state = state
     let _ = store.set(m)?
 }
 
+priv fn mark_mail(s: comm.outbox.Sending, new: comm.messages.MessageState, why: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let .Some(m) = store.find<comm.mail.Mail>(s.item_sid)? else { return () }
+    let state: comm.mail.DeliveryState = match new { .Delivered | .Received => .Delivered, .Held => .Held, .Refused => .Refused, .Waiting => .Waiting }
+    for i in 0..m.deliveries.len() {
+        if m.deliveries[i].router_key == s.router_key {
+            if m.deliveries[i].state == state && m.deliveries[i].why == why { return () }
+            m.deliveries[i].state = state
+            m.deliveries[i].why = why.clone()
+        }
+    }
+    let _ = store.set(m)?
+}
+
 /// One round: tells what is due. A Hero that is not reached is left alone for the rest of the round.
-pub fn deliver() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.tasks.Tasks, Router } fails { rpcbin.Fault } {
+pub fn deliver() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.tasks.Tasks, Router, Pulse } fails { rpcbin.Fault } {
     let off: Vec<str> = []
     for s in due()? {
         let outcome = if off.contains(s.router_key) { Outcome.NotReached("the other Hero did not answer") } else { tell_at(s) }
         if outcome is .NotReached(_) && !off.contains(s.router_key) { off.push(s.router_key.clone()) }
         settle(s, outcome)?
+        Pulse.beat()
     }
 }
 
@@ -141,10 +184,13 @@ priv fn visit(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, st
 }
 
 /// Rounds until its task is cancelled. A round that fails is done again: nothing is lost, the rows are still there.
-pub fn keep_telling() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router } {
+pub fn keep_telling() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Pulse } {
     scope {
         let until = std.tasks.scope_token()
+        let known = false
+        let said = ""
         while !until.wait_timeout(1000000000) {
+            try { if !known { known = learn_our_key()?; Pulse.beat() } } catch { rpcbin.Fault { text, .. } => if text != said { std.sys.Stdio.eprintln("our own key: $text"); said = text } }
             try { deliver()? } catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("outbox: $text") }
         }
     }

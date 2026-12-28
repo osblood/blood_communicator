@@ -1,0 +1,526 @@
+/// How it looks: the bar on the left, the list or a thread, and what is being written.
+namespace mail_app
+
+priv const SIDE: f32 = 232.0
+priv const EDGE: f32 = 16.0
+priv const CORNER: f32 = 560.0
+
+priv fn root() -> ui.Id { ui.key("root") }
+
+/// The field for `to` (0), `cc` or `bcc`, of a draft in the corner or inside a thread.
+pub fn to_field(place: str, field: u64) -> ui.Id { sheet(place).child(["to", "cc", "bcc"][field]).child("typed") }
+pub fn body_field(place: str) -> ui.Id { sheet(place).child("body") }
+priv fn sheet(place: str) -> ui.Id { if place == "inside" { root().child("all").child("main").child("card").child("read").child("inside") } else { root().child("corner").child("line").child("sheet") } }
+priv fn search_id() -> ui.Id { root().child("all").child("main").child("top").child("find").child("edit") }
+
+priv fn plain(size: f32, face: u8) -> ui.Font { ui.Font.sized(size, face) }
+
+/// A round button with only a picture.
+priv fn tool(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName, t: hero.theme.Theme, move msg: Msg) {
+    hero.button(mut v, key, name, t, hero.Button { variant: .Ghost, size: .Sm, icon: .Some(icon), icon_only: true }, move msg)
+}
+
+pub fn State.draw(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    let back = v.style(ui.Style { bg: .Some(hero.ink(t.background_secondary())) })
+    v.stack("root", ui.Box { h: .Fill, style: back }) { mut v =>
+        v.row("all", ui.Box { h: .Fill }) { mut v =>
+            s.side(mut v)
+            v.col("main", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { top: 12.0, right: EDGE, bottom: 12.0 } }) { mut v =>
+                s.top(mut v)
+                let card = v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 16.0, clip_children: true })
+                v.col("card", ui.Box { h: .Fill, style: card }) { mut v =>
+                    s.bar(mut v)
+                    hero.separator(mut v, "line", .Horizontal, t)
+                    if s.thread.len() > 0 { s.read(mut v) } else { s.list(mut v) }
+                }
+            }
+        }
+        if s.draft is .Some(d) && s.place() == "corner" { s.corner(mut v, d) }
+        if s.snack is .Some(sn) { s.snack_line(mut v, sn) }
+        if s.label_menu { s.label_list(mut v) }
+        if s.label_new { s.label_form(mut v) }
+        link.people_panel(mut v, s.people, t) { move m => .People(move m) }
+        s.keys(mut v)
+    }
+}
+
+/// The keys of Gmail. While somebody types in a field, the field has them.
+priv fn State.keys(s: State, mut v: ui.View<Msg>) {
+    if s.people.open || s.label_new { return }
+    for m in [ui.Mods { ctrl: true }, ui.Mods { cmd: true }] { if s.draft.is_some() { v.key(.Enter, m, .Send) } }
+    if s.draft is .Some(d) && !d.small { v.key(.Escape, ui.Mods {}, .CloseDraft); return }
+    let none = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    v.key(.Char('c'), none, .Compose)
+    v.key(.Char('e'), none, .Do { act: .Archive, key: "" })
+    for m in [none, shift] { v.key(.Char('#'), m, .Do { act: .Trash, key: "" }); v.key(.Char('!'), m, .Do { act: .Spam, key: "" }) }
+    v.key(.Delete, none, .Do { act: .Trash, key: "" })
+    v.key(.Char('i'), shift, .Do { act: .Read, key: "" })
+    v.key(.Char('I'), shift, .Do { act: .Read, key: "" })
+    v.key(.Char('u'), shift, .Do { act: .Unread, key: "" })
+    v.key(.Char('U'), shift, .Do { act: .Unread, key: "" })
+    if s.thread.len() > 0 {
+        v.key(.Escape, none, .Back)
+        v.key(.Char('u'), none, .Back)
+        v.key(.Char('r'), none, .Reply { how: .One, sid: "" })
+        v.key(.Char('a'), none, .Reply { how: .All, sid: "" })
+        v.key(.Char('f'), none, .Reply { how: .Forward, sid: "" })
+    } else {
+        v.key(.Char('j'), none, .Step(true))
+        v.key(.Down, none, .Step(true))
+        v.key(.Char('k'), none, .Step(false))
+        v.key(.Up, none, .Step(false))
+        v.key(.Char('x'), none, .PickCursor)
+        v.key(.Char('o'), none, .OpenCursor)
+        v.key(.Enter, none, .OpenCursor)
+    }
+}
+
+/// The bar on the left: write, the boxes and the labels.
+priv fn State.side(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 2.0, pad: ui.Insets { top: 14.0, left: 12.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+        v.row("name", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 8.0, bottom: 12.0 } }) { mut v =>
+            hero.hero_icon(mut v, "logo", .Mail, 24.0, t.danger, "")
+            hero.heading(mut v, "title", "Mail", t, .H4)
+        }
+        v.row("write", ui.Box { pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+            hero.button(mut v, "compose", "Compose", t, hero.Button { size: .Lg, radius: .Lg, icon: .Some(.Pencil) }, .Compose)
+        }
+        let boxes: Vec<(comm_client.mail.MailBox, str, hero.theme.IconName, u32)> = [
+            (.Inbox, "Inbox", .Inbox, s.counts.inbox), (.Starred, "Starred", .Star, 0), (.Sent, "Sent", .Send, 0), (.Drafts, "Drafts", .File, s.counts.drafts),
+            (.All, "All mail", .Mail, 0), (.Spam, "Spam", .OctagonAlert, s.counts.spam), (.Trash, "Trash", .Trash2, 0),
+        ]
+        for i in 0..boxes.len() { let (box, name, icon, n) = boxes[i].clone(); s.side_line(mut v, "box", i, name, icon, t.foreground, n, s.asked.box == box, .Go { box, label: "" }) }
+        v.row("labels", ui.Box { align: .Center, pad: ui.Insets { top: 12.0, left: 12.0 } }) { mut v =>
+            hero.text(mut v, "word", "Labels", t, hero.Text { size: 13.0, face: ui.FACE_MEDIUM })
+            v.spacer("space", .Fill, .Hug)
+            tool(mut v, "add", "New label", .Plus, t, .LabelNew)
+        }
+        v.scroll("labels_all", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            for i in 0..s.labels.len() {
+                let l = s.labels[i].clone()
+                let sid = (l.sid ?? "").clone()
+                let n: u32 = 0
+                for c in s.counts.labels { if c.label_sid == sid { n = c.unread } }
+                s.side_line(mut v, "label", i, l.name, .Tag, color_of(l.color, t), n, s.asked.box == .Label && s.asked.label_sid == sid, .Go { box: .Label, label: sid.clone() })
+            }
+        }
+        s.side_line(mut v, "own", 0, "People", .Users, t.foreground, s.people.requests.len().to_u32(), false, .People(.Open))
+        s.side_line(mut v, "own", 1, if t.is_dark() { "Light" } else { "Dark" }, .SunMoon, t.foreground, 0, false, .Dark)
+    }
+}
+
+priv fn State.side_line(s: State, mut v: ui.View<Msg>, kind: str, at: u64, name: str, icon: hero.theme.IconName, tint: hero.core.RgbaColor, count: u32, on: bool, move msg: Msg) {
+    let t = s.t
+    let ink = if on { t.soft_foreground(.Accent) } else { tint }
+    let style = v.style(ui.Style { radius: 16.0, bg: if on { .Some(hero.ink(t.soft(.Accent, false))) } else { .Some(ui.Color.clear()) }, hover_bg: .Some(hero.ink(if on { t.soft(.Accent, true) } else { t.background_tertiary() })) })
+    v.row_at(kind, at, ui.Box { h: .Fixed(32.0), gap: 14.0, align: .Center, pad: ui.Insets { left: 12.0, right: 12.0 }, style }) { mut v =>
+        hero.hero_icon(mut v, "icon", icon, 17.0, ink, "")
+        let font = plain(14.0, if on || count > 0 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+        let text = link.fit(mut v, name, font, 116.0)
+        hero.text(mut v, "name", text, t, hero.Text { size: 14.0, face: font.face, color: .Some(if on { ink } else { t.foreground }) })
+        v.spacer("space", .Fill, .Hug)
+        if count > 0 { hero.text(mut v, "count", "$count", t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, color: .Some(if on { ink } else { t.foreground }) }) }
+    }
+    v.describe(0, name)
+    v.on_click(move msg)
+}
+
+priv fn color_of(hex: str, t: hero.theme.Theme) -> hero.core.RgbaColor {
+    if hex.len() != 7 { return t.muted }
+    let n = [0u64, 0, 0]
+    for i in 0..3u64 { for j in 0..2u64 { let b = hex.byte(1 + 2 * i + j).to_u64(); n[i] = n[i] * 16 + (if b >= 97 { b - 87 } else if b >= 65 { b - 55 } else { b - 48 }) } }
+    hero.core.RgbaColor { r: n[0].to_f32() / 255.0, g: n[1].to_f32() / 255.0, b: n[2].to_f32() / 255.0, a: 1.0 }
+}
+
+/// The search field, and who we are.
+priv fn State.top(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    v.row("top", ui.Box { h: .Fixed(44.0), gap: 12.0, align: .Center }) { mut v =>
+        v.row("find", ui.Box { w: .Fixed(640.0), h: .Fixed(44.0), align: .Center, gap: 10.0, pad: ui.Insets { left: 16.0, right: 8.0 }, style: v.style(ui.Style { radius: 22.0, bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
+            hero.hero_icon(mut v, "icon", .Search, 18.0, t.muted, "")
+            bare_field(mut v, "edit", "Search mail: words, from: to: subject: label: is:unread", s.search, 15.0, t) { move x => .Search(move x) }
+            v.on_key(.Enter, ui.Mods {}, .SearchGo)
+            v.on_key(.Escape, ui.Mods {}, .Search(""))
+            if s.search.len() > 0 { tool(mut v, "clear", "Clear the search", .X, t, .Search("")) }
+        }
+        v.spacer("space", .Fill, .Hug)
+        if !s.online { hero.chip(mut v, "offline", "Not connected", t, hero.Chip { color: .Warning, icon: .Some(.CloudDownload) }) }
+        let name = if s.people.name.len() > 0 { s.people.name.clone() } else { "?" }
+        hero.avatar(mut v, "me", name, t, hero.Avatar { size: 36.0, color: link.color_of(name) })
+        v.on_click(.People(.Open))
+    }
+}
+
+/// A field without a frame. The hint shows when it is empty.
+priv fn bare_field(mut v: ui.View<Msg>, key: str, hint: str, value: str, size: f32, t: hero.theme.Theme, send: |move str| -> Msg) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(hero.ink(if value.len() == 0 { t.field_placeholder } else { t.foreground })), caret_ink: .Some(hero.ink(t.foreground)), font: plain(size, ui.FACE_REGULAR), pad: ui.Insets.xy(0.0, 4.0) })
+    v.field(key, hint, value, ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style }, send)
+}
+
+priv fn chosen(act: Act) -> Msg { .Do { act, key: "" } }
+
+/// The buttons above the list or the thread.
+priv fn State.bar(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    v.row("bar", ui.Box { h: .Fixed(46.0), gap: 2.0, align: .Center, pad: ui.Insets { left: 14.0, right: 14.0 } }) { mut v =>
+        let some = s.thread.len() > 0 || s.picked.len() > 0
+        if s.thread.len() > 0 { tool(mut v, "back", "Back to the list", .ArrowLeft, t, .Back) } else {
+            let lines = if s.page is .Some(p) { p.lines.len() } else { 0 }
+            v.row("all_box", ui.Box { w: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
+                hero.checkbox(mut v, "pick", "Select all", lines > 0 && s.picked.len() == lines, t, hero.Choice { size: .Sm, compact: true, mixed: s.picked.len() > 0 && s.picked.len() < lines }, .PickAll)
+            }
+        }
+        if some {
+            match s.asked.box {
+                .Trash => { tool(mut v, "restore", "Move to the inbox", .Inbox, t, chosen(.Restore)); tool(mut v, "forever", "Delete for ever", .Trash2, t, chosen(.Forever)) },
+                .Spam => { hero.button(mut v, "not_spam", "Not spam", t, hero.Button { variant: .Ghost, size: .Sm }, chosen(.NotSpam)); tool(mut v, "forever", "Delete for ever", .Trash2, t, chosen(.Forever)) },
+                .Drafts => tool(mut v, "discard", "Discard drafts", .Trash2, t, chosen(.Trash)),
+                _ => {
+                    tool(mut v, "archive", "Archive", .Archive, t, chosen(.Archive))
+                    tool(mut v, "spam", "Report spam", .OctagonAlert, t, chosen(.Spam))
+                    tool(mut v, "trash", "Delete", .Trash2, t, chosen(.Trash))
+                },
+            }
+            v.spacer("gap", .Fixed(12.0), .Hug)
+            if s.asked.box != .Drafts {
+                let unread = s.thread.len() == 0 && s.picked.any({ k => if s.line(k) is .Some(l) { l.unread } else { false } })
+                if unread { tool(mut v, "read", "Mark as read", .BookOpen, t, chosen(.Read)) } else { tool(mut v, "unread", "Mark as unread", .Mail, t, chosen(.Unread)) }
+                tool(mut v, "label", "Labels", .Tag, t, .LabelMenu)
+            }
+            if s.picked.len() > 0 && s.thread.len() == 0 { hero.text(mut v, "count", "${s.picked.len()} selected", t, hero.Text { size: 13.0, muted: true }) }
+        } else {
+            tool(mut v, "refresh", "Refresh", .RefreshCw, t, .Refresh)
+            if s.asked.box == .Search { hero.text(mut v, "what", "Results for “${s.asked.query}”", t, hero.Text { size: 13.0, muted: true }) }
+        }
+        v.spacer("space", .Fill, .Hug)
+        if s.thread.len() == 0 && s.page is .Some(p) && p.total > 0 {
+            let first = s.asked.offset + 1
+            let last = s.asked.offset + p.lines.len().to_u32()
+            hero.text(mut v, "range", "$first–$last of ${p.total}", t, hero.Text { size: 12.0, muted: true })
+            v.spacer("gap2", .Fixed(8.0), .Hug)
+            hero.button(mut v, "newer", "Newer", t, hero.Button { variant: .Ghost, size: .Sm, icon: .Some(.ChevronLeft), icon_only: true, disabled: s.asked.offset == 0 }, .Page(false))
+            hero.button(mut v, "older", "Older", t, hero.Button { variant: .Ghost, size: .Sm, icon: .Some(.ChevronRight), icon_only: true, disabled: last >= p.total }, .Page(true))
+        }
+    }
+}
+
+priv fn State.list(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    let .Some(p) = s.page else {
+        v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+            if s.online || s.why.len() == 0 { hero.spinner(mut v, "spin", "Loading", t, .Accent, 28.0) } else { hero.text(mut v, "why", "The communicator does not answer: ${s.why}", t, hero.Text { muted: true }) }
+        }
+        return
+    }
+    if p.lines.len() == 0 {
+        let (icon, title) = match s.asked.box {
+            .Inbox => (hero.theme.IconName.Inbox, "Your inbox is empty"), .Starred => (hero.theme.IconName.Star, "Nothing has a star"), .Sent => (hero.theme.IconName.Send, "You have sent nothing yet"), .Drafts => (hero.theme.IconName.File, "No drafts"), .All => (hero.theme.IconName.Mail, "No mail yet"),
+            .Spam => (hero.theme.IconName.OctagonAlert, "No spam here"), .Trash => (hero.theme.IconName.Trash2, "The trash is empty"), .Label => (hero.theme.IconName.Tag, "Nothing has this label"), .Search => (hero.theme.IconName.Search, "Nothing was found"),
+        }
+        v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+            hero.hero_icon(mut v, "icon", icon, 40.0, t.muted, "")
+            hero.text(mut v, "title", title, t, hero.Text { size: 16.0, muted: true })
+        }
+        return
+    }
+    let width = v.width() - SIDE - EDGE
+    v.scroll("lines", ui.Box { h: .Fill }) { mut v => for i in 0..p.lines.len() { s.line_row(mut v, i, p.lines[i], width) } }
+}
+
+/// `Ann, me (3)`; of what we sent `To: Bob`.
+priv fn who_of(s: State, l: comm_client.mail.MailLine) -> str {
+    let names = std.text.join([if n.len() == 0 { "me" } else if l.who.len() > 1 { n[0..n.find(" ") ?? n.len()].clone() } else { n.clone() } for n in l.who], ", ")
+    let only_us = l.who.all({ n => n.len() == 0 })
+    let text = if only_us { if l.to.len() > 0 { "To: ${std.text.join(l.to, ", ")}" } else { "To: nobody yet" } } else { names }
+    if l.count > 1 { "$text ${l.count}" } else { text }
+}
+
+priv fn State.line_row(s: State, mut v: ui.View<Msg>, i: u64, l: comm_client.mail.MailLine, width: f32) {
+    let t = s.t
+    let key = l.thread_key.clone()
+    let on = s.picked.contains(key)
+    let hovered = v.hover_within(v.id_at("mail", i))
+    let bg = if on { t.soft(.Accent, false) } else if l.unread { t.surface } else { t.background_secondary() }
+    let style = v.style(ui.Style { bg: .Some(hero.ink(bg)), hover_bg: .Some(hero.ink(if on { t.soft(.Accent, true) } else { t.background_tertiary() })) })
+    v.row_at("mail", i, ui.Box { h: .Fixed(40.0), align: .Center, style }) { mut v =>
+        // Where the keys j and k are.
+        v.rect("cursor", ui.Box { w: .Fixed(3.0), h: .Fill, style: v.style(ui.Style { bg: .Some(if s.cursor == i { hero.ink(t.accent) } else { ui.Color.clear() }) }) })
+        v.row("box", ui.Box { w: .Fixed(39.0), align: .Center, justify: .Center }) { mut v => hero.checkbox(mut v, "pick", "Select ${l.subject}", on, t, hero.Choice { size: .Sm, compact: true }, .Pick(key.clone())) }
+        star(mut v, l.starred, key, t)
+        let face = if l.unread { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+        let font = plain(14.0, face)
+        v.row("who", ui.Box { w: .Fixed(196.0), align: .Center, gap: 4.0 }) { mut v =>
+            let who = link.fit(mut v, who_of(s, l), font, if l.draft_sid.len() > 0 { 140.0 } else { 186.0 })
+            hero.text(mut v, "name", who, t, hero.Text { size: 14.0, face })
+            if l.draft_sid.len() > 0 { hero.text(mut v, "draft", "Draft", t, hero.Text { size: 14.0, color: .Some(t.danger) }) }
+        }
+        let room = width - 3.0 - 39.0 - 32.0 - 196.0 - 150.0
+        v.row("what", ui.Box { w: .Fixed(room), gap: 6.0, align: .Center }) { mut v =>
+            let left = room
+            if s.asked.box == .All || s.asked.box == .Search { if l.in_inbox { left -= chip(mut v, "in", 0, "Inbox", t.muted, t) + 6.0 } }
+            for n in 0..s.labels.len() { let lb = s.labels[n].clone(); if l.label_sids.contains(lb.sid ?? "") && left > 200.0 && !(s.asked.box == .Label && s.asked.label_sid == (lb.sid ?? "")) { left -= chip(mut v, "label", n, lb.name, color_of(lb.color, t), t) + 6.0 } }
+            if l.trouble.len() > 0 { hero.hero_icon(mut v, "trouble", .TriangleAlert, 15.0, t.danger, "Not delivered: ${l.trouble}"); left -= 21.0 }
+            let subject = link.fit(mut v, if l.subject.len() > 0 { l.subject.clone() } else { "(no subject)" }, font, left)
+            hero.text(mut v, "subject", subject, t, hero.Text { size: 14.0, face })
+            left -= v.measure_text(subject, font) + 12.0
+            if left > 40.0 && l.snippet.len() > 0 { let rest = link.fit(mut v, "– ${l.snippet}", plain(14.0, ui.FACE_REGULAR), left); hero.text(mut v, "snippet", rest, t, hero.Text { size: 14.0, muted: true }) }
+        }
+        v.row("end", ui.Box { w: .Fixed(150.0), h: .Fill, align: .Center, justify: .End, pad: ui.Insets { right: 12.0 } }) { mut v =>
+            if hovered && s.asked.box != .Drafts && s.asked.box != .Trash && s.asked.box != .Spam {
+                tool(mut v, "archive", "Archive", .Archive, t, .Do { act: .Archive, key: key.clone() })
+                tool(mut v, "trash", "Delete", .Trash2, t, .Do { act: .Trash, key: key.clone() })
+                if l.unread { tool(mut v, "read", "Mark as read", .BookOpen, t, .Do { act: .Read, key: key.clone() }) } else { tool(mut v, "unread", "Mark as unread", .Mail, t, .Do { act: .Unread, key: key.clone() }) }
+            } else { hero.text(mut v, "date", s.now.short(l.last_at.secs), t, hero.Text { size: 12.0, face, muted: !l.unread }) }
+        }
+    }
+    v.describe(0, "${who_of(s, l)}: ${l.subject}")
+    v.on_click(.Open(key))
+}
+
+priv fn star(mut v: ui.View<Msg>, on: bool, key: str, t: hero.theme.Theme) {
+    let gold = hero.core.RgbaColor { r: 0.96, g: 0.7, b: 0.0, a: 1.0 }
+    v.row("star", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v => hero.hero_icon(mut v, "icon", .Star, 17.0, if on { gold } else { t.muted }, "") }
+    v.describe(0, if on { "Take the star away" } else { "Give it a star" })
+    v.on_click(.Do { act: if on { .Unstar } else { .Star }, key: key.clone() })
+}
+
+/// A label. Gives how wide it is.
+priv fn chip(mut v: ui.View<Msg>, kind: str, at: u64, name: str, color: hero.core.RgbaColor, t: hero.theme.Theme) -> f32 {
+    let font = plain(11.0, ui.FACE_MEDIUM)
+    let text = link.fit(mut v, name, font, 110.0)
+    let w = v.measure_text(text, font) + 13.0
+    let style = v.style(ui.Style { radius: 5.0, bg: .Some(hero.ink(hero.core.mix_oklab(t.surface, color, 0.18))) })
+    v.row_at(kind, at, ui.Box { w: .Fixed(w), h: .Fixed(18.0), align: .Center, justify: .Center, style }) { mut v => hero.text(mut v, "name", text, t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, color: .Some(hero.core.mix_oklab(t.foreground, color, 0.45)) }) }
+    w
+}
+
+/// A thread: the subject, the mails, and what is answered.
+priv fn State.read(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    v.scroll("read", ui.Box { h: .Fill, pad: ui.Insets { left: 24.0, right: 24.0, top: 16.0, bottom: 24.0 } }) { mut v =>
+        if s.mails.len() == 0 { hero.spinner(mut v, "spin", "Loading", t, .Accent, 24.0); return }
+        v.row("subject", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 52.0, bottom: 12.0 } }) { mut v =>
+            let font = plain(22.0, ui.FACE_REGULAR)
+            let title = link.fit(mut v, if s.mails[0].subject.len() > 0 { s.mails[0].subject.clone() } else { "(no subject)" }, font, v.width() - SIDE - 320.0)
+            hero.text(mut v, "text", title, t, hero.Text { size: 22.0 })
+            if s.mails.any({ m => m.place == .Inbox }) { let _ = chip(mut v, "in", 0, "Inbox", t.muted, t) }
+            for n in 0..s.labels.len() { let lb = s.labels[n].clone(); if s.mails.any({ m => m.label_sids.contains(lb.sid ?? "") }) { let _ = chip(mut v, "label", n, lb.name, color_of(lb.color, t), t) } }
+            v.spacer("space", .Fill, .Hug)
+            star(mut v, s.mails.any({ m => m.starred }), s.thread, t)
+        }
+        for i in 0..s.mails.len() { if !s.mails[i].draft { s.mail_card(mut v, i, s.mails[i]) } }
+        if s.draft is .Some(d) && s.place() == "inside" {
+            let frame = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(hero.ink(t.divider(false))), bg: .Some(hero.ink(t.surface)) })
+            v.col("inside", ui.Box { style: frame, pad: ui.Insets.xy(16.0, 8.0) }) { mut v => s.sheet(mut v, d, 150.0) }
+        } else {
+            v.row("answer", ui.Box { gap: 8.0, pad: ui.Insets { left: 52.0, top: 12.0 } }) { mut v =>
+                let spec = hero.Button { variant: .Outline }
+                hero.button(mut v, "reply", "Reply", t, hero.Button { icon: .Some(.CornerDownLeft), ..spec }, .Reply { how: .One, sid: "" })
+                if s.mails.any({ m => m.to.len() + m.cc.len() > 1 }) { hero.button(mut v, "reply_all", "Reply all", t, hero.Button { icon: .Some(.Users), ..spec }, .Reply { how: .All, sid: "" }) }
+                hero.button(mut v, "forward", "Forward", t, hero.Button { icon: .Some(.ArrowRight), ..spec }, .Reply { how: .Forward, sid: "" })
+            }
+        }
+    }
+}
+
+priv fn State.mail_card(s: State, mut v: ui.View<Msg>, i: u64, m: comm_client.mail.Mail) {
+    let t = s.t
+    let sid = (m.sid ?? "").clone()
+    let open = s.unfolded.contains(sid)
+    let name = if m.mine { if s.people.name.len() > 0 { s.people.name.clone() } else { "me" } } else { m.author.name.clone() }
+    let (body, quote) = split_quote(m.text)
+    v.col_at("mail", i, ui.Box { pad: ui.Insets { top: 10.0, bottom: 10.0 }, gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            hero.avatar(mut v, "face", name, t, hero.Avatar { size: 40.0, color: link.color_of(name) })
+            v.col("who", ui.Box { gap: 1.0 }) { mut v =>
+                hero.text(mut v, "name", name, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD })
+                let room = v.width() - SIDE - 420.0
+                let font = plain(12.0, ui.FACE_REGULAR)
+                let below = link.fit(mut v, if open { "to ${s.everybody(m)}" } else { body.clone() }, font, room)
+                hero.text(mut v, "below", below, t, hero.Text { size: 12.0, muted: true })
+            }
+            v.spacer("space", .Fill, .Hug)
+            if m.mine { let (word, color) = delivered(m); if word.len() > 0 { hero.chip(mut v, "state", word, t, hero.Chip { size: .Sm, color }) } }
+            hero.text(mut v, "date", if open { s.now.long(m.sent_at.secs) } else { s.now.short(m.sent_at.secs) }, t, hero.Text { size: 12.0, muted: true })
+            if open { tool(mut v, "reply", "Reply to this one", .CornerDownLeft, t, .Reply { how: .One, sid: sid.clone() }) }
+        }
+        v.describe(0, if open { "Fold the mail of $name" } else { "Unfold the mail of $name" })
+        v.on_click(.Unfold(sid.clone()))
+        if open {
+            v.col("body", ui.Box { gap: 8.0, pad: ui.Insets { left: 52.0, right: 16.0, top: 4.0, bottom: 8.0 } }) { mut v =>
+                hero.text(mut v, "text", if body.len() > 0 { body.clone() } else { " " }, t, hero.Text { size: 14.0, width: .Fill, line_height: 21.0 })
+                for d in m.deliveries { if d.state == .Refused { hero.field_error(mut v, "why", "Not delivered: ${d.why}", t) } }
+                if quote.len() > 0 {
+                    hero.button(mut v, "more", "Show what it answers", t, hero.Button { variant: .Secondary, size: .Sm, icon: .Some(.Ellipsis), icon_only: true }, .Quote(sid.clone()))
+                    if s.quotes.contains(sid) || quote.starts_with(FORWARDED) { hero.text(mut v, "quote", quote, t, hero.Text { size: 13.0, muted: true, width: .Fill, line_height: 19.0 }) }
+                }
+            }
+        }
+        hero.separator(mut v, "line", .Horizontal, t)
+    }
+}
+
+/// `me, Bob, cc Eve`
+priv fn State.everybody(s: State, m: comm_client.mail.Mail) -> str {
+    let me = s.people.router_key.clone()
+    let out = names(m.to, me)
+    if m.cc.len() > 0 { out.push(", cc ${names(m.cc, me)}") }
+    if m.bcc.len() > 0 { out.push(", bcc ${names(m.bcc, me)}") }
+    out
+}
+priv fn names(list: Vec<comm_client.mail.Party>, me: str) -> str { std.text.join([if p.router_key == me { "me" } else { p.name.clone() } for p in list], ", ") }
+
+/// How far a mail of ours came, over all it went to.
+pub fn delivered(m: comm_client.mail.Mail) -> (str, hero.core.Color) {
+    if m.deliveries.len() == 0 { return ("", .Default) }
+    if m.deliveries.any({ d => d.state == .Refused }) { return ("Not delivered", .Danger) }
+    if m.deliveries.any({ d => d.state == .Held }) { return ("Waits until they accept you", .Warning) }
+    if m.deliveries.any({ d => d.state == .Waiting }) { return ("On its way", .Default) }
+    ("Delivered", .Success)
+}
+
+/// What is being written, in the corner of the window.
+priv fn State.corner(s: State, mut v: ui.View<Msg>, d: Draft) {
+    let t = s.t
+    v.col("corner", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { right: 28.0 } }) { mut v =>
+        v.row("line", ui.Box { justify: .End }) { mut v =>
+            let style = v.style(ui.Style { bg: .Some(hero.ink(t.overlay)), radius: 12.0, clip_children: true, shadow_blur: 24.0, shadow_dy: 4.0, shadow_alpha: 0.28, border_w: 1.0, border: .Some(hero.ink(t.divider(false))) })
+            v.col("sheet", ui.Box { w: .Fixed(CORNER), style, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 8.0 } }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed(42.0), align: .Center, gap: 2.0 }) { mut v =>
+                    let font = plain(14.0, ui.FACE_SEMIBOLD)
+                    let title = link.fit(mut v, if d.subject.len() > 0 { d.subject.clone() } else { "New message" }, font, CORNER - 130.0)
+                    hero.text(mut v, "title", title, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD })
+                    v.spacer("space", .Fill, .Hug)
+                    tool(mut v, "small", if d.small { "Open" } else { "Make small" }, if d.small { .ChevronUp } else { .Minus }, t, .Small)
+                    tool(mut v, "close", "Save and close", .X, t, .CloseDraft)
+                }
+                if !d.small { s.sheet(mut v, d, 280.0) }
+            }
+        }
+    }
+}
+
+/// The fields of a draft.
+priv fn State.sheet(s: State, mut v: ui.View<Msg>, d: Draft, height: f32) {
+    let t = s.t
+    s.to_line(mut v, d, 0, "to", "To")
+    if d.show_cc { s.to_line(mut v, d, 1, "cc", "Cc"); s.to_line(mut v, d, 2, "bcc", "Bcc") }
+    bare_field(mut v, "subject", "Subject", d.subject, 14.0, t) { move x => .Subject(move x) }
+    hero.separator(mut v, "line", .Horizontal, t)
+    hero.text_area(mut v, "body", "Write your mail", d.body, height, t, hero.Input {}) { move c => .Body(move c) }
+    for m in [ui.Mods { ctrl: true }, ui.Mods { cmd: true }] { v.on_key(.Enter, m, .Send) }
+    if d.quote.len() > 0 {
+        v.row("quote_line", ui.Box { pad: ui.Insets { top: 6.0 } }) { mut v => hero.button(mut v, "more", "Show what it answers", t, hero.Button { variant: .Secondary, size: .Sm, icon: .Some(.Ellipsis), icon_only: true }, .ShowQuote) }
+        if d.show_quote {
+            v.scroll("quote", ui.Box { h: .Fixed(90.0) }) { mut v => hero.text(mut v, "text", d.quote, t, hero.Text { size: 12.0, muted: true, width: .Fill }) }
+        }
+    }
+    if d.error.len() > 0 { hero.field_error(mut v, "error", d.error, t) }
+    v.row("foot", ui.Box { h: .Fixed(52.0), align: .Center, gap: 8.0 }) { mut v =>
+        hero.button(mut v, "send", "Send", t, hero.Button { icon: .Some(.Send), trailing: true, pending: d.leaving }, .Send)
+        hero.text(mut v, "state", if d.saving && !d.leaving { "Saving…" } else if d.sid.len() > 0 && d.saved == d.rev { "Draft saved" } else { "" }, t, hero.Text { size: 12.0, muted: true })
+        v.spacer("space", .Fill, .Hug)
+        tool(mut v, "discard", "Discard this draft", .Trash2, t, .Discard)
+    }
+}
+
+priv fn State.to_line(s: State, mut v: ui.View<Msg>, d: Draft, field: u64, key: str, word: str) {
+    let t = s.t
+    v.row(key, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        hero.text(mut v, "word", word, t, hero.Text { size: 14.0, muted: true })
+        for i in 0..d.parties[field].len() {
+            let p = d.parties[field][i].clone()
+            let style = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(hero.ink(t.divider(false))) })
+            v.row_at("party", i, ui.Box { w: .Hug, h: .Fixed(26.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, right: 4.0 }, style }) { mut v =>
+                let font = plain(13.0, ui.FACE_REGULAR)
+                let name = link.fit(mut v, if p.name.len() > 0 { p.name.clone() } else { "Hero ${p.router_key[0..8]}" }, font, 130.0)
+                hero.text(mut v, "name", name, t, hero.Text { size: 13.0 })
+                v.row("off", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v => hero.hero_icon(mut v, "x", .X, 12.0, t.muted, "") }
+                v.describe(0, "Take $name out")
+                v.on_click(.ToDrop { field, at: i })
+            }
+        }
+        bare_field(mut v, "typed", if d.parties[field].len() == 0 { "Name of a contact" } else { " " }, d.typed[field], 14.0, t) { move x => .To { field, text: move x } }
+        for k in [ui.KeyIn.Enter, .Tab, .Char(',')] { if d.typed[field].len() > 0 { v.on_key(k, ui.Mods {}, .ToEnter(field)) } }
+        if d.typed[field].len() == 0 && d.parties[field].len() > 0 { v.on_key(.Backspace, ui.Mods {}, .ToDrop { field, at: d.parties[field].len() - 1 }) }
+        if field == 0 && !d.show_cc { hero.button(mut v, "more", "Cc Bcc", t, hero.Button { variant: .Ghost, size: .Sm }, .ShowCc) }
+    }
+    if std.text.trim(d.typed[field]).len() > 0 {
+        let found = s.people.matching(d.typed[field])
+        let style = v.style(ui.Style { bg: .Some(hero.ink(t.surface_secondary)), radius: 10.0 })
+        v.col_at("found", field, ui.Box { style, pad: ui.Insets.all(4.0) }) { mut v =>
+            if found.len() == 0 { v.row("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => hero.text(mut v, "text", "No contact with this name", t, hero.Text { size: 13.0, muted: true }) } }
+            for i in 0..found.len() {
+                if i == 5 { break }
+                let c = found[i].clone()
+                v.row_at("one", i, ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_tertiary())) }) }) { mut v =>
+                    hero.avatar(mut v, "face", c.display_name, t, hero.Avatar { size: 26.0, color: link.color_of(c.display_name) })
+                    hero.text(mut v, "name", c.display_name, t, hero.Text { size: 14.0 })
+                }
+                v.describe(0, "Write to ${c.display_name}")
+                v.on_click(.ToPick { field, party: comm_client.mail.Party { name: c.display_name.clone(), router_key: c.router_key.clone() } })
+            }
+        }
+    }
+    hero.separator(mut v, "line_$key", .Horizontal, t)
+}
+
+/// What was just done, with the way back.
+priv fn State.snack_line(s: State, mut v: ui.View<Msg>, sn: Snack) {
+    let t = s.t
+    v.col("snack", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 24.0, bottom: 24.0 } }) { mut v =>
+        let dark = hero.core.RgbaColor { r: 0.13, g: 0.13, b: 0.14, a: 1.0 }
+        let light = hero.core.RgbaColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+        v.row("line", ui.Box { w: .Hug, h: .Fixed(46.0), align: .Center, gap: 16.0, pad: ui.Insets { left: 18.0, right: 14.0 }, style: v.style(ui.Style { bg: .Some(hero.ink(dark)), radius: 8.0, shadow_blur: 16.0, shadow_dy: 3.0, shadow_alpha: 0.3 }) }) { mut v =>
+            hero.text(mut v, "text", sn.text, t, hero.Text { size: 14.0, color: .Some(light) })
+            if !(sn.back is .Nothing) {
+                v.row("undo", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => hero.text(mut v, "word", "Undo", t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD, color: .Some(hero.core.RgbaColor { r: 0.54, g: 0.71, b: 0.97, a: 1.0 }) }) }
+                v.describe(0, "Undo")
+                v.on_click(.Undo)
+            }
+            v.row("off", ui.Box { w: .Fixed(24.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v => hero.hero_icon(mut v, "x", .X, 15.0, light, "") }
+            v.describe(0, "Close")
+            v.on_click(.SnackEnd(sn.no))
+        }
+    }
+}
+
+priv fn State.label_list(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    hero.popover(mut v, "label_menu", t, hero.Popover { anchor: ui.Rect.new(SIDE + 150.0, 68.0, 36.0, 40.0), width: 230.0, height: 60.0 + 36.0 * s.labels.len().to_f32(), padding: 8.0 }, .LabelMenu) { mut v =>
+        for i in 0..s.labels.len() {
+            let l = s.labels[i].clone()
+            v.row_at("one", i, ui.Box { h: .Fixed(34.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_tertiary())) }) }) { mut v =>
+                hero.hero_icon(mut v, "on", if s.has_label(l.sid ?? "") { .SquareCheck } else { .Square }, 17.0, color_of(l.color, t), "")
+                hero.text(mut v, "name", l.name, t, hero.Text { size: 14.0 })
+            }
+            v.describe(0, "Label ${l.name}")
+            v.on_click(.LabelPut((l.sid ?? "").clone()))
+        }
+        hero.button(mut v, "new", "New label", t, hero.Button { variant: .Ghost, size: .Sm, icon: .Some(.Plus), full_width: true }, .LabelNew)
+    }
+}
+
+priv fn State.label_form(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    hero.modal(mut v, "label_form", "Labels", t, hero.Panel { width: 380.0 }, .LabelNew) { mut v =>
+        hero.input(mut v, "name", "Name of a new label", s.label_name, t, hero.Input { secondary: true }) { move x => .LabelName(move x) }
+        v.row("foot", ui.Box { gap: 8.0 }) { mut v =>
+            v.spacer("space", .Fill, .Hug)
+            hero.button(mut v, "cancel", "Cancel", t, hero.Button { variant: .Tertiary, size: .Sm }, .LabelNew)
+            hero.button(mut v, "add", "Create", t, hero.Button { size: .Sm, disabled: std.text.trim(s.label_name).len() == 0 }, .LabelAdd)
+        }
+        for i in 0..s.labels.len() {
+            let l = s.labels[i].clone()
+            v.row_at("one", i, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                hero.hero_icon(mut v, "icon", .Tag, 16.0, color_of(l.color, t), "")
+                hero.text(mut v, "name", l.name, t, hero.Text { size: 14.0 })
+                v.spacer("space", .Fill, .Hug)
+                tool(mut v, "delete", "Delete the label ${l.name}", .Trash2, t, .LabelDelete((l.sid ?? "").clone()))
+            }
+        }
+    }
+}

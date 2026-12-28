@@ -1,0 +1,93 @@
+# blood_communicator.mail — custom RPCs. All but a draft goes by thread, as people see it
+
+MailListReq = {
+  box:       MailBox
+  label_sid: str  # box=label
+  query:     str  # box=search: words, and from: to: subject: label: in: is:unread is:starred
+  offset:    u32
+  limit:     u32  # 0=50; max 200
+}
+
+# A thread as one line of a list
+MailLine = {
+  thread_key: str
+  who:        [str]    # who wrote, first to last; ""=we
+  to:         [str]    # who we wrote to
+  subject:    str
+  snippet:    str
+  last_at:    otime
+  count:      u32
+  unread:     bool
+  starred:    bool
+  in_inbox:   bool
+  draft_sid:  str      # ""=no draft in it
+  label_sids: [str]
+  trouble:    str      # why the last one of ours did not arrive; ""=nothing
+}
+
+MailPage = {
+  lines: [MailLine]
+  total: u32
+}
+
+LabelCount = {
+  label_sid: str
+  unread:    u32
+}
+
+# Threads with something unread; drafts: how many there are
+MailCounts = {
+  inbox:  u32
+  spam:   u32
+  drafts: u32
+  labels: [LabelCount]
+}
+
+MailDraftReq = {
+  draft_sid:     str      # ""=a new one
+  answer_to_sid: str      # a mail: the draft goes in its thread; ""=a thread of its own
+  to:            [Party]
+  cc:            [Party]
+  bcc:           [Party]
+  subject:       str
+  text:          str
+}
+
+MailMoveReq = {
+  thread_keys: [str]
+  place:       MailPlace
+}
+
+MailMarkReq = {
+  thread_keys: [str]
+  read?:       bool
+  starred?:    bool
+}
+
+MailLabelReq = {
+  thread_keys: [str]
+  label_sid:   str
+  on:          bool
+}
+
+service MailService {
+  version:     "0.1.0"
+  description: "Mail between Heroes: threads, labels, drafts, archive, spam and trash. Not internet mail."
+
+  # ── reading ──────────────────────────────────────────────────────────────
+  mail_box(req: MailListReq)         -> MailPage @readonly    # newest first
+  mail_counts()                      -> MailCounts @readonly
+  mail_thread(thread_key: str)       -> [Mail] @readonly      # oldest first, drafts last
+
+  # ── writing ──────────────────────────────────────────────────────────────
+  mail_draft_save(req: MailDraftReq) -> Mail
+  mail_send(draft_sid: str)          -> Mail                  # leaves after 5 seconds
+  mail_unsend(mail_sid: str)         -> Mail                  # a draft again; refused when it left
+
+  # ── tidying ──────────────────────────────────────────────────────────────
+  mail_move(req: MailMoveReq)        -> u32                   # threads that moved
+  mail_mark(req: MailMarkReq)        -> u32                   # unread and star: the last mail of the thread
+  mail_label(req: MailLabelReq)      -> u32
+  mail_erase(thread_keys: [str])     -> u32                   # what is in the trash or spam, and drafts; for ever
+  mail_draft_discard(draft_sid: str) -> bool
+}

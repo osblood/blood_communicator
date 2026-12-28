@@ -28,7 +28,7 @@ priv fn round() -> u64 needs { sql.Db, store.Place, std.sys.Clock, comm.guest.Gu
 }
 
 test "a message waits until the other lets you in, and then both have it, also changed and deleted" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
         // This is Bob's Hero.
         open_test()?
         provide { rpcbin.Caller.Is(calls(ANN)), comm.guest.GuestApi.Live, comm.contacts.ContactsApi.Live, comm.messages.MessagesApi.Live } { ann_writes()? }
@@ -36,7 +36,7 @@ test "a message waits until the other lets you in, and then both have it, also c
 }
 
 /// `guest`, `contacts` and `messages` here are those of Bob; the rows are Ann's.
-priv fn ann_writes() needs { std.sys.Clock, std.sys.Stdio, comm.guest.GuestApi, comm.contacts.ContactsApi, comm.messages.MessagesApi } fails { rpcbin.Fault, sql.Error } {
+priv fn ann_writes() needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, comm.guest.GuestApi, comm.contacts.ContactsApi, comm.messages.MessagesApi } fails { rpcbin.Fault, sql.Error } {
     provide { sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
         open_test()?
         let bob = let_in(BOB, "", "Bob")?
@@ -82,8 +82,8 @@ priv fn at_bob() -> Vec<comm.messages.Message> needs { comm.messages.MessagesApi
 }
 
 /// Ann's own message_send: her rows, not Bob's methods.
-priv fn say(contact: str, text: str) -> str needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
-    provide { comm.messages.MessagesApi.Live } { (comm.messages.MessagesApi.message_send(comm.messages.MessageSendReq { contact_sid: contact.clone(), text: text.clone(), reply_to_sid: .None })?.sid ?? "").clone() }
+priv fn say(contact: str, text: str) -> str needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    provide { comm.messages.MessagesApi.Live } { (comm.messages.MessagesApi.message_send(comm.messages.MessageSendReq { conversation_sid: "", contact_sid: contact.clone(), text: text.clone(), reply_to_sid: .None })?.sid ?? "").clone() }
 }
 
 /// Bob's calendar: Monday to Friday nine to noon in talks of an hour, one public meeting and one private.
@@ -128,7 +128,7 @@ priv fn cancel_for(hero: str, event_sid: str) -> bool needs { sql.Db, store.Plac
 priv fn a_monday() -> i64 needs { std.sys.Clock } { let day = now() / DAY + 7; (day + 7 - weekday(day)) * DAY }
 
 test "each sees of a calendar what the grants say, and no more" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
         open_test()?
         let monday = a_monday()
         let day = comm.calendar.Range { start_time: at(monday), end_time: at(monday + DAY) }
@@ -158,7 +158,7 @@ test "each sees of a calendar what the grants say, and no more" {
 }
 
 test "a free time is booked once, by who may, and only they can cancel it" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
         open_test()?
         let monday = a_monday()
         let day = comm.calendar.Range { start_time: at(monday), end_time: at(monday + DAY) }
@@ -187,7 +187,7 @@ test "a free time is booked once, by who may, and only they can cancel it" {
 }
 
 test "an invitation, the answer, another time, and that it is off" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
         // This is Bob's Hero; Ann organizes.
         open_test()?
         let _ = let_in(ANN, "", "Ann")?
@@ -239,7 +239,7 @@ priv fn reply_from(hero: str, event_sid: str) -> bool needs { sql.Db, store.Plac
 }
 
 test "of a group of contacts others see the cards, and never our notes" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
         open_test()?
         let eve = let_in(EVE, "", "Eve")?
         eve.notes = "talks too much"
@@ -261,7 +261,7 @@ priv fn cards_for(hero: str) -> Vec<comm.guest.Card> needs { sql.Db, store.Place
 }
 
 test "a Hero that calls for another person is not our contact" {
-    provide { std.sys.Clock.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
         open_test()?
         let ann = let_in(ANN, "1".repeat(40), "Ann")?
         assert contact_with(ANN, "1".repeat(40))? is .Some(_)
@@ -274,3 +274,158 @@ test "a Hero that calls for another person is not our contact" {
         assert contact_with(ANN, "")? is .None
     }
 }
+
+/// The owner of the open rows has this key.
+priv fn we_are(key: str, name: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let p = profile()?
+    p.router_key = key.clone()
+    p.first_name = name.clone()
+    let _ = store.set(p)?
+}
+
+test "a group: who is in it reads and writes, also without being a contact, and who left does not" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        // This is Bob's Hero. He knows Ann, and not Eve.
+        open_test()?
+        we_are(BOB, "Bob")?
+        let _ = let_in(ANN, "", "Ann")?
+        provide { rpcbin.Caller.Is(calls(ANN)), comm.guest.GuestApi.Live, comm.messages.MessagesApi.Live } { ann_makes_a_group()? }
+        let group = store.all<comm.messages.Conversation>()?[0].clone()
+        assert group.title == "Lunch club" && group.members.len() == 3 && group.unread == 1 && group.last_from == "Ann"
+        assert code_of(try { group_says(EVE, group.group_key, "0001")? }) == 0
+        let all = store.all<comm.messages.Message>()?
+        assert all.len() == 2 && all[1].from_name == "Eve the cook"
+        // To Bob alone she still may not write, and nobody else may write in the group.
+        assert code_of(try { group_says(EVE, "", "0002")? }) == -32000
+        assert code_of(try { group_says("c".repeat(64), group.group_key, "0001")? }) == -32000
+        // Only Ann changes the group.
+        assert code_of(try { rename_for(EVE, group)? }) == -32602
+        assert leave_for(EVE, group.group_key)?
+        assert code_of(try { group_says(EVE, group.group_key, "0003")? }) == -32000
+        assert store.all<comm.messages.Conversation>()?[0].members.len() == 2
+        // Erased it is not in the list, Ann hears that we left, and she cannot bring it back by writing.
+        assert erased(group.sid ?? "")? == 0 && store.all<comm.messages.Message>()?.len() == 0
+        assert due()?.len() == 1 && due()?[0].kind == .GroupLeave
+        assert code_of(try { group_says(ANN, group.group_key, "0009")? }) == -32000
+    }
+}
+
+/// `guest` and `messages` are Bob's; the rows are Ann's.
+priv fn ann_makes_a_group() needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, comm.guest.GuestApi } fails { rpcbin.Fault, sql.Error } {
+    provide { sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        open_test()?
+        we_are(ANN, "Ann")?
+        let bob = (let_in(BOB, "", "Bob")?.sid ?? "").clone()
+        let eve = (let_in(EVE, "", "Eve the cook")?.sid ?? "").clone()
+        let sid = my_group([bob, eve])?
+        assert due()?.len() == 2
+        in_group(sid, "who comes?")?
+        // Bob hears of the group first, and then what is said in it. Eve's Hero is not reached.
+        for kind in [comm.outbox.SendingKind.Group, .Message] {
+            for s in due()? { if s.router_key == BOB && s.kind == kind { let o = tell(s); assert o is .Done; settle(s, o)? } }
+        }
+        let m = store.all<comm.messages.Message>()?[0].clone()
+        assert m.state == .Waiting
+        for s in due()? { if s.kind == .Message { settle(s, .Done)? } }
+        assert store.get<comm.messages.Message>(m.sid ?? "")?.state == .Delivered
+    }
+}
+/// Gives how many are still in the list.
+priv fn erased(sid: str) -> u64 needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    provide { comm.messages.MessagesApi.Live } { let _ = comm.messages.MessagesApi.conversation_erase(sid)?; comm.messages.MessagesApi.conversation_inbox()?.len() }
+}
+priv fn my_group(who: Vec<str>) -> str needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    provide { comm.messages.MessagesApi.Live } { (comm.messages.MessagesApi.group_new(comm.messages.GroupNewReq { title: " Lunch club ", contact_sids: who.clone() })?.sid ?? "").clone() }
+}
+priv fn in_group(sid: str, text: str) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    provide { comm.messages.MessagesApi.Live } { let _ = comm.messages.MessagesApi.message_send(comm.messages.MessageSendReq { conversation_sid: sid.clone(), contact_sid: "", text: text.clone(), reply_to_sid: .None })? }
+}
+priv fn group_says(hero: str, key: str, sid: str) -> bool needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(calls(hero)) } { provide { comm.guest.GuestApi.Live } { comm.guest.GuestApi.message_put(comm.guest.MessagePut { group_key: key.clone(), message_sid: sid.clone(), text: "me", sent_at: at(now()), edited_at: .None, deleted: false, reply_to_sid: .None, reply_mine: false })? } }
+}
+priv fn rename_for(hero: str, c: comm.messages.Conversation) -> bool needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(calls(hero)) } { provide { comm.guest.GuestApi.Live } { comm.guest.GuestApi.group_put(comm.guest.GroupPut { group_key: c.group_key.clone(), title: "Mine", members: c.members.clone() })? } }
+}
+priv fn leave_for(hero: str, key: str) -> bool needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(calls(hero)) } { provide { comm.guest.GuestApi.Live } { comm.guest.GuestApi.group_leave(key)? } }
+}
+
+test "a mail and its answer are one thread on both sides, and a hidden receiver stays hidden" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        // This is Bob's Hero; the mail comes from Ann.
+        open_test()?
+        we_are(BOB, "Bob")?
+        provide { rpcbin.Caller.Is(calls(ANN)), comm.guest.GuestApi.Live, comm.contacts.ContactsApi.Live, comm.mail.MailApi.Live } { ann_mails()? }
+        assert due()?.len() == 0
+        // The answer waits five seconds, in the thread of the question.
+        let waiting = store.all<comm.outbox.Sending>()?
+        assert waiting.len() == 1 && waiting[0].kind == .Mail && waiting[0].router_key == ANN
+    }
+}
+
+priv fn box_of(box: comm.mail.MailBox) -> comm.mail.MailListReq { comm.mail.MailListReq { box, label_sid: "", query: "", offset: 0, limit: 0 } }
+
+/// `guest`, `contacts` and `mail` are Bob's; the rows are Ann's.
+priv fn ann_mails() needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, comm.guest.GuestApi, comm.contacts.ContactsApi, comm.mail.MailApi } fails { rpcbin.Fault, sql.Error } {
+    provide { sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        open_test()?
+        we_are(ANN, "Ann")?
+        let _ = let_in(BOB, "", "Bob")?
+        let sid = my_mail()?
+        // Called back in time it is a draft again, and leaves again.
+        assert back(sid)?.draft && store.all<comm.outbox.Sending>()?.len() == 0
+        send(sid)?
+        assert due()?.len() == 0
+        for d in [BOB, EVE] { queue(d, .Mail, sid)? }
+        assert code_of(try { back(sid)?.draft }) == -32602
+        let s = [x.clone() for x in due()? if x.router_key == BOB][0].clone()
+        let first = tell(s)
+        assert first is .Held(_)
+        settle(s, first)?
+        assert store.get<comm.mail.Mail>(sid)?.deliveries[0].state == .Held
+        let _ = comm.guest.GuestApi.contact_ask(comm.guest.ContactAsk { name: "Ann", note: "" })?
+        let _ = comm.contacts.ContactsApi.request_accept(comm.contacts.ContactsApi.request_box()?[0].sid ?? "")?
+        let second = tell(s)
+        assert second is .Done
+        settle(s, second)?
+        let again = tell(s)
+        assert again is .Done
+        assert store.get<comm.mail.Mail>(sid)?.deliveries[0].state == .Delivered
+        // What Bob sees, and does.
+        let page = comm.mail.MailApi.mail_box(box_of(.Inbox))?
+        assert page.total == 1 && page.lines[0].unread && page.lines[0].who == ["Ann"] && page.lines[0].subject == "Lunch on Friday" && page.lines[0].snippet == "Shall we eat?"
+        assert comm.mail.MailApi.mail_counts()?.inbox == 1
+        let key = page.lines[0].thread_key.clone()
+        let got = comm.mail.MailApi.mail_thread(key)?[0].clone()
+        assert got.bcc.len() == 0 && !std.json.encode(got).contains(EVE)
+        let _ = comm.mail.MailApi.mail_mark(comm.mail.MailMarkReq { thread_keys: [key.clone()], read: .Some(true), starred: .Some(true) })?
+        let _ = comm.mail.MailApi.mail_move(comm.mail.MailMoveReq { thread_keys: [key.clone()], place: .Archive })?
+        assert comm.mail.MailApi.mail_box(box_of(.Inbox))?.total == 0 && comm.mail.MailApi.mail_box(box_of(.Starred))?.total == 1
+        let find = box_of(.Search)
+        find.query = "from:ann eat"
+        assert comm.mail.MailApi.mail_box(find)?.total == 1
+        find.query = "from:bob eat"
+        assert comm.mail.MailApi.mail_box(find)?.total == 0
+        let d = comm.mail.MailApi.mail_draft_save(comm.mail.MailDraftReq { draft_sid: "", answer_to_sid: (got.sid ?? "").clone(), to: [got.author.clone()], cc: [], bcc: [], subject: "Re: Lunch on Friday", text: "Yes!" })?
+        assert d.thread_key == key && comm.mail.MailApi.mail_counts()?.drafts == 1
+        let _ = comm.mail.MailApi.mail_send(d.sid ?? "")?
+        assert comm.mail.MailApi.mail_thread(key)?.len() == 2 && comm.mail.MailApi.mail_counts()?.drafts == 0
+        // In the trash, back, and gone for ever.
+        let _ = comm.mail.MailApi.mail_move(comm.mail.MailMoveReq { thread_keys: [key.clone()], place: .Trash })?
+        assert comm.mail.MailApi.mail_box(box_of(.All))?.total == 0 && comm.mail.MailApi.mail_box(box_of(.Trash))?.lines[0].count == 2
+        let _ = comm.mail.MailApi.mail_move(comm.mail.MailMoveReq { thread_keys: [key.clone()], place: .Inbox })?
+        assert comm.mail.MailApi.mail_box(box_of(.Inbox))?.lines[0].count == 2
+        assert comm.mail.MailApi.mail_erase([key.clone()])? == 0
+    }
+}
+priv fn my_mail() -> str needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    provide { comm.mail.MailApi.Live } {
+        let d = comm.mail.MailApi.mail_draft_save(comm.mail.MailDraftReq { draft_sid: "", answer_to_sid: "", to: [comm.mail.Party { name: "x", router_key: BOB }], cc: [], bcc: [comm.mail.Party { name: "Eve", router_key: EVE }], subject: "Lunch on\nFriday", text: "Shall we eat?" })?
+        assert d.to[0].name == "Bob" && d.draft
+        let sid = (d.sid ?? "").clone()
+        let _ = comm.mail.MailApi.mail_send(sid)?
+        sid
+    }
+}
+priv fn send(sid: str) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } { provide { comm.mail.MailApi.Live } { let _ = comm.mail.MailApi.mail_send(sid)? } }
+priv fn back(sid: str) -> comm.mail.Mail needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } { provide { comm.mail.MailApi.Live } { comm.mail.MailApi.mail_unsend(sid)? } }

@@ -5,7 +5,23 @@ namespace comm
 pub fn profile() -> comm.contacts.Profile needs { sql.Db, store.Place } fails { rpcbin.Fault } {
     let all = store.all<comm.contacts.Profile>()?
     if all.len() > 0 { return all[0].clone() }
-    comm.contacts.Profile { first_name: "", last_name: "", description: "", org: "", emails: [], phones: [] }
+    comm.contacts.Profile { first_name: "", last_name: "", description: "", org: "", emails: [], phones: [], router_key: "" }
+}
+
+/// The key other Heroes know us by. `learn_our_key` asks hero_router for it at the start.
+pub fn our_key() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let key = profile()?.router_key.clone()
+    if key.len() == 0 { fail missing("our own key, which hero_router gives in a moment: it") }
+    key
+}
+
+/// Asks hero_router who we are, until it was asked once. Gives whether we know it.
+pub fn learn_our_key() -> bool needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, Router } fails { rpcbin.Fault } {
+    let key = provide { comm.router.Remoting.Remote(open_here("hero_router")?) } { comm.router.Remoting.info_get()?.pubkey.clone() }
+    if !is_hex(key, 64) { return false }
+    let p = profile()?
+    if p.router_key != key { p.router_key = key; let _ = store.set(p)? }
+    true
 }
 
 pub fn owner_name() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } { let p = profile()?; std.text.trim("${p.first_name} ${p.last_name}").clone() }

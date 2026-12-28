@@ -1,7 +1,8 @@
 /// What the domain `outbox` does. This file is yours: `oschema` made it once, and never writes it again.
 namespace comm.outbox
 
-pub layer OutboxApi.Live: OutboxApi needs { sql.Db, store.Place, std.sys.Clock } {
+pub layer OutboxApi.Live: OutboxApi needs { sql.Db, store.Place, std.sys.Clock, comm.Pulse } {
+    fn change_count() -> u64 fails { rpcbin.Fault } { comm.Pulse.count() }
     fn sending_open() -> std.Vec<Sending> fails { rpcbin.Fault } {
         let all = store.all<Sending>()?
         all.sort_by({ a, b => a.since.secs.cmp(b.since.secs) })
