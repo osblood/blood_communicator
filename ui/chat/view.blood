@@ -45,6 +45,7 @@ pub fn State.draw(s: State, mut v: ui.View<Msg>) {
 priv fn State.left(s: State, mut v: ui.View<Msg>) {
     let t = s.t
     v.col("left", ui.Box { w: .Fixed(LEFT), h: .Fill }) { mut v =>
+        if std.os.target() is .MacOs { v.spacer("lights", .Fill, .Fixed(28.0)) }
         v.row("top", ui.Box { h: .Fixed(56.0), align: .Center, gap: 4.0, pad: ui.Insets { left: 10.0, right: 8.0 } }) { mut v =>
             let asking = s.people.requests.len()
             hero.button(mut v, "people", if asking > 0 { "People: $asking ask to be let in" } else { "People" }, t, hero.Button { variant: if asking > 0 { .Primary } else { .Ghost }, size: .Sm, icon: .Some(.Users), icon_only: true }, .People(.Open))

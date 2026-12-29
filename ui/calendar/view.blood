@@ -77,7 +77,8 @@ priv fn State.keys(s: State, mut v: ui.View<Msg>) {
 
 priv fn State.side(s: State, mut v: ui.View<Msg>) {
     let t = s.t
-    v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 2.0, pad: ui.Insets { top: 14.0, left: 12.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+    let top_pad: f32 = if std.os.target() is .MacOs { 40.0 } else { 14.0 }
+    v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 2.0, pad: ui.Insets { top: top_pad, left: 12.0, right: 12.0, bottom: 12.0 } }) { mut v =>
         v.row("name", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 8.0, bottom: 12.0 } }) { mut v =>
             hero.hero_icon(mut v, "logo", .CalendarDays, 24.0, t.accent, "")
             hero.heading(mut v, "title", "Calendar", t, .H4)
