@@ -40,4 +40,4 @@ All domains but `guest` are closed to it. The live test tries every one of them 
 
 - **The routers see what is sent.** It is not sealed from one communicator to the other.
 - **A power cut can lose the last second.** What is stored goes to the disk once a second. A crash of the program alone loses nothing.
-- It was used between two Heroes on one machine. Between two machines it is not tried yet.
+- It was used between Heroes on one machine, also in containers that only had a network between them. Between two machines it is not tried yet.

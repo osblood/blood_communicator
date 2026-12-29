@@ -1,0 +1,23 @@
+# Cut the power of a box, and give it back. Every program in it is killed at once, and nothing can be put away first.
+flow blood_communicator_test_boxes_power "Cut the power of a box"
+
+input box: string
+
+cut = hero_system_sal.container.container_kill(req={id=box, signal='kill'})
+    label "Off"
+    no retry
+down = hero_system_sal.container.container_inspect(req={id=box})
+    label "It is off"
+    after cut
+    expect down.summary.state != 'running'
+    no retry
+back = hero_system_sal.container.container_start(req={id=box})
+    label "On again"
+    after down
+    expect back
+    no retry
+
+up = blood_communicator_test_boxes_sh(box=box, script="wait_for 60 own messages conversation_inbox '{}'")
+    after back
+
+output verdict = up.verdict

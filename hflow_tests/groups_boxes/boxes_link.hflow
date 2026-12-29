@@ -1,0 +1,31 @@
+# Link these boxes with each other, at the addresses that they have now. After a power cut the engine gives them other
+# ones. A real Hero does not need this: it finds the others through public nodes, whose addresses stay.
+flow blood_communicator_test_boxes_link_all "Link all boxes"
+
+# Names of the boxes.
+input boxes: [string]
+
+seen = each boxes -> box_ip(box=item)
+    parallel 4
+    max 8
+ips = seen.map(s, s.ip)
+linked = each boxes -> link_one(box=item, ips=ips)
+    parallel 4
+    max 8
+
+output peers = linked.map(l, l.peers)
+
+# The address of a box now.
+flow box_ip "Address of a box"
+input box: string
+d = hero_system_sal.container.container_inspect(req={id=box})
+    expect d.?ip_address.orValue('') != ''
+output ip = d.?ip_address.orValue('')
+
+# Link one box with the others.
+flow link_one "Link one box"
+input box: string
+input ips: [string]
+me = box_ip(box=box)
+done = blood_communicator_test_boxes_link(box=box, ip=me.ip, ips=ips)
+output peers = done.peers

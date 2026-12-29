@@ -1,0 +1,36 @@
+# All three write, and the power of Bob goes off in the middle of it. Then all write again, and the power goes off in all
+# four boxes at the same time. What a box said that it has, it still has, and everybody gets it, once.
+flow blood_communicator_test_boxes_power_cuts "Power cuts while writing"
+
+input ann: string
+input bob: string
+input cas: string
+input kee: string
+
+people = [ann, bob, cas]
+everyone = [ann, bob, cas, kee]
+
+first = each people -> blood_communicator_test_boxes_chatter(box=item, word='one down ' + item, times=60)
+    parallel 3
+    max 8
+bob_cut = blood_communicator_test_boxes_power(box=bob)
+    after first
+second = each people -> blood_communicator_test_boxes_chatter(box=item, word='all down ' + item, times=200)
+    after bob_cut
+    parallel 3
+    max 8
+all_cut = each everyone -> blood_communicator_test_boxes_power(box=item)
+    after second
+    parallel 4
+    max 8
+linked = blood_communicator_test_boxes_link_all(boxes=everyone)
+    after all_cut
+same = blood_communicator_test_boxes_same(boxes=everyone, count=1266)
+    after linked
+kept = each people -> blood_communicator_test_boxes_kept(box=item)
+    after same
+    parallel 3
+    max 8
+
+output accepted = kept.map(k, k.accepted)
+output have = same.look

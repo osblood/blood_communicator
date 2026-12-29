@@ -1,0 +1,28 @@
+# Wait until all these boxes have exactly the same messages, and at least so many: who wrote them, their number, their
+# text, and what is deleted. No message may be there twice.
+flow blood_communicator_test_boxes_same "All have the same"
+
+# Names of the boxes.
+input boxes: [string]
+# How many messages there are at least.
+input count: int
+
+same = false
+seen = ['']
+loop
+    max 60
+    delay 1s
+    timeout 280s
+looks = each boxes -> blood_communicator_test_boxes_look(box=item)
+    parallel 4
+    max 8
+seen = looks.map(l, l.look)
+first = size(seen) > 0 ? seen[0] : ''
+enough = looks.all(l, l.count >= count)
+same = enough && first != '' && seen.all(s, s == first)
+until same
+
+ok = validate (same ? 'ok' : 'the boxes differ: ' + seen.join(' | ')) as 'ok'
+
+output look = seen
+output verdict = ok

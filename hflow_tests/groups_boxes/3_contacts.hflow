@@ -1,0 +1,18 @@
+# Ann gets to know Bob, Cas and Kee; Bob gets to know Kee. Bob and Cas never meet: what they say to each other later
+# can only come through the group.
+flow blood_communicator_test_boxes_contacts "People become contacts"
+
+input ann: string
+input bob: string
+input cas: string
+input kee: string
+
+one = blood_communicator_test_boxes_meet(box=ann, name='ann', other=bob, other_name='bob')
+two = blood_communicator_test_boxes_meet(box=ann, name='ann', other=cas, other_name='cas')
+    after one
+three = blood_communicator_test_boxes_meet(box=ann, name='ann', other=kee, other_name='kee')
+    after two
+four = blood_communicator_test_boxes_meet(box=bob, name='bob', other=kee, other_name='kee')
+    after three
+
+output contacts = [one.contact, two.contact, three.contact, four.contact]

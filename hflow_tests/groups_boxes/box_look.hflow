@@ -1,0 +1,17 @@
+# What a box has: how many messages, and a fingerprint of all of them. It fails when a text is there twice.
+flow blood_communicator_test_boxes_look "What one box has"
+
+input box: string
+
+got = blood_communicator_test_boxes_sh(box=box, script="""sh
+    ALL=$(said || echo '[]')
+    twice=$(echo "$ALL" | jq -c '[.[] | select(.deleted | not) | .text] | group_by(.) | map(select(length > 1)[0])')
+    [ "$twice" = '[]' ] || { echo "twice: $twice" >&2; exit 1; }
+    echo "$ALL" | jq length
+    echo "$ALL" | jq -r '.[] | [.entry, .text, (.deleted | tostring)] | @tsv' | sha256sum | cut -c1-16
+    """)
+
+parts = got.stdout.split('\n')
+
+output count = size(parts) > 1 ? int(parts[0]) : 0
+output look = got.stdout.replace('\n', ' ')

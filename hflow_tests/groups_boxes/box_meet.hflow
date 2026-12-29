@@ -1,0 +1,36 @@
+# Two people become contacts, as in the window: one asks, the other accepts. Before that both do by hand what the manual
+# says: their router learns where the other is, and lets strangers ask and say hello, and nothing more.
+flow blood_communicator_test_boxes_meet "Two people become contacts"
+
+# Who asks.
+input box: string
+input name: string
+# Who accepts.
+input other: string
+input other_name: string
+
+mine = blood_communicator_test_boxes_key(box=box)
+theirs = blood_communicator_test_boxes_key(box=other)
+
+script = """sh
+    grants=$(router remoting access_grant_list_full '{}')
+    echo "$grants" | jq -e 'any(.[]; .subject == "*")' >/dev/null || router remoting access_grant_set '{"data": {"subject": "*", "admin": false, "access": [{"service": "blood_communicator", "domain": "guest", "method": "contact_ask,group_hello"}]}}' >/dev/null
+    router remoting remote_router_set "{\"data\": {\"pubkey\": \"$KEY\", \"name\": \"$NAME\", \"ui_source_local\": true}}" >/dev/null
+    """
+
+here = blood_communicator_test_boxes_sh(box=box, script='KEY=' + theirs.key + '; NAME=test-' + other_name + '\n' + script)
+there = blood_communicator_test_boxes_sh(box=other, script='KEY=' + mine.key + '; NAME=test-' + name + '\n' + script)
+
+asked = blood_communicator_test_boxes_sh(box=box, script="""sh
+    ask() { own people person_ask '{"req": {"router_key": "{{theirs.key}}", "user_key": "", "name": "{{other_name}}", "note": "test"}}'; }
+    wait_for 60 ask
+    """)
+    after here, there
+
+accepted = blood_communicator_test_boxes_sh(box=other, script="""sh
+    sid=$(own contacts request_box '{}' | jq -r '.[] | select(.router_key == "{{mine.key}}").sid')
+    own contacts request_accept "{\"request_sid\": \"$sid\"}" | jq -c '[.display_name, .trust]'
+    """)
+    after asked
+
+output contact = accepted.stdout

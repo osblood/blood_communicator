@@ -1,0 +1,23 @@
+# A box goes on writing by itself, one message after the other. A text for which the communicator said "I have it" is
+# written down on the disk of the box; those must be there at the end, whatever happens in between.
+flow blood_communicator_test_boxes_chatter "Keep writing"
+
+input box: string
+# How each text begins; after it comes a number.
+input word: string
+# How many.
+input times: int
+
+started = blood_communicator_test_boxes_sh(box=box, script="""sh
+    (
+      set +e
+      i=1
+      while [ $i -le {{string(times)}} ]; do
+        if say "{{word}} $i"; then echo "{{word}} $i" >> /home/hero/accepted; sync /home/hero/accepted; fi
+        i=$((i + 1))
+      done
+      echo "{{word}}" >> /home/hero/finished
+    ) </dev/null >/dev/null 2>&1 &
+    """)
+
+output verdict = started.verdict

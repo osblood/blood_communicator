@@ -117,6 +117,7 @@ make test-integration   # a service of its own under hero_proc, called as anothe
 make run                # installs it and starts it
 make install            # the server and the four windows, into ~/hero/bin
 make test-windows       # hcal and hcontacts are used, against the service that runs here
+lab test --hflow --scenario groups_boxes   # four real Heroes in containers: hflow_tests/groups_boxes/README.md
 make test-two-heroes    # two people on two Heroes use hmail and hchat: this account, and root of the same machine
 ```
 

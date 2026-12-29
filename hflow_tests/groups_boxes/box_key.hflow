@@ -1,0 +1,10 @@
+# The router key of a box: that is who it is for the others.
+flow blood_communicator_test_boxes_key "Key of a box"
+
+input box: string
+
+got = blood_communicator_test_boxes_sh(box=box, script="router mycelium node_status '{}' | jq -r .node_pubkey")
+key = validate (size(got.stdout) == 64 ? 'ok' : 'no key') as 'ok'
+
+output key = got.stdout
+output verdict = key

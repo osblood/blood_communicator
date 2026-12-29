@@ -1,0 +1,23 @@
+# Three people write as fast as they can, at the same time. So each Hero takes in what others bring while it meets others
+# itself, and is in the middle of writing down how that went.
+flow blood_communicator_test_boxes_at_once "All write at the same time"
+
+input ann: string
+input bob: string
+input cas: string
+input kee: string
+
+people = [ann, bob, cas]
+
+wrote = each people -> blood_communicator_test_boxes_chatter(box=item, word='at once ' + item, times=400)
+    parallel 3
+    max 8
+over = each people -> blood_communicator_test_boxes_kept(box=item, word='at once ' + item)
+    after wrote
+    parallel 3
+    max 8
+same = blood_communicator_test_boxes_same(boxes=[ann, bob, cas, kee], count=1200)
+    after over
+
+output verdict = same.verdict
+output accepted = over.map(o, o.accepted)

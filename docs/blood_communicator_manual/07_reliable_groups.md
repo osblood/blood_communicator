@@ -1,6 +1,6 @@
 # Groups That Reach Everyone
 
-**Built since 29 December 2026: messages, members, administrators, ticks, opening the router, and Heroes that only keep copies. Not yet: files. Tried with many Heroes in one test, never between two machines.**
+**Built since 29 December 2026: messages, members, administrators, ticks, opening the router, and Heroes that only keep copies. Not yet: files. Tested with four real Heroes in containers on one machine, never between two machines.**
 
 **First a message gets three copies. Then the members fetch from each other what they lack, until every one of them has everything. Each can see exactly what it lacks, so nothing goes missing unseen.**
 
@@ -199,14 +199,23 @@ Entry = {
 |---|---|---|
 | 1 | entries, signatures, `group_sync`, the hello, members and administrators, ticks | **built** |
 | 2 | joining opens the router, and Heroes that only keep copies | **built** |
-| | three Heroes on two machines, with a pulled cable and a power cut | |
+| | four Heroes in containers, with a pulled cable and killed programs: chapter 10 | **done** |
+| | Heroes on two machines, and a real power cut | |
 | 3 | files, and opening them in Blood Office | |
 | 4 | signals, and the door for agents: chapter 8 | |
 | 5 | old groups move over. **Until then a group from before 29 December works as it did** | |
 
 **How step 1 was tested.** Twelve Heroes, each on for a third of the time. One answer in four gets lost, they are restarted at random, and one is put back from an old backup. In between they write. At the end all twelve had every message, in eight different runs. Only what the restored one had written and nobody else had yet may be gone.
 
-Not tried yet: a real network between two machines, and more than twelve members with the real code. **Heroes meet one after the other, so one that does not answer can hold up the next group for up to 40 seconds.**
+**Four real Heroes in containers then showed three faults that this could not**, for there only one Hero did something at a time:
+
+| Fault | Now |
+|---|---|
+| A list could be written over a newer one. After some 260 messages at full speed **no member could write any more**, for good | everything that reads a group and writes it back is one step. A Hero that was stuck mends itself when it starts |
+| Who joined was refused for a moment, and then left alone for a minute | asked again after 2 seconds, then 4, 8, up to a minute |
+| A Hero that was off held up the others for some 40 seconds | we knock first, and wait 4 seconds. A message was safe within 7 seconds, mostly within 3 |
+
+Not tried yet: two machines, a real power cut, and more than twelve members with the real code.
 
 ## Decided on 29 December 2026
 

@@ -401,14 +401,30 @@ pub fn hear_hello(g: Guest, hello: comm.guest.GroupHello) -> comm.guest.GroupWel
 /// After a start nothing is sure: the database can be an older one that was put back. Only when nobody else ever had
 /// anything of the group, there is nobody to ask.
 pub fn groups_begin() needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { begin_all()? } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+priv fn begin_all() needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     let .Some(me) = our_key_now()? else { return () }
     for s in store.all<comm.groups.GroupState>()? {
-        if !s.has.any({ h => h.member != me }) { continue }
         let x = s.clone()
+        if mend(mut x)? { let _ = store.set(x)? }
+        if !s.has.any({ h => h.member != me }) { continue }
         x.unsure = true
         x.next_at = at(0)
         let _ = store.set(x)?
     }
+}
+/// Brings the list up to what is stored. A build of before 29 December 2026 could write an older list over a newer one:
+/// then the next entry of that author is here already, and nothing of that author was taken in any more.
+priv fn mend(mut s: comm.groups.GroupState) -> bool needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let f = fold_of(s.group_key)?
+    let authors: Vec<str> = [t.author.clone() for t in s.tips]
+    for m in f.members { if !authors.contains(m.key) { authors.push(m.key.clone()) } }
+    let mended = false
+    for a in authors {
+        while stored(s.group_key, a, tip_of(s, a).number + 1)? is .Some(x) { set_tip(mut s, s.group_key.clone(), x.entry); mended = true }
+    }
+    mended
 }
 priv fn our_key_now() -> Option<str> needs { sql.Db, store.Place } fails { rpcbin.Fault } { let k = profile()?.router_key.clone(); if k.len() == 0 { .None } else { .Some(k) } }
 
@@ -437,7 +453,13 @@ priv fn nobody_knows(s: comm.groups.GroupState, me: str) -> bool { s.keys.len() 
 pub enum Meeting { Held, Failed, Nobody }
 
 /// When the next meeting in this group is, after one that went like this.
+///
+/// One transaction, as with everything that reads a group and writes it back: another Hero may bring something at the
+/// same moment, and what it brought would be gone from the list again.
 pub fn plan_next(group_key: str, last: Meeting) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { plan_it(group_key, last)? } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+priv fn plan_it(group_key: str, last: Meeting) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     let .Some(s) = state_of(group_key)? else { return () }
     let f = fold_of(group_key)?
     let me = our_key()?
@@ -475,27 +497,73 @@ pub fn dice() -> u64 needs { std.sys.Random } {
 
 /// How long a Hero that did not answer is left alone.
 priv const OFF_FOR: i64 = 60
+/// How long we wait for somebody to open.
+priv const KNOCK_MS: i64 = 4000
+/// Who took so many seconds to say no held up the others too.
+priv const SLOW: i64 = 3
 
-/// One meeting in each group where it is time. `off`: who did not answer, and until when they are left alone.
-priv fn meet_all(mut off: Vec<(str, i64)>, mut look_at: i64) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Pulse, Disk } fails { rpcbin.Fault } {
+/// A Hero that we could not meet, how many times in a row, and until when it is left alone.
+pub struct Resting {
+    pub hero: str,
+    pub times: i64,
+    pub until: i64,
+}
+
+/// `hero` could not be met. No answer costs a long wait for the others in line, so that one rests a minute. A refusal
+/// comes at once and is often over in a moment, when the router there has just heard of us: 2 seconds, then 4, 8, up to
+/// the minute. Gives how many times in a row it was.
+pub fn let_rest(mut off: Vec<Resting>, hero: str, silent: bool, time: i64) -> i64 {
+    let times: i64 = 1
+    for r in off { if r.hero == hero { times = r.times + 1 } }
+    let secs: i64 = 1
+    for _ in 0..times { if secs < OFF_FOR { secs *= 2 } }
+    off = [r.clone() for r in off if r.hero != hero]
+    off.push(Resting { hero: hero.clone(), times, until: time + if silent || secs > OFF_FOR { OFF_FOR } else { secs } })
+    times
+}
+
+/// When the first of these can be met again, for a group in which nobody else is left to ask.
+priv fn not_later(group_key: str, off: Vec<Resting>, time: i64) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { bring_forward(group_key, off, time)? } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+priv fn bring_forward(group_key: str, off: Vec<Resting>, time: i64) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let .Some(s) = state_of(group_key)? else { return () }
+    let f = fold_of(group_key)?
+    let first = s.next_at.secs
+    for r in off { if r.until > time && r.until < first && (f.is_in(r.hero) || s.ask.contains(r.hero)) { first = r.until } }
+    if first < s.next_at.secs { s.next_at = at(first); let _ = store.set(s)? }
+}
+
+/// One meeting in each group where it is time.
+priv fn meet_all(mut off: Vec<Resting>, mut look_at: i64) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Pulse, Disk } fails { rpcbin.Fault } {
     let time = now()
-    off = [x.clone() for x in off if x.1 > time]
     let due = groups_due()?
     // A router that does not do it now is asked again. Who can be met already is met meanwhile.
     look_at = try { tend_doors(due, look_at)? } catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("doors: $text"); time + OFF_FOR } }
     for s in due {
         let dice = dice()
-        let resting: Vec<str> = [x.0.clone() for x in off]
-        let .Some(hero) = whom(s, fold_of(s.group_key)?, our_key()?, resting, dice) else { plan_next(s.group_key, .Nobody)?; continue }
-        let went = try { with_timeout(std.time.millis(5 * PATIENCE_MS)) { meet_at(s.group_key, hero)? }; true } catch {
-            std.tasks.Timeout => false,
-            // It answered, but does not want us, or does not know us yet.
-            rpcbin.Fault { .. } => false,
+        let resting: Vec<str> = [r.hero.clone() for r in off if r.until > time]
+        let .Some(hero) = whom(s, fold_of(s.group_key)?, our_key()?, resting, dice) else { plan_next(s.group_key, .Nobody)?; not_later(s.group_key, off, time)?; continue }
+        let why = ""
+        let began = now()
+        // A meeting may take long, for there can be much to give. So we knock first: who is off must not hold up the others.
+        try {
+            with_timeout(std.time.millis(KNOCK_MS)) { knock_at(hero)? }
+            with_timeout(std.time.millis(5 * PATIENCE_MS)) { meet_at(s.group_key, hero)? }
+        } catch {
+            std.tasks.Timeout => { why = "no answer" },
+            // It does not want us, or does not know us yet, or our router cannot reach it.
+            rpcbin.Fault { text, .. } => { why = if text.len() > 0 { text.clone() } else { "refused" } },
         }
-        if !went { off.push((hero.clone(), now() + OFF_FOR)) }
-        plan_next(s.group_key, if went { .Held } else { .Failed })?
+        if why.len() == 0 { off = [r.clone() for r in off if r.hero != hero] } else if let_rest(mut off, hero, now() - began >= SLOW, now()) == 1 { std.sys.Stdio.eprintln("groups: ${hero[0..16]}: $why") }
+        plan_next(s.group_key, if why.len() == 0 { .Held } else { .Failed })?
         Pulse.beat()
     }
+}
+priv fn knock_at(hero: str) needs { std.sys.Net, Router } fails { rpcbin.Fault } {
+    let peer = open_at(hero)?
+    defer { close_at(peer) }
+    provide { comm.guest.GuestApi.Remote(peer) } { let _ = comm.guest.GuestApi.visitor_whoami()? }
 }
 priv fn meet_at(group_key: str, hero: str) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, Router, Disk } fails { rpcbin.Fault } {
     let peer = open_at(hero)?
@@ -507,10 +575,19 @@ priv fn meet_at(group_key: str, hero: str) needs { sql.Db, store.Place, std.sys.
 pub fn keep_meeting() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Pulse, Disk } {
     scope {
         let until = std.tasks.scope_token()
-        let off: Vec<(str, i64)> = []
+        let off: Vec<Resting> = []
         let look_at: i64 = 0
         while !until.wait_timeout(1000000000) {
             try { meet_all(mut off, mut look_at)? } catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("groups: $text") }
         }
     }
+}
+
+test "a Hero that refuses is asked again soon, and one that is silent after a minute" {
+    let off: Vec<Resting> = []
+    let waits: Vec<i64> = []
+    for _ in 0..7 { let _ = let_rest(mut off, "a", false, 1000); waits.push(off[0].until - 1000) }
+    assert waits == [2, 4, 8, 16, 32, 60, 60]
+    assert let_rest(mut off, "b", true, 1000) == 1
+    assert off.len() == 2 && off[1].until == 1060
 }

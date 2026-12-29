@@ -1,0 +1,43 @@
+# Ann makes Bob an administrator too. Bob gives the group another name, and puts Kee in it, who is always on and only
+# keeps copies: Kee gets all that was said before, and cannot write.
+flow blood_communicator_test_boxes_admins "Two administrators and a keeper"
+
+input ann: string
+input bob: string
+input kee: string
+
+kb = blood_communicator_test_boxes_key(box=bob)
+kk = blood_communicator_test_boxes_key(box=kee)
+
+early = blood_communicator_test_boxes_sh(box=bob, script="""sh
+    never change '{"title": "test_mine"}'
+    """)
+named = blood_communicator_test_boxes_sh(box=ann, script="""sh
+    change '{"add_admins": ["{{kb.key}}"]}' >/dev/null
+    """)
+    after early
+added = blood_communicator_test_boxes_sh(box=bob, script="""sh
+    admin() { states | jq -e 'any(.[]; .router_key == "{{kb.key}}" and .admin)' >/dev/null; }
+    wait_for 60 admin
+    change '{"title": "test_club"}' >/dev/null
+    change "{\"add_contact_sids\": [\"$(contact {{kk.key}})\"]}" >/dev/null
+    change '{"add_keepers": ["{{kk.key}}"]}' >/dev/null
+    """)
+    after named
+kept = blood_communicator_test_boxes_sh(box=kee, script="""sh
+    wait_for 60 has one
+    wait_for 60 has four
+    keeper() { states | jq -e 'any(.[]; .router_key == "{{kk.key}}" and .keeper)' >/dev/null; }
+    wait_for 60 keeper
+    never say 'I am only here to keep'
+    """)
+    after added
+title = blood_communicator_test_boxes_sh(box=ann, script="""sh
+    renamed() { own messages conversation_inbox '{}' | jq -e 'any(.[]; .title == "test_club")' >/dev/null; }
+    wait_for 60 renamed
+    """)
+    after added
+same = blood_communicator_test_boxes_same(boxes=[ann, bob, kee], count=4)
+    after kept, title
+
+output verdict = same.verdict

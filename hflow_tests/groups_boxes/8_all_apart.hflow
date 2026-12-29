@@ -1,0 +1,32 @@
+# Nobody can reach anybody, and all three write. When the network is back, all have the same.
+flow blood_communicator_test_boxes_apart "A network in pieces"
+
+input ann: string
+input bob: string
+input cas: string
+input kee: string
+
+people = [ann, bob, cas]
+everyone = [ann, bob, cas, kee]
+
+off = each everyone -> blood_communicator_test_boxes_cable(box=item, on=false)
+    parallel 4
+    max 8
+wrote = each people -> blood_communicator_test_boxes_chatter(box=item, word='apart ' + item, times=20)
+    after off
+    parallel 3
+    max 8
+over = each people -> blood_communicator_test_boxes_kept(box=item, word='apart ' + item)
+    after wrote
+    parallel 3
+    max 8
+alone = blood_communicator_test_boxes_sh(box=ann, script="never has 'apart {{bob}} 1'")
+    after over
+on = each everyone -> blood_communicator_test_boxes_cable(box=item, on=true)
+    after alone
+    parallel 4
+    max 8
+same = blood_communicator_test_boxes_same(boxes=everyone, count=66)
+    after on
+
+output verdict = same.verdict

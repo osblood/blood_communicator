@@ -1,0 +1,24 @@
+# Hang the router of a box on the others, and on nobody else: no public peers, nothing found by itself.
+flow blood_communicator_test_boxes_link "Link a Hero to the others"
+
+# Name of the box.
+input box: string
+# Addresses of all boxes; its own is left out.
+input ips: [string]
+# Its own address.
+input ip: string
+
+others = ips.filter(x, x != ip).map(x, 'tcp://' + x + ':9651').join(' ')
+
+script = """sh
+    peers=$(echo '{{others}}' | jq -Rc 'split(" ")')
+    router mycelium config_set "$(jq -nc --argjson p "$peers" '{config: {mode: "embedded", peers: $p, extra_peers: [], tcp_port: 9651, discovery: false, max_body_bytes: 2097152, push_timeout_secs: 60, reply_timeout_secs: 600}}')" >/dev/null
+    linked() { router mycelium peer_list '{}' | jq -e --argjson p "$peers" '[.[] | select(.state == "alive")] | length >= ($p | length)'; }
+    wait_for 90 linked || { router mycelium peer_list '{}' >&2; exit 1; }
+    router mycelium peer_list '{}' | jq -c 'map(.state)'
+    """
+
+linked = blood_communicator_test_boxes_sh(box=box, script=script)
+
+output peers = linked.stdout
+output verdict = linked.verdict

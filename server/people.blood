@@ -19,9 +19,13 @@ pub fn our_key() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } {
 pub fn learn_our_key() -> bool needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, Router } fails { rpcbin.Fault } {
     let key = provide { comm.router.Remoting.Remote(open_here("hero_router")?) } { comm.router.Remoting.info_get()?.pubkey.clone() }
     if !is_hex(key, 64) { return false }
-    let p = profile()?
-    if p.router_key != key { p.router_key = key; let _ = store.set(p)? }
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { keep_our_key(key)? } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
     true
+}
+/// In one transaction: the owner may save their name at the same moment.
+priv fn keep_our_key(key: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let p = profile()?
+    if p.router_key != key { p.router_key = key.clone(); let _ = store.set(p)? }
 }
 
 pub fn owner_name() -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } { let p = profile()?; std.text.trim("${p.first_name} ${p.last_name}").clone() }

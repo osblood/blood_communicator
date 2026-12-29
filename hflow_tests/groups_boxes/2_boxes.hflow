@@ -1,0 +1,35 @@
+# Four Heroes on one network that has no way out: Ann, Bob, Cas, and Kee, a Hero that is always on.
+flow blood_communicator_test_boxes_start "Start four Heroes and link them"
+
+input image: string
+input network: string
+# Another build of the communicator to test, with its whole path; empty = the one that is installed.
+input build: string = ''
+# Names of the boxes.
+input ann: string
+input bob: string
+input cas: string
+input kee: string
+
+# What an interrupted run left behind.
+old = blood_communicator_test_boxes_down(network=network, ann=ann, bob=bob, cas=cas, kee=kee)
+
+net = hero_system_sal.container.network_create(req={name=network, internal=true, labels={'test': 'blood_communicator'}})
+    label "A network without a way out"
+    after old
+    no retry
+
+a = blood_communicator_test_boxes_up(box=ann, person='Ann', image=image, network=network, build=build)
+    after net
+b = blood_communicator_test_boxes_up(box=bob, person='Bob', image=image, network=network, build=build)
+    after net
+c = blood_communicator_test_boxes_up(box=cas, person='Cas', image=image, network=network, build=build)
+    after net
+k = blood_communicator_test_boxes_up(box=kee, person='Kee', image=image, network=network, build=build)
+    after net
+
+linked = blood_communicator_test_boxes_link_all(boxes=[ann, bob, cas, kee])
+    after a, b, c, k
+
+output peers = linked.peers
+output keys = [a.key, b.key, c.key, k.key]

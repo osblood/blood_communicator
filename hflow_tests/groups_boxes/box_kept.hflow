@@ -1,0 +1,17 @@
+# All that this box was told is safe on its disk is in the group, once. Gives how many that are.
+flow blood_communicator_test_boxes_kept "Nothing accepted is lost"
+
+input box: string
+# The word whose writing must be over; empty = it was cut off by the power.
+input word: string = ''
+
+seen = blood_communicator_test_boxes_sh(box=box, script="""sh
+    [ -z '{{word}}' ] || wait_for 120 grep -q '^{{word}}$' /home/hero/finished
+    said | jq -r '.[] | select(.mine) | .text' | sort > /home/hero/there
+    sort /home/hero/accepted > /home/hero/told
+    lost=$(comm -23 /home/hero/told /home/hero/there | tr '\n' ',')
+    [ -z "$lost" ] || { echo "lost: $lost" >&2; exit 1; }
+    wc -l < /home/hero/told
+    """)
+
+output accepted = int(seen.stdout.trim())

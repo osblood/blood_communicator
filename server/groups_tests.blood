@@ -369,3 +369,21 @@ test "a message from before there were signed groups can still be read" {
     let m = store.row_of<comm.messages.Message>(store.row_bytes(old))?
     assert m.text == "hello" && m.state == .Delivered && m.entry == "" && m.sent_at.secs == 5 && m.sid == .Some("000a")
 }
+
+test "an older list written over a newer one: a start mends it, and it takes in what is new again" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(2)?
+        let g = group_of_all(2)?
+        joins(2, g)
+        let old = provide { store.Place.Is(CONTRACT, 2) } { need_state(g)? }
+        let _ = says(1, g, "one")?
+        assert visits(1, g, 2) && sees(2, g)? == ["H1: one"]
+        provide { store.Place.Is(CONTRACT, 2) } { let _ = store.set(old)? }
+        let _ = says(1, g, "two")?
+        // This is how it was stuck: the message is there, the list does not say so.
+        assert !visits(2, g, 1) && sees(2, g)? == ["H1: one"]
+        provide { store.Place.Is(CONTRACT, 2) } { groups_begin()? }
+        assert visits(2, g, 1) && sees(2, g)? == ["H1: one", "H1: two"]
+    }
+}

@@ -1,0 +1,34 @@
+# Cas is off when Ann writes, and Ann is off when Cas comes back. The message is there all the same, from Bob or Kee.
+flow blood_communicator_test_boxes_writer_off "It arrives while the writer is off"
+
+input ann: string
+input cas: string
+
+cas_off = blood_communicator_test_boxes_cable(box=cas, on=false)
+wrote = blood_communicator_test_boxes_sh(box=ann, script="""sh
+    say 'while Cas is away' >/dev/null
+    safe() { said | jq -e 'any(.[]; .text == "while Cas is away" and .state == "safe")' >/dev/null; }
+    wait_for 120 safe
+    """)
+    after cas_off
+ann_off = blood_communicator_test_boxes_cable(box=ann, on=false)
+    after wrote
+cas_on = blood_communicator_test_boxes_cable(box=cas, on=true)
+    after ann_off
+got = blood_communicator_test_boxes_sh(box=cas, script="""sh
+    t=$(date +%s)
+    wait_for 200 has 'while Cas is away'
+    echo $(( $(date +%s) - t ))
+    """)
+    after cas_on
+ann_on = blood_communicator_test_boxes_cable(box=ann, on=true)
+    after got
+told = blood_communicator_test_boxes_sh(box=ann, script="""sh
+    t=$(date +%s)
+    wait_for 200 mine_all delivered
+    echo $(( $(date +%s) - t ))
+    """)
+    after ann_on
+
+output seconds_until_cas_had_it = got.stdout
+output seconds_until_ann_knew = told.stdout

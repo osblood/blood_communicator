@@ -1,0 +1,20 @@
+# A container engine for this account alone: rootless Podman. Run once by hand, never by a test: it installs packages.
+flow blood_communicator_engine_setup "Set up a container engine"
+
+started = hero_system_sal.container.engine_deploy(req={engine='podman', install=true, user_group=false})
+    label "Install and start Podman, as this user"
+    no retry
+
+finished = hero_system_sal.op.op_wait(req={op_id=started.op_id, timeout_ms=540000u})
+    label "Wait until it answers"
+    timeout 560s
+    no retry
+
+up = hero_system_sal.container.engine_deploy_result(op_id=started.op_id)
+    label "What was done"
+    after finished
+    no retry
+
+output engine = up.engine
+output steps = up.?steps.orValue([])
+output info = up.info

@@ -1,0 +1,11 @@
+# Pull the network cable of a box, or put it back.
+flow blood_communicator_test_boxes_cable "Pull or plug the cable of a box"
+
+# Name of the box.
+input box: string
+# false = pulled.
+input on: bool
+
+moved = blood_communicator_test_boxes_sh(box=box, user='root', script='ip link set eth0 ' + (on ? 'up' : 'down') + '; ip -br link show eth0 | grep -q ' + (on ? 'UP' : 'DOWN'))
+
+output verdict = moved.verdict

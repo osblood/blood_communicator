@@ -1,0 +1,10 @@
+image = "localhost/test_communicator_box:1"
+image_repo = "localhost/test_communicator_box"
+image_tag = "1"
+network = "test_comm_net"
+ann = "test_comm_ann"
+bob = "test_comm_bob"
+cas = "test_comm_cas"
+kee = "test_comm_kee"
+# Another build of the communicator, with its whole path; empty = the installed one.
+build = ""

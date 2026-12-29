@@ -1,0 +1,55 @@
+# Run a script inside a box, as its owner, and fail when the script does. The script gets these helpers:
+# `own DOMAIN METHOD PARAMS` a method of the communicator, `router DOMAIN METHOD PARAMS` one of the router (both give the
+# result, or fail), `call PATH METHOD PARAMS` the whole answer, `wait_for SECONDS COMMAND`, `club` the sid of the group,
+# `said` all its messages, `has TEXT`, `say TEXT`, `change {…}` the group, `may KEY DOMAIN METHOD` at the router here,
+# `must COMMAND` and `never COMMAND`.
+flow blood_communicator_test_boxes_sh "Run a script inside a box"
+
+# Name of the box.
+input box: string
+# What to run there.
+input script: string
+# hero, or root for the network.
+input user: string = 'hero'
+
+fn verdict(code: int, out: string, errout: string) -> string = code == 0 ? 'ok' : 'exit ' + string(code) + ': ' + errout + ' ' + out
+
+preamble = """sh
+    set -e
+    S=/home/hero/hero/var/sockets/local
+    call() { curl -sS -m 20 --unix-socket $S/hero_router/rpc.sock -H 'Content-Type: application/json' "http://x/$1/rpc" -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":$3}"; }
+    result() { got=$(cat); [ -n "$got" ] || { echo "no answer" >&2; return 1; }; printf '%s' "$got" | jq -c 'if .error then error(.error.message) else .result end'; }
+    own() { call "local/blood_communicator/api/$1" "$2" "$3" | result; }
+    router() { call "api/$1" "$2" "$3" | result; }
+    wait_for() { UNTIL=$(( $(date +%s) + $1 )); shift; until "$@" >/dev/null 2>&1; do [ "$(date +%s)" -lt "$UNTIL" ] || { echo "never came: $*" >&2; return 1; }; sleep 0.3; done; }
+    club() { own messages conversation_inbox '{}' | jq -er '[.[] | select(.title | startswith("test_"))][0].sid'; }
+    said() { C=$(club) || return 1; own messages message_list_full '{}' | jq -c --arg c "$C" '[.[] | select(.conversation_sid == $c)] | sort_by(.entry)'; }
+    has() { said | jq -e --arg t "$1" 'any(.[]; .text == $t)' >/dev/null; }
+    say() { C=$(club) || return 1; P=$(jq -nc --arg c "$C" --arg t "$1" '{req: {contact_sid: "", conversation_sid: $c, text: $t}}'); own messages message_send "$P"; }
+    contact() { own contacts contact_search '{"req": {"query": "", "favorites_only": false}}' | jq -er --arg k "$1" '.[] | select(.router_key == $k).sid'; }
+    change() { C=$(club) || return 1; P=$(jq -nc --arg c "$C" --argjson x "$1" '{req: ({conversation_sid: $c, title: "", add_contact_sids: [], remove_keys: [], add_admins: [], drop_admins: [], add_keepers: [], drop_keepers: []} + $x)}'); own messages group_edit "$P"; }
+    states() { C=$(club) || return 1; own groups member_states "{\"conversation_sid\": \"$C\"}"; }
+    may() { router remoting access_check "{\"req\": {\"pubkey\": \"$1\", \"service\": \"blood_communicator\", \"domain\": \"$2\", \"method\": \"$3\"}}" | jq -e .allowed >/dev/null; }
+    mine_all() { said | jq -e --arg s "$1" '[.[] | select(.mine)] | length > 0 and all(.[]; .state == $s)' >/dev/null; }
+    must() { "$@" || { echo "not so: $*" >&2; exit 1; }; }
+    never() { ! "$@" >/dev/null 2>&1 || { echo "should not be: $*" >&2; exit 1; }; }
+    """
+
+started = hero_system_sal.container.container_exec(req={id=box, cmd=['sh', '-c', preamble + '\n' + script], user=user, timeout_ms=280000u})
+    label "Start the script"
+    no retry
+
+finished = hero_system_sal.op.op_wait(req={op_id=started.op_id, timeout_ms=290000u})
+    label "Wait until it ends"
+    timeout 300s
+    no retry
+
+res = hero_system_sal.container.container_exec_result(op_id=started.op_id)
+    label "Read what it said"
+    after finished
+    no retry
+
+ok = validate verdict(res.?exit_code.orValue(-1), res.?stdout.orValue(''), res.?stderr.orValue('')) as 'ok'
+
+output stdout = res.?stdout.orValue('').trim()
+output verdict = ok

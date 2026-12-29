@@ -116,8 +116,12 @@ priv fn pause(attempts: u32) -> i64 {
     p
 }
 
-/// Writes down how it went. Does nothing when the row was replaced meanwhile.
+/// Writes down how it went, in one transaction: the owner may change the message at the same moment. Does nothing when
+/// the row was replaced meanwhile.
 pub fn settle(s: comm.outbox.Sending, outcome: Outcome) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { settle_it(s, outcome)? } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+priv fn settle_it(s: comm.outbox.Sending, outcome: Outcome) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     let sid = s.sid ?? ""
     let .Some(row) = store.find<comm.outbox.Sending>(sid)? else { return () }
     let time = now()

@@ -1,0 +1,46 @@
+# Make one box: a whole Hero of one person, with the programs that are installed on this machine. It hangs on the network
+# of the test only, which has no way out: such a Hero can never meet a real one.
+flow blood_communicator_test_boxes_up "Start one Hero"
+
+# Name of the box, and of the person: test_comm_ann is Ann.
+input box: string
+# First name of who owns it.
+input person: string
+input image: string
+input network: string
+# Another build of the communicator to test, with its whole path; empty = the one that is installed.
+input build: string = ''
+
+here = hero_system_sal.system.system_info()
+    label "Where the programs are"
+
+bin = here.?home.orValue('') + '/hero/bin/'
+opt = '/opt/hero/bin/'
+
+started = hero_system_sal.container.container_run(req={wait=false, spec={name=box, hostname=box, image=image, network=network, pull=false, init=true, user='hero', workdir='/home/hero', cap_add=['NET_ADMIN'], env={'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/home/hero'}, labels={'test': 'blood_communicator'}, cmd=['hero_proc', '--server'], mounts=[{source=bin + 'hero_proc', target=opt + 'hero_proc', read_only=true}, {source=bin + 'hero_router', target=opt + 'hero_router', read_only=true}, {source=build == '' ? bin + 'hcommunicator' : build, target=opt + 'hcommunicator', read_only=true}]}})
+    label "Start the container"
+    no retry
+
+running = hero_system_sal.op.op_wait(req={op_id=started.op_id, timeout_ms=60000u})
+    label "Wait for it"
+    timeout 70s
+    expect running.state == 'succeeded'
+    no retry
+
+script = """sh
+    wait_for 20 hero_proc system ping
+    hero_proc -q service add hero_router
+    hero_proc -q service add-job hero_router hero_router --exec 'exec /opt/hero/bin/hero_router --server' --restart always
+    hero_proc -q service start hero_router
+    wait_for 40 router mycelium node_status '{}'
+    hcommunicator --start >/dev/null
+    wait_for 40 own contacts profile_mine '{}'
+    own contacts profile_save "$(own contacts profile_mine '{}' | jq -c '{profile: (.first_name = "{{person}}")}')" >/dev/null
+    router mycelium node_status '{}' | jq -r .node_pubkey
+    """
+
+ready = blood_communicator_test_boxes_sh(box=box, script=script)
+    label "Start the router and the communicator"
+    after running
+
+output key = ready.stdout

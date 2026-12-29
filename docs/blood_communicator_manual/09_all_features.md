@@ -36,9 +36,9 @@
 | One to one, and groups to 200 | ✓ |
 | Answer, change, delete for everyone, ticks | ✓ |
 | Pin, mute, drafts, search | ✓ |
-| Groups that reach everyone for sure, with administrators, and all that was said before | ✓ new groups, chapter 7; never tried between two machines |
+| Groups that reach everyone for sure, with administrators, and all that was said before | ✓ new groups, chapters 7 and 10; never tried between two machines |
 | Files and pictures | –, chapter 7 |
-| More administrators | –, chapter 7 |
+| More administrators | ✓ chapter 7 |
 | Signals, agents | –, chapter 8 |
 | Reactions, `@` names, is typing, voice, calls | – |
 
@@ -56,8 +56,9 @@ Channels, internet mail, Telegram and WhatsApp, notes, tasks, reactions, notific
 
 | Test | Result on 29 December 2026 |
 |---|---|
-| `make test`: unit tests, with two Heroes in memory | 213 passed |
+| `make test`: unit tests, with many Heroes in memory | 240 passed |
 | `make test-integration`: a real service, called as another Hero | all good |
 | `ui_test/test_hcal.py`, `test_hcontacts.py`: the windows, used as a person does | all good |
 | `make test-two-heroes`: `hmail` and `hchat` between two people | not run for this list. It works on the account of root too |
+| `lab test --hflow --scenario groups_boxes`: four real Heroes in containers, chapter 10 | all good |
 | Between two machines | never tried |
