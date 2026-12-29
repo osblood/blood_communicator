@@ -101,8 +101,8 @@ and know within a second when something changed (`outbox.change_count`).
 
 | Package | What |
 |---|---|
-| `mail/`, `chat/`, `calendar/`, `contacts/` | one window each: `state.blood` what a click does, `view.blood` how it looks |
-| `link/` | what they share: the calls, in a task beside the window, the panel *People*, and the local time with its summer time |
+| `ui/mail/`, `ui/chat/`, `ui/calendar/`, `ui/contacts/` | one window each: `state.blood` what a click does, `view.blood` how it looks |
+| `ui/link/` | what they share: the calls, in a task beside the window, the panel *People*, and the local time with its summer time |
 | `client/` | the contract as a client, made from `server/gen` |
 
 ## Work on it
