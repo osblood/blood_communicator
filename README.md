@@ -70,15 +70,16 @@ access_grant_set {"data": {"subject": "<their router key>", "admin": false,
 A key has one grant: one that is there already gets a rule more, and keeps its `sid`. Without a grant for `*`, a stranger
 cannot ask to be let in. Then, in the window: *People*, a name and the key, *Ask*; the other presses *Accept*.
 
-The server must be built from committed work: else the router of the other Hero cannot tell its methods apart, and
-answers `unknown_method`.
+Both routers must be from 28 December 2026 (hero_router `41681f8b`) or later: those ask a service itself what it can do.
+An older one looks for it on the build farm, does not find a service in Blood there, and answers `unknown_method`.
 
 **In a group each message goes from its writer to every member.** There is no server in the middle. So the Hero of each
 member must be a remote of the others, with a grant.
 
 ## The windows
 
-Made with [BloodHeroUI](https://porabuild.com/bloodheroui) 0.2.0. They call the server of this Hero through hero_router,
+Made with [BloodHeroUI](https://porabuild.com/bloodheroui) 0.2.0. That version does not compile with Blood 0.0.26, so this repo
+stays on 0.0.25 until there is a newer one. They call the server of this Hero through hero_router,
 and know within a second when something changed (`outbox.change_count`).
 
 | | `blood_mail` | `blood_chat` |

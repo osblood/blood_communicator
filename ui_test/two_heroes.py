@@ -2,10 +2,12 @@
 """Two people on two Heroes write to each other, each in their own windows: blood_mail and blood_chat.
 
     ui_test/two_heroes.py [FOLDER FOR PICTURES]
+    ui_test/two_heroes.py --clean                 only takes away what an earlier run left, with the whole chat of the two
 
 One is the Hero of this account, the other that of root on the same machine; blood_communicator runs on both, and each
 router lets the key of the other in to its domain `guest` (README, "Two Heroes"). All goes through the windows and through
-both routers, as in real life. What is made is called test_…, and is taken away again.
+both routers, as in real life. What is made is called test_…, and is taken away again. What stays is that they know each
+other, as “Builder” and “Root”. It does not start when the two have a chat already: at the end it erases that chat.
 """
 import os, re, subprocess, sys, time
 from pathlib import Path
@@ -14,7 +16,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO.parent / "blood_lib/testing"))
 from blood_ui import Ui, Refused
 
-PICTURES = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+sys.stdout.reconfigure(line_buffering=True)
+CLEAN = "--clean" in sys.argv
+PICTURES = Path(sys.argv[1]) if len(sys.argv) > 1 and not CLEAN else None
 ROOT = ["sudo", "-n", "env", "HOME=/root", "PATH=/root/hero/bin:/usr/bin:/bin"]
 RUN = str(int(time.time()))[-6:]
 
@@ -289,6 +293,19 @@ a, b = Side("Builder"), Side("Root", ROOT, "/root/hero/bin/blood_communicator")
 good = False
 try:
     for s in (a, b): s.start("mail"); s.start("chat"); s.look("mail"); s.sees("Compose")
+    if CLEAN:
+        time.sleep(2)
+        clean(a, b)
+        a.stop(); b.stop()
+        os._exit(0)
+    time.sleep(1)
+    for s, other in ((a, b), (b, a)):
+        s.look("chat")
+        if s.has(f"Chat with {other.name}"):
+            print(f"{s.name} has a chat with {other.name} already, and this test would erase it. See --clean")
+            a.stop(); b.stop()
+            os._exit(1)
+        s.look("mail")
     meet(a, b)
     mail(a, b)
     a.look("chat"); b.look("chat")
