@@ -5,17 +5,12 @@ NAME     = hcommunicator
 CONTRACT = blood_communicator
 WINDOWS  = hmail hchat hcal hcontacts
 
-.PHONY: client lab-name windows install-windows test-windows test-two-heroes
+.PHONY: client windows install-windows test-windows test-two-heroes
 
 # The windows know the contract as a client: client/gen comes from server/gen.
 gen-check lint test build release windows: client
 client: gen
 	@scripts/client.sh
-
-# hlab takes the server from target/blood_communicator.
-build release: lab-name
-lab-name:
-	@mkdir -p target && ln -sf $(NAME) target/$(CONTRACT)
 
 ##@ Windows
 windows: ## Build hmail, hchat, hcal and hcontacts (on Linux once before: make setup in ../blood_lib)
