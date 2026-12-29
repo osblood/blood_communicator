@@ -301,3 +301,13 @@ test "whatever goes wrong, in the end everybody has every message, 5" { provide 
 test "whatever goes wrong, in the end everybody has every message, 6" { provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } { storm(5, 12, 150)? } }
 test "whatever goes wrong, in the end everybody has every message, 7" { provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } { storm(6, 12, 150)? } }
 test "whatever goes wrong, in the end everybody has every message, 8" { provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } { storm(7, 12, 150)? } }
+
+/// A message as the version before wrote it: without `entry`.
+@derive(store.Obin)
+priv struct OldMessage { conversation_sid: str, mine: bool, from_key: str, from_name: str, text: str, sent_at: rpcbin.Time, state: comm.messages.MessageState, their_sid: str, deleted: bool, sid: Option<str> = .None }
+
+test "a message from before there were signed groups can still be read" {
+    let old = OldMessage { conversation_sid: "0001", mine: true, from_key: "", from_name: "", text: "hello", sent_at: at(5), state: .Delivered, their_sid: "", deleted: false, sid: .Some("000a") }
+    let m = store.row_of<comm.messages.Message>(store.row_bytes(old))?
+    assert m.text == "hello" && m.state == .Delivered && m.entry == "" && m.sent_at.secs == 5 && m.sid == .Some("000a")
+}
