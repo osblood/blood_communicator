@@ -1,6 +1,6 @@
 # The live test
 
-`make test-integration` runs `target/blood_communicator` under hero_proc as `test_blood_communicator`, with data of its
+`make test-integration` runs `target/hcommunicator` under hero_proc as `test_blood_communicator`, with data of its
 own, and takes all of it away after it.
 
 - **As the owner** it calls with JSON through hero_router.

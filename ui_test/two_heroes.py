@@ -25,7 +25,7 @@ RUN = str(int(time.time()))[-6:]
 
 class Side:
     """One person: their name, and the window they look at."""
-    def __init__(self, name, before=(), program=os.path.expanduser("~/hero/bin/blood_communicator")):
+    def __init__(self, name, before=(), program=os.path.expanduser("~/hero/bin/hcommunicator")):
         self.name, self.ui, self.open, self.server = name, Ui(before), [], [*before, program]
 
     def service(self, what): subprocess.run([*self.server, what], check=True, capture_output=True, timeout=20)
@@ -289,7 +289,7 @@ def clean(a, b):
         s.click("Trash"); s.sees("test_"); s.click("Select all"); s.click("Delete for ever"); s.sees("deleted for ever")
 
 
-a, b = Side("Builder"), Side("Root", ROOT, "/root/hero/bin/blood_communicator")
+a, b = Side("Builder"), Side("Root", ROOT, "/root/hero/bin/hcommunicator")
 good = False
 try:
     for s in (a, b): s.start("mail"); s.start("chat"); s.look("mail"); s.sees("Compose")

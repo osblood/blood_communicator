@@ -1,14 +1,21 @@
 # blood_communicator: a contract of its own, and four programs with a window beside the server
-NAME     = blood_communicator
-# The names are those of skill blood_apps.
+# The names of the programs are those of skill blood_apps. The service keeps the name blood_communicator: other Heroes, the
+# rights, blood_planner and the folder of the data know it by that.
+NAME     = hcommunicator
+CONTRACT = blood_communicator
 WINDOWS  = hmail hchat hcal hcontacts
 
-.PHONY: client windows install-windows test-windows test-two-heroes
+.PHONY: client lab-name windows install-windows test-windows test-two-heroes
 
 # The windows know the contract as a client: client/gen comes from server/gen.
 gen-check lint test build release windows: client
 client: gen
 	@scripts/client.sh
+
+# hlab takes the server from target/blood_communicator.
+build release: lab-name
+lab-name:
+	@mkdir -p target && ln -sf $(NAME) target/$(CONTRACT)
 
 ##@ Windows
 windows: ## Build hmail, hchat, hcal and hcontacts (on Linux once before: make setup in ../blood_lib)
