@@ -26,7 +26,7 @@ dioxuswidgets = []
 dependencies = []
 
 [[services.binaries]]
-name = "blood_communicator"
+name = "hcommunicator"
 server_args = ["--server"]
 description = "The server (--server) and the standard commands."
 

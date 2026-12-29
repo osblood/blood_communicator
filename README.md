@@ -2,6 +2,8 @@
 
 Contacts, calendar, mail and messages of one person, and what others may do with them. Written in Blood.
 
+The program of the server is `hcommunicator`; the service that it runs is `blood_communicator`, and that is the name others call.
+
 With four programs for people: **`hmail` works like Gmail, `hcal` like Google Calendar, `hcontacts` like Google Contacts, and
 `hchat` like Telegram.**
 

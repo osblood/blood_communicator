@@ -1,6 +1,8 @@
 # blood_communicator: a contract of its own, and four programs with a window beside the server
-NAME     = blood_communicator
-# The names are those of skill blood_apps.
+# The names of the programs are those of skill blood_apps. The service keeps the name blood_communicator: other Heroes, the
+# rights, blood_planner and the folder of the data know it by that.
+NAME     = hcommunicator
+CONTRACT = blood_communicator
 WINDOWS  = hmail hchat hcal hcontacts
 
 # A group of twelve Heroes in memory takes its time in the build for tests, on a machine that does more.
