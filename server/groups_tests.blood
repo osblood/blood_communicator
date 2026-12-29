@@ -44,7 +44,7 @@ priv fn change_at(i: u64, group: str, req: comm.messages.GroupEditReq) needs { s
     r.conversation_sid = (talk_at(i, group)?.sid ?? "").clone()
     provide { store.Place.Is(CONTRACT, i) } { provide { comm.messages.MessagesApi.Live } { let _ = comm.messages.MessagesApi.group_edit(r)? } }
 }
-priv fn no_change() -> comm.messages.GroupEditReq { comm.messages.GroupEditReq { conversation_sid: "", title: "", add_contact_sids: [], remove_keys: [], add_admins: [], drop_admins: [], add_keepers: [], drop_keepers: [] } }
+priv fn no_change() -> comm.messages.GroupEditReq { comm.messages.GroupEditReq { conversation_sid: "", title: "", add_contact_sids: [], remove_keys: [], add_admins: [], drop_admins: [], add_keepers: [], drop_keepers: [], add_resources: [], drop_resources: [] } }
 
 /// Hero `i` meets Hero `j`, as `keep_meeting` does. False when that did not work.
 priv fn visits(i: u64, group: str, j: u64) -> bool needs { sql.Db, std.sys.Clock } {
@@ -385,5 +385,35 @@ test "an older list written over a newer one: a start mends it, and it takes in 
         assert !visits(2, g, 1) && sees(2, g)? == ["H1: one"]
         provide { store.Place.Is(CONTRACT, 2) } { groups_begin()? }
         assert visits(2, g, 1) && sees(2, g)? == ["H1: one", "H1: two"]
+    }
+}
+
+test "an administrator links and removes a shared repo, and everybody in the group sees it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(2)?
+        let g = group_of_all(2)?
+        joins(2, g)
+        let add = no_change()
+        add.add_resources = [comm.messages.GroupResource { kind: "foundry_repo", uri: "foundry://blood_code/docs", label: "Team Docs" }]
+        change_at(1, g, add)?
+        let _ = visits(1, g, 2)
+        let seen = provide { store.Place.Is(CONTRACT, 2) } { group_with(g)? }
+        let .Some(c2) = seen else { assert false; return () }
+        assert c2.resources.len() == 1 && c2.resources[0].uri == "foundry://blood_code/docs" && c2.resources[0].label == "Team Docs" && c2.resources[0].kind == "foundry_repo"
+        // A non-administrator cannot link a resource.
+        let denied = false
+        let bad = no_change()
+        bad.add_resources = [comm.messages.GroupResource { kind: "foundry_repo", uri: "foundry://blood_code/other", label: "Other" }]
+        let _ = change_at(2, g, bad) catch { _ => { denied = true } }
+        assert denied
+        // The administrator unlinks it and the member sees it removed.
+        let drop = no_change()
+        drop.drop_resources = ["foundry://blood_code/docs"]
+        change_at(1, g, drop)?
+        let _ = visits(1, g, 2)
+        let after = provide { store.Place.Is(CONTRACT, 2) } { group_with(g)? }
+        let .Some(c2_after) = after else { assert false; return () }
+        assert c2_after.resources.len() == 0
     }
 }

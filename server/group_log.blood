@@ -16,6 +16,12 @@ pub struct Said {
     pub title: str = "",
     @std.Json(omit_empty)
     pub sign_key: str = "",
+    @std.Json(omit_empty)
+    pub kind: str = "",
+    @std.Json(omit_empty)
+    pub uri: str = "",
+    @std.Json(omit_empty)
+    pub label: str = "",
     /// Of a member that goes out: how many of their entries count.
     pub until: u64 = 0,
     pub on: bool = false,
@@ -30,6 +36,7 @@ pub const ADMIN: str = "group.admin"
 pub const KEEPER: str = "group.keeper"
 pub const KEY: str = "group.key"
 pub const NAME_IT: str = "group.name"
+pub const RESOURCE: str = "group.resource"
 pub const TEXT: str = "chat.text"
 pub const EDIT: str = "chat.edit"
 pub const DELETE: str = "chat.delete"
@@ -38,7 +45,9 @@ pub const DELETE: str = "chat.delete"
 priv const LAST_CLOCK: u64 = 1099511627776
 pub const LONGEST_BODY: u64 = 524288
 pub const MOST_MEMBERS: u64 = 200
+pub const MOST_RESOURCES: u64 = 50
 priv fn title_ok(title: str) -> bool { !store.is_blank(title) && title.len() <= 200 }
+priv fn resource_uri_ok(uri: str) -> bool { !store.is_blank(uri) && uri.len() <= 512 }
 
 pub fn said_of(e: comm.groups.Entry) -> Said { try { std.json.decode<Said>(e.body)? } catch { std.json.Bad => Said {} } }
 
@@ -117,10 +126,15 @@ pub struct Member { pub key: str, pub name: str, pub rank: u64, pub since: i64, 
 @derive(std.Eq)
 pub struct Cut { pub who: str, pub until: u64, pub ends: u64 }
 
+/// A shared repo or workspace linked to a group.
+@derive(std.Eq)
+pub struct Resource { pub kind: str, pub uri: str, pub label: str }
+
 /// A group as its entries say it is.
 pub struct Fold {
     pub title: str = "",
     pub members: Vec<Member> = [],
+    pub resources: Vec<Resource> = [],
     pub cuts: Vec<Cut> = [],
     /// All keys that a member ever signed with here: (member, key).
     pub keys: Vec<(str, str)> = [],
@@ -224,6 +238,25 @@ priv fn replay(sorted: Vec<comm.groups.Entry>, cuts: Vec<Cut>) -> Fold {
         }
         if e.kind == KEY && there is .Some(_) { f.keys.push((s.who.clone(), s.sign_key.clone())) }
         if e.kind == NAME_IT && title_ok(s.title) { f.title = s.title.clone() }
+        if e.kind == RESOURCE && resource_uri_ok(s.uri) {
+            if s.on {
+                let kind = if store.is_blank(s.kind) { "foundry_repo" } else if s.kind.len() <= 40 { std.text.trim(s.kind).clone() } else { "foundry_repo" }
+                let label = if store.is_blank(s.label) { std.text.trim(s.uri).clone() } else if s.label.len() <= 200 { std.text.trim(s.label).clone() } else { std.text.trim(s.uri).clone() }
+                let uri = std.text.trim(s.uri).clone()
+                let updated = false
+                for i in 0..f.resources.len() {
+                    if f.resources[i].uri == uri {
+                        f.resources[i] = Resource { kind: kind.clone(), uri: uri.clone(), label: label.clone() }
+                        updated = true
+                        break
+                    }
+                }
+                if !updated && f.resources.len() < MOST_RESOURCES { f.resources.push(Resource { kind, uri, label }) }
+            } else {
+                let uri = std.text.trim(s.uri).clone()
+                f.resources = [r.clone() for r in f.resources if r.uri != uri]
+            }
+        }
     }
     f
 }

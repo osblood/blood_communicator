@@ -36,8 +36,10 @@ GroupEditReq = {
   remove_keys:      [str] # router keys
   add_admins:       [str] # router keys of members
   drop_admins:      [str] # only of who became one after us
-  add_keepers:      [str] # router keys of members who are no administrator: they only keep copies
+  add_keepers:      [str]           # router keys of members who are no administrator: they only keep copies
   drop_keepers:     [str]
+  add_resources:    [GroupResource] # shared repos or workspaces to link to the group
+  drop_resources:   [str]           # resource URIs to unlink from the group
 }
 
 service MessagesService {

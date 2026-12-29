@@ -74,6 +74,16 @@ def steps():
     w.click(f"{BOX} is a member like any other")
     w.sees(f"Make {BOX} administrator")
 
+    print("5. an administrator links and unlinks a shared Foundry repo")
+    w.fill("Resource label", "Team Docs")
+    w.fill("Foundry repo or URI", "foundry://blood_code/docs")
+    w.click("Link resource")
+    w.sees("Team Docs")
+    w.sees("foundry://blood_code/docs")
+    w.picture("4_resource")
+    w.click("Unlink Team Docs")
+    w.gone("foundry://blood_code/docs")
+
 
 def clean():
     for c in ours("messages", "conversation_inbox"):

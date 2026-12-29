@@ -348,6 +348,25 @@ priv fn State.member_panel(s: State, mut v: ui.View<Msg>) {
             let more = [p.clone() for p in s.people.matching("") if !c.members.any({ m => m.router_key == p.router_key })]
             if more.len() > 0 { hero.text(mut v, "add", "Add", t, hero.Text { face: ui.FACE_SEMIBOLD }); s.choose(mut v, more); hero.button(mut v, "do", "Add to the group", t, hero.Button { size: .Sm, disabled: s.group_who.len() == 0 }, .GroupMake) }
         }
+        if signed && (c.resources.len() > 0 || owner) {
+            hero.text(mut v, "res_head", "Shared resources", t, hero.Text { face: ui.FACE_SEMIBOLD })
+            for i in 0..c.resources.len() {
+                let r = c.resources[i].clone()
+                v.row_at("resource", i, ui.Box { h: .Fixed(38.0), gap: 8.0, align: .Center }) { mut v =>
+                    hero.hero_icon(mut v, "res_ico", .Folder, 16.0, t.accent, "")
+                    v.col("res_info", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                        hero.text(mut v, "res_lbl", r.label, t, hero.Text { face: ui.FACE_MEDIUM, size: 13.0 })
+                        hero.text(mut v, "res_uri", r.uri, t, hero.Text { size: 11.0, muted: true })
+                    }
+                    if owner { tool(mut v, "res_drop", "Unlink ${r.label}", .Trash2, t, .ResDrop(r.uri.clone())) }
+                }
+            }
+            if owner {
+                hero.input(mut v, "res_label_in", "Resource label", s.res_label, t, hero.Input { secondary: true }) { move x => .ResLabel(move x) }
+                hero.input(mut v, "res_uri_in", "Foundry repo or URI", s.res_uri, t, hero.Input { secondary: true }) { move x => .ResUri(move x) }
+                hero.button(mut v, "res_add", "Link resource", t, hero.Button { size: .Sm, disabled: std.text.trim(s.res_uri).len() == 0 }, .ResAdd)
+            }
+        }
     }
 }
 

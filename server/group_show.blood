@@ -4,7 +4,7 @@ namespace comm
 
 pub fn empty_group(group_key: str, title: str, admin_key: str) -> comm.messages.Conversation needs { std.sys.Clock } {
     comm.messages.Conversation {
-        contact_sid: .None, group_key: group_key.clone(), title: title.clone(), admin_key: admin_key.clone(), admin_keys: [], keepers: [], members: [], left: false, last_at: at(now()), last_preview: "", last_from: "", unread: 0,
+        contact_sid: .None, group_key: group_key.clone(), title: title.clone(), admin_key: admin_key.clone(), admin_keys: [], keepers: [], members: [], resources: [], left: false, last_at: at(now()), last_preview: "", last_from: "", unread: 0,
         read_at: at(0), their_read_at: at(0), muted: false, pinned: false,
     }
 }
@@ -34,6 +34,7 @@ pub fn show_group(group_key: str) needs { sql.Db, store.Place, std.sys.Clock } f
     admins.sort_by({ a, b => a.rank.cmp(b.rank) })
     c.title = f.title.clone()
     c.members = [comm.messages.ChatMember { router_key: m.key.clone(), name: preview(m.name) } for m in f.members]
+    c.resources = [comm.messages.GroupResource { kind: r.kind.clone(), uri: r.uri.clone(), label: preview(r.label) } for r in f.resources]
     c.admin_keys = [m.key.clone() for m in admins]
     c.keepers = [m.key.clone() for m in f.members if m.keeper]
     c.admin_key = if admins.len() > 0 { admins[0].key.clone() } else { "" }

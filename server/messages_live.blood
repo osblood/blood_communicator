@@ -233,6 +233,23 @@ priv fn edit_signed(c: Conversation, req: GroupEditReq) -> Conversation needs { 
         if r > 0 && r <= ours { fail store.refused("this administrator was one before you: you cannot change that") }
         if r > 0 { put(key, comm.ADMIN, comm.Said { who: k.clone(), on: false })? }
     }
+    for r in req.add_resources {
+        let uri = std.text.trim(r.uri).clone()
+        if uri.len() == 0 { fail store.refused("add_resources: uri must not be blank") }
+        comm.at_most("resource uri", uri, 512)?
+        let kind = if store.is_blank(r.kind) { "foundry_repo" } else { std.text.trim(r.kind).clone() }
+        comm.at_most("resource kind", kind, 40)?
+        let label = if store.is_blank(r.label) { uri.clone() } else { std.text.trim(r.label).clone() }
+        comm.at_most("resource label", label, 200)?
+        put(key, comm.RESOURCE, comm.Said { kind, uri, label, on: true })?
+    }
+    for raw_uri in req.drop_resources {
+        let uri = std.text.trim(raw_uri).clone()
+        if uri.len() == 0 { continue }
+        if comm.fold_of(key)?.resources.any({ x => x.uri == uri }) {
+            put(key, comm.RESOURCE, comm.Said { uri, on: false })?
+        }
+    }
     the_group(key)?
 }
 
