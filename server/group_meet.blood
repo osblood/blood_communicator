@@ -1,0 +1,497 @@
+/// How the members of a group keep each other up to date. Two Heroes compare how far they are, for each author, and
+/// give each other what is missing. New things, passing them on and catching up after a month are all this one step.
+namespace comm
+
+/// A message is safe on this many Heroes.
+pub const COPIES: u64 = 3
+/// How many others hear at once that there is something new. They tell it on.
+priv const TELL: u32 = 3
+priv const CALM: i64 = 300
+priv const EAGER: i64 = 30
+/// Without a sign of life for so long, nobody waits for that member. They still get everything when they are back.
+pub const AWAY: i64 = 30 * 86400
+priv const MOST_BYTES: u64 = 1000000
+priv const MOST_ENTRIES: u64 = 2000
+
+pub fn state_of(group_key: str) -> Option<comm.groups.GroupState> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let there = store.having<comm.groups.GroupState>([store.word_cell("group_key", group_key)])?
+    if there.len() > 0 { .Some(there[0].clone()) } else { .None }
+}
+priv fn need_state(group_key: str) -> comm.groups.GroupState needs { sql.Db, store.Place } fails { rpcbin.Fault } { state_of(group_key)? ?? { fail missing("group `$group_key`") } }
+
+pub fn fold_of(group_key: str) -> Fold needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    fold([e.entry.clone() for e in store.having<comm.groups.StoredEntry>([store.word_cell("group_key", group_key), store.flag_cell("changes", true)])?])
+}
+
+priv fn place_in(group_key: str, author: str, number: u64) -> str { "$group_key/$author/$number" }
+priv fn stored(group_key: str, author: str, number: u64) -> Option<comm.groups.StoredEntry> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let there = store.having<comm.groups.StoredEntry>([store.word_cell("place", place_in(group_key, author, number))])?
+    if there.len() > 0 { .Some(there[0].clone()) } else { .None }
+}
+
+pub fn number_in(heads: Vec<comm.groups.Head>, author: str) -> u64 {
+    for h in heads { if h.author == author { return h.number } }
+    0
+}
+priv fn tip_of(s: comm.groups.GroupState, author: str) -> comm.groups.Tip {
+    for t in s.tips { if t.author == author { return t.clone() } }
+    comm.groups.Tip { author: author.clone(), number: 0, print: "", clock: 0 }
+}
+priv fn set_tip(mut s: comm.groups.GroupState, group_key: str, e: comm.groups.Entry) {
+    let new = comm.groups.Tip { author: e.author.clone(), number: e.number, print: entry_print(group_key, e), clock: e.clock }
+    for i in 0..s.tips.len() { if s.tips[i].author == e.author { s.tips[i] = new; return } }
+    s.tips.push(new)
+}
+priv fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+/// Puts an entry in the store, as the next one of its author.
+priv fn keep(mut s: comm.groups.GroupState, e: comm.groups.Entry) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let _ = store.set(comm.groups.StoredEntry { group_key: s.group_key.clone(), place: place_in(s.group_key, e.author, e.number), about: e.about.clone(), changes: e.kind.starts_with("group."), entry: e.clone() })?
+    set_tip(mut s, s.group_key.clone(), e)
+    s.news = TELL
+    s.next_at = at(0)
+}
+
+/// A new group, with its first entry. Gives its key.
+pub fn found_group(title: str) -> str needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    let mine = seed()?
+    // `who` makes two groups with one name, made in the same second, different ones.
+    let body = std.json.encode(Said { title: title.clone(), name: owner_name()?, sign_key: sign_key_of(mine), who: new_key()? })
+    let e = comm.groups.Entry { author: our_key()?, number: 1, before: "", clock: 1, at: at(now()), kind: MADE, about: "", body_print: print_of(body), body, signature: "" }
+    e.signature = sign_entry(mine, "", e)
+    let s = comm.groups.GroupState { group_key: key_from(e), tips: [], has: [], keys: [], ask: [], news: 0, next_at: at(0), out: false, unsure: false }
+    keep(mut s, e)?
+    let _ = store.set(s)?
+    s.group_key.clone()
+}
+
+/// We put something in a group. Gives <author>/<number>.
+pub fn put_in(group_key: str, kind: str, said: Option<Said>, about: str, time: i64) -> str needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let s = need_state(group_key)?
+    let me = our_key()?
+    if s.unsure { fail rpcbin.Fault { status: 9, code: -32603, text: "this Hero must first hear from another member how far the group is: try again in a moment" } }
+    let f = fold_of(group_key)?
+    let tip = tip_of(s, me)
+    let changes = kind.starts_with("group.")
+    let clock = if changes { f.clock + 1 } else { f.clock }
+    let body = if said is .Some(x) { std.json.encode(x) } else { "{}" }
+    let e = comm.groups.Entry { author: me.clone(), number: tip.number + 1, before: tip.print.clone(), clock, at: at(time), kind: kind.clone(), about: about.clone(), body_print: print_of(body), body, signature: "" }
+    e.signature = sign_entry(seed()?, group_key, e)
+    keep(mut s, e)?
+    let _ = store.set(s)?
+    if changes { show_group(group_key)? }
+    "$me/${e.number}"
+}
+
+/// What we have, signed. Written again when it changed, and once a day as a sign of life.
+priv fn our_has(mut s: comm.groups.GroupState, f: Fold) -> comm.groups.MemberHas needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let me = our_key()?
+    let heads: Vec<comm.groups.Head> = []
+    for t in s.tips { let n = least(t.number, f.limit(t.author)); if n > 0 { heads.push(comm.groups.Head { author: t.author.clone(), number: n }) } }
+    heads.sort_by({ a, b => std.text.cmp(a.author, b.author) })
+    let read_at = if group_with(s.group_key)? is .Some(c) { c.read_at } else { at(0) }
+    let time = now().to_u64()
+    let old: u64 = 0
+    for h in s.has {
+        if h.member != me { continue }
+        if h.read_at == read_at && same_heads(h.heads, heads) && time < h.version + 86400 { return h.clone() }
+        old = h.version
+    }
+    let new = comm.groups.MemberHas { member: me, version: if time > old { time } else { old + 1 }, heads, read_at, signature: "" }
+    new.signature = sign_has(seed()?, s.group_key, new)
+    put_has(mut s, new)
+    let _ = store.set(s)?
+    new
+}
+priv fn same_heads(a: Vec<comm.groups.Head>, b: Vec<comm.groups.Head>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].author != b[i].author || a[i].number != b[i].number { return false } }
+    true
+}
+/// Gives whether it was new.
+priv fn put_has(mut s: comm.groups.GroupState, h: comm.groups.MemberHas) -> bool {
+    for i in 0..s.has.len() {
+        if s.has[i].member == h.member { if s.has[i].version >= h.version { return false }; s.has[i] = h.clone(); return true }
+    }
+    s.has.push(h.clone())
+    true
+}
+pub fn has_of(s: comm.groups.GroupState, member: str) -> Option<comm.groups.MemberHas> {
+    for h in s.has { if h.member == member { return .Some(h.clone()) } }
+    .None
+}
+
+priv fn turn(f: Fold, author: str) -> u64 { let r = f.rank(author); if r == 0 { std.u64.MAX } else { r } }
+
+/// What somebody lacks who has `heads`, at most one call full. Administrators come first: their entries say who the
+/// others are.
+priv fn to_give(s: comm.groups.GroupState, f: Fold, heads: Vec<comm.groups.Head>, only: str) -> (Vec<comm.groups.Entry>, Vec<comm.groups.Entry>) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let tips = s.tips.clone()
+    tips.sort_by({ a, b => if turn(f, a.author) != turn(f, b.author) { turn(f, a.author).cmp(turn(f, b.author)) } else { std.text.cmp(a.author, b.author) } })
+    let out: Vec<comm.groups.Entry> = []
+    let proof: Vec<comm.groups.Entry> = []
+    let size: u64 = 0
+    for t in tips {
+        if only.len() > 0 && t.author != only { continue }
+        for n in number_in(heads, t.author) + 1..least(t.number, f.limit(t.author)) + 1 {
+            let .Some(x) = stored(s.group_key, t.author, n)? else { break }
+            size += x.entry.body.len() + 700
+            if (size > MOST_BYTES || out.len() >= MOST_ENTRIES) && out.len() > 0 { return (out, proof) }
+            if x.entry.body.len() == 0 {
+                let gone = if x.about.len() > 0 && x.entry.kind == EDIT { x.about.clone() } else { "${t.author}/$n" }
+                for d in store.having<comm.groups.StoredEntry>([store.word_cell("group_key", s.group_key), store.word_cell("about", gone)])? {
+                    if d.entry.kind == DELETE && d.entry.author == t.author { proof.push(d.entry.clone()); size += 700 }
+                }
+            }
+            out.push(x.entry.clone())
+        }
+    }
+    (out, proof)
+}
+
+/// The keys with which `author` may have signed: those in the group, and what that Hero itself told us.
+priv fn keys_for(s: comm.groups.GroupState, f: Fold, author: str) -> Vec<str> {
+    let out: Vec<str> = [k.1.clone() for k in f.keys if k.0 == author]
+    for k in s.keys { if k.router_key == author { out.push(k.sign_key.clone()) } }
+    out
+}
+
+/// An empty body must have a reason: its author deleted it. Else somebody on the way took it out.
+priv fn was_deleted(group_key: str, keys: Vec<str>, e: comm.groups.Entry, proof: Vec<comm.groups.Entry>) -> bool {
+    let gone = if e.kind == EDIT { e.about.clone() } else { "${e.author}/${e.number}" }
+    proof.any({ d => d.kind == DELETE && d.author == e.author && d.about == gone && well_made(d) && keys.any({ k => entry_is_of(k, group_key, d) }) })
+}
+
+/// Takes in what is the next of its author, and really is of that author. Again until nothing fits any more: the entry
+/// that says who somebody is can come after what they said. Gives how many were new.
+priv fn take(mut s: comm.groups.GroupState, entries: Vec<comm.groups.Entry>, proof: Vec<comm.groups.Entry>) -> u64 needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let f = fold_of(s.group_key)?
+    let new: u64 = 0
+    let left = entries.clone()
+    let more = true
+    while more && left.len() > 0 {
+        more = false
+        let later: Vec<comm.groups.Entry> = []
+        for e in left {
+            let tip = tip_of(s, e.author)
+            if e.number <= tip.number { continue }
+            if e.number != tip.number + 1 { later.push(e.clone()); continue }
+            if !well_made(e) || e.before != tip.print || e.clock < tip.clock { continue }
+            let keys: Vec<str> = if e.kind == MADE {
+                // Only the one entry that the key of the group is made from.
+                if e.number != 1 || key_from(e) != s.group_key { continue }
+                [said_of(e).sign_key.clone()]
+            } else { keys_for(s, f, e.author) }
+            if e.number > f.limit(e.author) || !keys.any({ k => entry_is_of(k, s.group_key, e) }) { later.push(e.clone()); continue }
+            if e.body.len() == 0 && !was_deleted(s.group_key, keys, e, proof) { continue }
+            keep(mut s, e)?
+            new += 1
+            more = true
+            if e.kind.starts_with("group.") { f = fold_of(s.group_key)? }
+        }
+        left = later
+    }
+    if new > 0 { let _ = store.set(s)? }
+    new
+}
+
+/// What others have, as far as it is signed by them.
+priv fn take_has(mut s: comm.groups.GroupState, f: Fold, all: Vec<comm.groups.MemberHas>) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let me = our_key()?
+    let time = now().to_u64()
+    let changed = false
+    for h in all {
+        // A version of tomorrow would hide what they have for ever.
+        if h.member == me || h.version > time + 86400 || !f.is_in(h.member) || h.heads.len() > 1000 { continue }
+        if has_of(s, h.member) is .Some(old) && old.version >= h.version { continue }
+        if keys_for(s, f, h.member).any({ k => has_is_of(k, s.group_key, h) }) { if put_has(mut s, h) { changed = true } }
+    }
+    if changed { let _ = store.set(s)? }
+}
+
+/// That Hero itself, whom the router proved, says what it signs with.
+priv fn know_key(mut s: comm.groups.GroupState, hero: str, sign_key: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    if !is_hex(sign_key, 64) || s.keys.any({ k => k.router_key == hero && k.sign_key == sign_key }) { return () }
+    s.keys = [k.clone() for k in s.keys if k.router_key != hero]
+    s.keys.push(comm.groups.KnownKey { router_key: hero.clone(), sign_key: sign_key.clone() })
+    let _ = store.set(s)?
+}
+
+/// Whether we know everything that we ever put in this group. After a backup was put back, others know more than we do.
+priv fn has_our_own(s: comm.groups.GroupState, me: str) -> bool {
+    let mine = tip_of(s, me).number
+    s.has.all({ h => h.member == me || number_in(h.heads, me) <= mine })
+}
+
+/// After something came in: the window, the ticks, what we wrote and could not number yet, and keys that the group
+/// does not have yet.
+priv fn after_meeting(group_key: str, complete: bool, before: Vec<comm.groups.Head>) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let s = need_state(group_key)?
+    show_group(group_key)?
+    for t in s.tips { for n in number_in(before, t.author) + 1..t.number + 1 { if stored(group_key, t.author, n)? is .Some(x) { show_entry(group_key, x.entry)? } } }
+    let me = our_key()?
+    if s.unsure && complete && has_our_own(s, me) { s.unsure = false; let _ = store.set(s)? }
+    let f = fold_of(group_key)?
+    if !s.unsure && f.rank(me) > 0 {
+        for k in s.keys { if f.is_in(k.router_key) && !f.keys.any({ x => x.0 == k.router_key && x.1 == k.sign_key }) { let _ = put_in(group_key, KEY, .Some(Said { who: k.router_key.clone(), sign_key: k.sign_key.clone() }), "", now())? } }
+    }
+    number_drafts(group_key)?
+    show_ticks(group_key)?
+}
+priv fn heads_now(s: comm.groups.GroupState) -> Vec<comm.groups.Head> { [comm.groups.Head { author: t.author.clone(), number: t.number } for t in s.tips] }
+
+/// What the newest signs of the others are. Not all in a large group: the rest comes with the next one.
+priv fn some_has(s: comm.groups.GroupState, not: str) -> Vec<comm.groups.MemberHas> {
+    let all: Vec<comm.groups.MemberHas> = [h.clone() for h in s.has if h.member != not]
+    all.sort_by({ a, b => b.version.cmp(a.version) })
+    let out: Vec<comm.groups.MemberHas> = []
+    for h in all { if out.len() < 64 { out.push(h.clone()) } }
+    out
+}
+
+/// What we ask and give at `hero`. The first time nothing is given: its answer says what it has.
+pub fn ask_of(group_key: str, hero: str) -> comm.guest.GroupSync needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let s = need_state(group_key)?
+    let f = fold_of(group_key)?
+    let mine = our_has(mut s, f)?
+    let nothing: (Vec<comm.groups.Entry>, Vec<comm.groups.Entry>) = ([], [])
+    let (entries, proof) = if has_of(s, hero) is .Some(h) { to_give(s, f, h.heads, if f.is_in(mine.member) { "" } else { mine.member })? } else { nothing }
+    comm.guest.GroupSync { group_key: group_key.clone(), sign_key: sign_key_of(seed()?), mine, has: some_has(s, hero), entries, proof }
+}
+
+/// Another Hero compares with us. All of it is one transaction, and on the disk before the answer goes.
+pub fn answer_sync(g: Guest, sync: comm.guest.GroupSync) -> comm.guest.GroupSynced needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let hero = g.hero()?
+    let me = our_key()?
+    let nobody = rpcbin.declared(0, "you are not in this group here", .Some(std.json.encode(comm.guest.NotAccepted { asked: false })))
+    if g.is_blocked() { fail nobody }
+    let s = state_of(sync.group_key)? ?? { fail nobody }
+    let before = heads_now(s)
+    let f = fold_of(sync.group_key)?
+    let inside = f.is_in(me)
+    if inside || f.members.len() == 0 {
+        // Who calls may be new here, and bring the entry that says so.
+        if f.is_in(hero) || s.ask.contains(hero) { know_key(mut s, hero, sync.sign_key)? }
+        let _ = take(mut s, sync.entries, sync.proof)?
+        f = fold_of(sync.group_key)?
+    }
+    let begins = f.members.len() == 0 && s.ask.contains(hero)
+    if !f.is_in(hero) && !begins {
+        // Whoever was in it hears that they are out. What came with it stays, when it was good.
+        if !f.cuts.any({ c => c.who == hero }) { fail nobody }
+        after_meeting(sync.group_key, false, before)?
+        return comm.guest.GroupSynced { out: true, sign_key: sign_key_of(seed()?), mine: comm.groups.MemberHas { member: me, version: 0, heads: [], read_at: at(0), signature: "" }, has: [], entries: [], proof: outs_of(sync.group_key, hero)? }
+    }
+    know_key(mut s, hero, sync.sign_key)?
+    if sync.mine.member == hero { take_has(mut s, f, [sync.mine.clone()])? }
+    take_has(mut s, f, sync.has)?
+    after_meeting(sync.group_key, false, before)?
+    s = need_state(sync.group_key)?
+    f = fold_of(sync.group_key)?
+    let mine = our_has(mut s, f)?
+    let (entries, proof) = to_give(s, f, sync.mine.heads, if f.is_in(me) { "" } else { me })?
+    comm.guest.GroupSynced { out: false, sign_key: sign_key_of(seed()?), mine, has: some_has(s, hero), entries, proof }
+}
+
+/// The entries that took `hero` out.
+priv fn outs_of(group_key: str, hero: str) -> Vec<comm.groups.Entry> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    [e.entry.clone() for e in store.having<comm.groups.StoredEntry>([store.word_cell("group_key", group_key), store.flag_cell("changes", true)])? if e.entry.kind == OUT && said_of(e.entry).who == hero]
+}
+
+/// Whether one of these takes us out: signed by an administrator we know, and new to us. An old one, from before we
+/// were let in again, we have already.
+priv fn shows_us_out(s: comm.groups.GroupState, proof: Vec<comm.groups.Entry>) -> bool needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let f = fold_of(s.group_key)?
+    let me = our_key()?
+    proof.any({ e => e.kind == OUT && well_made(e) && said_of(e).who == me && f.rank(e.author) > 0 && e.number > tip_of(s, e.author).number && keys_for(s, f, e.author).any({ k => entry_is_of(k, s.group_key, e) }) })
+}
+
+/// Takes in the answer of `hero`. Gives 2 when something came: then one more round brings the rest, and tells them that
+/// we have it. 1: only they lack something. 0: level.
+pub fn take_answer(group_key: str, hero: str, r: comm.guest.GroupSynced) -> u64 needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let s = need_state(group_key)?
+    let before = heads_now(s)
+    if r.out {
+        // It must show the signed entry that took us out: else any member could send another away.
+        if shows_us_out(s, r.proof)? { s.out = true; let _ = store.set(s)?; show_group(group_key)? }
+        return 0
+    }
+    if s.out { s.out = false; let _ = store.set(s)? }
+    know_key(mut s, hero, r.sign_key)?
+    let new = take(mut s, r.entries, r.proof)?
+    let f = fold_of(group_key)?
+    if r.mine.member == hero { take_has(mut s, f, [r.mine.clone()])? }
+    take_has(mut s, f, r.has)?
+    let ours = heads_now(s)
+    let they_lack = ours.any({ h => least(h.number, f.limit(h.author)) > number_in(r.mine.heads, h.author) })
+    let we_lack = r.mine.heads.any({ h => least(h.number, f.limit(h.author)) > number_in(ours, h.author) })
+    after_meeting(group_key, !we_lack, before)?
+    if new > 0 { 2 } else if they_lack { 1 } else { 0 }
+}
+
+/// Compares with `hero`, whose `guest` is given, until both have the same. A Hero that does not know the group yet
+/// hears that it is in it. Gives whether they are level.
+pub fn meet(group_key: str, hero: str) -> bool needs { sql.Db, store.Place, std.sys.Clock, comm.guest.GuestApi, Disk } fails { rpcbin.Fault } {
+    let greeted = false
+    let had: Option<Vec<comm.groups.Head>> = .None
+    for _ in 0..50 {
+        let ask = try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { ask_of(group_key, hero)? } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+        // Others count on what we say that we have.
+        Disk.settle()?
+        let answer: Option<comm.guest.GroupSynced> = try { .Some(comm.guest.GuestApi.group_sync(ask)?) } catch {
+            rpcbin.Fault { status, code, text, data } => { if code != -32000 || greeted || !fold_of(group_key)?.is_in(hero) { fail rpcbin.Fault { status, code, text, data } }; .None },
+        }
+        let .Some(r) = answer else {
+            greeted = true
+            say_hello(group_key, hero)?
+            continue
+        }
+        let more = try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { take_answer(group_key, hero, r)? } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+        if more == 0 { return !r.out }
+        // They do not take what we give: it would go on for ever.
+        if more == 1 && had is .Some(h) && same_heads(h, r.mine.heads) { return false }
+        had = .Some(r.mine.heads.clone())
+    }
+    false
+}
+
+/// Tells `hero` that it is in the group now, and who has it. From then on that Hero fetches everything itself. One that
+/// was taken out hears that there is news, and then sees for itself what.
+pub fn say_hello(group_key: str, hero: str) needs { sql.Db, store.Place, std.sys.Clock, comm.guest.GuestApi } fails { rpcbin.Fault } {
+    let f = fold_of(group_key)?
+    let ask: Vec<str> = if f.is_in(hero) { [m.key.clone() for m in f.members if m.key != hero] } else { [] }
+    let welcome = comm.guest.GuestApi.group_hello(comm.guest.GroupHello { group_key: group_key.clone(), title: f.title.clone(), ask })?
+    if !f.is_in(hero) { return () }
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { hear_welcome(group_key, hero, welcome.sign_key)? } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+priv fn hear_welcome(group_key: str, hero: str, sign_key: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let s = need_state(group_key)?
+    know_key(mut s, hero, sign_key)?
+    // There is something to tell now: to that Hero, and its key to all.
+    s.news = TELL
+    s.next_at = at(0)
+    let _ = store.set(s)?
+    after_meeting(group_key, false, heads_now(s))?
+}
+
+/// A contact put us in a group. It is in the list of chats at once, and what is in it comes in the next round.
+pub fn hear_hello(g: Guest, hello: comm.guest.GroupHello) -> comm.guest.GroupWelcome needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let hero = g.hero()?
+    if !is_hex(hello.group_key, 32) { fail store.refused("group_key: 32 hex digits") }
+    if hello.ask.len() > 200 { fail store.refused("a group has at most 200 members") }
+    at_most("title", hello.title, 200)?
+    if state_of(hello.group_key)? is .Some(s) {
+        // Known already. When we were out of it, somebody may have let us in again: they are asked.
+        if g.is_blocked() { let _ = g.must_be_accepted()? }
+        if !s.ask.contains(hero) { s.ask.push(hero) }
+        s.news = TELL
+        s.next_at = at(0)
+        let _ = store.set(s)?
+        return comm.guest.GroupWelcome { sign_key: sign_key_of(seed()?) }
+    }
+    let _ = g.must_be_accepted()?
+    let ask: Vec<str> = [hero.clone()]
+    for k in hello.ask { if is_hex(k, 64) && !ask.contains(k) { ask.push(k.clone()) } }
+    let _ = store.set(comm.groups.GroupState { group_key: hello.group_key.clone(), tips: [], has: [], keys: [], ask, news: TELL, next_at: at(0), out: false, unsure: true })?
+    let title = if store.is_blank(hello.title) { "Group" } else { hello.title.clone() }
+    if group_with(hello.group_key)? is .Some(c) { c.left = false; c.title = title; c.last_at = at(now()); let _ = store.set(c)? } else { let _ = store.set(empty_group(hello.group_key, title, hero))? }
+    comm.guest.GroupWelcome { sign_key: sign_key_of(seed()?) }
+}
+
+/// After a start nothing is sure: the database can be an older one that was put back. Only when nobody else ever had
+/// anything of the group, there is nobody to ask.
+pub fn groups_begin() needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let .Some(me) = our_key_now()? else { return () }
+    for s in store.all<comm.groups.GroupState>()? {
+        if !s.has.any({ h => h.member != me }) { continue }
+        let x = s.clone()
+        x.unsure = true
+        x.next_at = at(0)
+        let _ = store.set(x)?
+    }
+}
+priv fn our_key_now() -> Option<str> needs { sql.Db, store.Place } fails { rpcbin.Fault } { let k = profile()?.router_key.clone(); if k.len() == 0 { .None } else { .Some(k) } }
+
+/// Whether `hero` has all that we have, as far as it told.
+pub fn is_level(s: comm.groups.GroupState, f: Fold, hero: str) -> bool {
+    let .Some(h) = has_of(s, hero) else { return false }
+    s.tips.all({ t => least(t.number, f.limit(t.author)) <= number_in(h.heads, t.author) })
+}
+
+/// Whom to meet now in this group, when `off` do not answer. First who lacks something; `dice` says which.
+pub fn whom(s: comm.groups.GroupState, f: Fold, me: str, off: Vec<str>, dice: u64) -> Option<str> {
+    let all: Vec<str> = if f.members.len() > 0 { [m.key.clone() for m in f.members if m.key != me && !off.contains(m.key)] } else { [k.clone() for k in s.ask if k != me && !off.contains(k)] }
+    if all.len() == 0 { return .None }
+    let lacking: Vec<str> = [k.clone() for k in all if !is_level(s, f, k)]
+    if s.news > 0 && lacking.len() > 0 { return .Some(lacking[dice % lacking.len()].clone()) }
+    .Some(all[dice % all.len()].clone())
+}
+
+/// When the next meeting in this group is. `went`: the last one was held. `nobody`: there was nobody left to ask.
+pub fn plan_next(group_key: str, went: bool, nobody: bool) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let .Some(s) = state_of(group_key)? else { return () }
+    let f = fold_of(group_key)?
+    let me = our_key()?
+    if went && s.news > 0 { s.news -= 1 }
+    // We are out: once some of the others know it, there is nothing left to do but to wait for a new hello.
+    if s.out || (f.members.len() > 0 && !f.is_in(me)) {
+        if s.out || s.news == 0 { if is_erased(group_key)? { return forget_group(group_key)? } }
+        s.next_at = at(now() + if s.out || s.news == 0 { DAY } else { EAGER })
+        let _ = store.set(s)?
+        return ()
+    }
+    let eager = s.unsure || f.members.any({ m => m.key != me && !is_level(s, f, m.key) })
+    let pause = if nobody { EAGER } else if s.news > 0 || s.unsure { 0 } else if eager { EAGER } else { CALM }
+    s.next_at = at(now() + pause)
+    let _ = store.set(s)?
+}
+
+/// The groups in which it is time to meet somebody.
+pub fn groups_due() -> Vec<comm.groups.GroupState> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let time = now()
+    [s.clone() for s in store.all<comm.groups.GroupState>()? if s.next_at.secs <= time]
+}
+
+pub fn dice() -> u64 needs { std.sys.Random } {
+    let out: u64 = 0
+    for b in std.sys.Random.bytes(6) ?? [] { out = out * 256 + b.to_u64() }
+    out
+}
+
+/// How long a Hero that did not answer is left alone.
+priv const OFF_FOR: i64 = 60
+
+/// One meeting in each group where it is time. `off`: who did not answer, and until when they are left alone.
+priv fn meet_all(mut off: Vec<(str, i64)>) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, Router, Pulse, Disk } fails { rpcbin.Fault } {
+    let time = now()
+    off = [x.clone() for x in off if x.1 > time]
+    for s in groups_due()? {
+        let dice = dice()
+        let resting: Vec<str> = [x.0.clone() for x in off]
+        let .Some(hero) = whom(s, fold_of(s.group_key)?, our_key()?, resting, dice) else { plan_next(s.group_key, false, true)?; continue }
+        let went = try { with_timeout(std.time.millis(5 * PATIENCE_MS)) { meet_at(s.group_key, hero)? }; true } catch {
+            std.tasks.Timeout => false,
+            // It answered, but does not want us, or does not know us yet.
+            rpcbin.Fault { .. } => false,
+        }
+        if !went { off.push((hero.clone(), now() + OFF_FOR)) }
+        plan_next(s.group_key, went, false)?
+        Pulse.beat()
+    }
+}
+priv fn meet_at(group_key: str, hero: str) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, Router, Disk } fails { rpcbin.Fault } {
+    let peer = open_at(hero)?
+    defer { close_at(peer) }
+    provide { comm.guest.GuestApi.Remote(peer) } { let _ = meet(group_key, hero)? }
+}
+
+/// Meets until its task is cancelled. A round that fails is done again: what counts is in the rows.
+pub fn keep_meeting() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Pulse, Disk } {
+    scope {
+        let until = std.tasks.scope_token()
+        let off: Vec<(str, i64)> = []
+        while !until.wait_timeout(1000000000) {
+            try { meet_all(mut off)? } catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("groups: $text") }
+        }
+    }
+}

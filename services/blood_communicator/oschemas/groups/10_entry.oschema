@@ -1,0 +1,25 @@
+# blood_communicator.groups — what is put in a group
+
+# One thing that somebody put in a group. It never changes; only its body goes away when it is deleted.
+# before, clock and the rest are signed; of the body only its fingerprint is.
+Entry = {
+  author:     str    # router key
+  number:     u64    # 1, 2, 3 of this author in this group, without a gap
+  before:     str    # fingerprint of number-1; ""=the first
+  clock:      u64    # of the member list: a change is one more than all it knew of
+  at:         otime  # clock of the author
+  kind:       str    # chat.text, chat.edit, chat.delete, group.made, group.member, group.out, group.leave, group.admin, group.key, group.name
+  about:      str    # <author>/<number> that it answers, changes or deletes; ""=none
+  body_print: str    # fingerprint of body
+  body:       str    # JSON; ""=deleted
+  signature:  str    # 128 hex, Ed25519
+}
+
+# StoredEntry [rootobject]
+StoredEntry = {
+  group_key: str @nonblank @index
+  place:     str @nonblank @index @unique  # <group_key>/<author>/<number>
+  about:     str @index
+  changes:   bool @index                   # of the member list
+  entry:     Entry
+}

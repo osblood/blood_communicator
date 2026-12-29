@@ -20,6 +20,7 @@ pub layer MessagesApi.Live: MessagesApi needs { sql.Db, store.Place, std.sys.Clo
         c.unread = 0
         c.read_at = comm.at(newest)
         let saved = store.put(c)?
+        if comm.state_of(saved.group_key)? is .Some(_) { comm.little_news(saved.group_key)?; return saved }
         // A contact that lost its key hears nothing any more, and that is no reason to keep it unread.
         let hearers: Vec<str> = try { if saved.left { [] } else { comm.hearers(saved)? } } catch { rpcbin.Fault { .. } => [] }
         for to in hearers { comm.queue(to, .MessageRead, conversation_sid)? }
@@ -35,13 +36,15 @@ pub layer MessagesApi.Live: MessagesApi needs { sql.Db, store.Place, std.sys.Clo
         let c = store.get<Conversation>(conversation_sid)?
         // Its outbox entries name rows that go away: what is on its way is taken back, and what we leave is told first.
         let all = in_conversation(conversation_sid)?
+        let signed = comm.state_of(c.group_key)? is .Some(_)
+        if signed && !c.left { let _ = comm.put_in(c.group_key, comm.LEAVE, .Some(comm.Said {}), "", comm.now())? }
         for m in all {
             for s in store.having<comm.outbox.Sending>([store.word_cell("item_sid", m.sid ?? ""), store.word_cell("kind", "message")])? { let _ = store.delete<comm.outbox.Sending>(s.sid ?? "")? }
             let _ = store.delete<Message>(m.sid ?? "")?
         }
         if c.group_key.len() > 0 {
             // The row stays, empty and left: else the next change of the group would bring it back.
-            if !c.left { for to in comm.hearers(c)? { comm.queue(to, .GroupLeave, conversation_sid)? } }
+            if !signed && !c.left { for to in comm.hearers(c)? { comm.queue(to, .GroupLeave, conversation_sid)? } }
             c.left = true
             c.last_at = comm.at(0)
             c.last_preview = ""
@@ -52,21 +55,24 @@ pub layer MessagesApi.Live: MessagesApi needs { sql.Db, store.Place, std.sys.Clo
         all.len().to_u32()
     }
     fn group_new(req: GroupNewReq) -> Conversation fails { rpcbin.Fault } {
+        if store.is_blank(req.title) { fail store.refused("title: a group has a name") }
+        comm.at_most("title", req.title, 200)?
         let me = comm.our_key()?
-        let members: Vec<ChatMember> = [ChatMember { router_key: me.clone(), name: comm.owner_name()? }]
+        let members: Vec<ChatMember> = [ChatMember { router_key: me.clone(), name: "" }]
         add_members(mut members, req.contact_sids)?
         if members.len() < 2 { fail store.refused("contact_sids: a group has somebody else in it") }
-        let c = store.put(Conversation {
-            contact_sid: .None, group_key: comm.new_key()?, title: std.text.trim(req.title).clone(), admin_key: me, members, left: false, last_at: comm.at(comm.now()), last_preview: "", last_from: "", unread: 0,
-            read_at: comm.at(0), their_read_at: comm.at(0), muted: false, pinned: false,
-        })?
-        for to in comm.hearers(c)? { comm.queue(to, .Group, c.sid ?? "")? }
+        let key = comm.found_group(std.text.trim(req.title))?
+        for m in members { if m.router_key != me { let _ = comm.put_in(key, comm.MEMBER, .Some(comm.Said { who: m.router_key.clone(), name: m.name.clone() }), "", comm.now())? } }
+        let c = the_group(key)?
+        for m in members { if m.router_key != me { comm.queue(m.router_key, .GroupHello, c.sid ?? "")? } }
         c
     }
     fn group_edit(req: GroupEditReq) -> Conversation fails { rpcbin.Fault } {
         let c = store.get<Conversation>(req.conversation_sid)?
         let me = comm.our_key()?
         if c.group_key.len() == 0 { fail store.refused("this is no group") }
+        if comm.state_of(c.group_key)? is .Some(_) { return edit_signed(c, req)? }
+        if req.add_admins.len() > 0 || req.drop_admins.len() > 0 { fail store.refused("an old group has only one administrator: make a new one") }
         if c.admin_key != me { fail store.refused("only who made the group can change it") }
         // Who goes out must hear that too, so they are asked before.
         let hear = comm.hearers(c)?
@@ -82,6 +88,7 @@ pub layer MessagesApi.Live: MessagesApi needs { sql.Db, store.Place, std.sys.Clo
         let c = store.get<Conversation>(conversation_sid)?
         if c.group_key.len() == 0 { fail store.refused("this is no group") }
         if c.left { return c }
+        if comm.state_of(c.group_key)? is .Some(_) { let _ = comm.put_in(c.group_key, comm.LEAVE, .Some(comm.Said {}), "", comm.now())?; return the_group(c.group_key)? }
         for to in comm.hearers(c)? { comm.queue(to, .GroupLeave, conversation_sid)? }
         c.left = true
         store.put(c)?
@@ -104,15 +111,17 @@ pub layer MessagesApi.Live: MessagesApi needs { sql.Db, store.Place, std.sys.Clo
     fn message_send(req: MessageSendReq) -> Message fails { rpcbin.Fault } {
         let c = if req.conversation_sid.len() > 0 { store.get<Conversation>(req.conversation_sid)? } else { let _ = comm.hero_of(req.contact_sid)?; comm.conversation_with(req.contact_sid)? }
         if c.left { fail store.refused("you are not in this group any more") }
-        let hear = comm.hearers(c)?
+        let signed = comm.state_of(c.group_key)? is .Some(_)
+        let hear: Vec<str> = if signed { [] } else { comm.hearers(c)? }
         let sid = (c.sid ?? "").clone()
         if req.reply_to_sid is .Some(r) && store.get<Message>(r)?.conversation_sid != sid { fail store.refused("reply_to_sid: a message of another conversation") }
-        let m = store.put(Message { conversation_sid: sid, mine: true, from_key: "", from_name: "", text: req.text.clone(), sent_at: comm.at(comm.now()), state: .Waiting, their_sid: "", reply_to_sid: req.reply_to_sid.clone(), edited_at: .None, deleted: false })?
+        let m = store.put(Message { conversation_sid: sid, mine: true, from_key: "", from_name: "", text: req.text.clone(), sent_at: comm.at(comm.now()), state: .Waiting, their_sid: "", entry: "", reply_to_sid: req.reply_to_sid.clone(), edited_at: .None, deleted: false })?
         c.last_at = m.sent_at
         c.last_preview = comm.preview(m.text)
         c.last_from = ""
         let _ = store.set(c)?
         for to in hear { comm.queue(to, .Message, m.sid ?? "")? }
+        if signed { comm.number_drafts(c.group_key)?; return store.get<Message>(m.sid ?? "")? }
         m
     }
     fn message_edit(req: MessageEditReq) -> Message fails { rpcbin.Fault } {
@@ -167,9 +176,13 @@ priv fn changed(m: Message) -> Message needs { sql.Db, store.Place, std.sys.Cloc
     let x = m.clone()
     let c = store.get<Conversation>(m.conversation_sid)?
     if c.left { fail store.refused("you are not in this group any more") }
-    x.state = .Waiting
+    let signed = comm.state_of(c.group_key)? is .Some(_)
+    if !signed { x.state = .Waiting }
+    // One that has no number yet goes out as it is then.
+    if signed && x.entry.len() > 0 { let _ = if x.deleted { comm.put_in(c.group_key, comm.DELETE, .None, x.entry, comm.now())? } else { comm.put_in(c.group_key, comm.EDIT, .Some(comm.Said { text: x.text.clone() }), x.entry, comm.now())? } }
     let saved = store.put(x)?
-    for to in comm.hearers(c)? { comm.queue(to, .Message, saved.sid ?? "")? }
+    if signed && saved.deleted && saved.entry.len() > 0 { comm.hide_deleted(c.group_key, saved.entry)? }
+    if !signed { for to in comm.hearers(c)? { comm.queue(to, .Message, saved.sid ?? "")? } }
     // What the list of conversations shows is the last message, as it is now.
     let all = in_conversation(m.conversation_sid)?
     if all.len() > 0 && all[all.len() - 1].sid == saved.sid {
@@ -178,3 +191,41 @@ priv fn changed(m: Message) -> Message needs { sql.Db, store.Place, std.sys.Cloc
     }
     saved
 }
+
+priv fn the_group(key: str) -> Conversation needs { sql.Db, store.Place } fails { rpcbin.Fault } { comm.group_with(key)? ?? { fail comm.missing("group `$key`") } }
+
+/// An administrator changes a group. Everybody added hears from us that they are in it now, and then fetch all of it.
+priv fn edit_signed(c: Conversation, req: GroupEditReq) -> Conversation needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let key = c.group_key.clone()
+    let me = comm.our_key()?
+    let f = comm.fold_of(key)?
+    let ours = f.rank(me)
+    if ours == 0 || c.left { fail store.refused("only an administrator can change the group") }
+    comm.at_most("title", req.title, 200)?
+    if !store.is_blank(req.title) && std.text.trim(req.title) != c.title { put(key, comm.NAME_IT, comm.Said { title: std.text.trim(req.title).clone() })? }
+    for k in req.remove_keys {
+        if k == me || !f.is_in(k) { continue }
+        if f.rank(k) > 0 && f.rank(k) < ours { fail store.refused("this administrator was one before you: you cannot take them out") }
+        put(key, comm.OUT, comm.Said { who: k.clone(), until: comm.number_here(key, k)? })?
+        comm.queue(k, .GroupHello, c.sid ?? "")?
+    }
+    let members: Vec<ChatMember> = [m.clone() for m in the_group(key)?.members]
+    let before = members.len()
+    add_members(mut members, req.add_contact_sids)?
+    for i in before..members.len() {
+        put(key, comm.MEMBER, comm.Said { who: members[i].router_key.clone(), name: members[i].name.clone() })?
+        comm.queue(members[i].router_key, .GroupHello, c.sid ?? "")?
+    }
+    for k in req.add_admins {
+        if !members.any({ m => m.router_key == k }) { fail store.refused("add_admins: not a member") }
+        if comm.fold_of(key)?.rank(k) == 0 { put(key, comm.ADMIN, comm.Said { who: k.clone(), on: true })? }
+    }
+    for k in req.drop_admins {
+        let r = comm.fold_of(key)?.rank(k)
+        if r > 0 && r <= ours { fail store.refused("this administrator was one before you: you cannot change that") }
+        if r > 0 { put(key, comm.ADMIN, comm.Said { who: k.clone(), on: false })? }
+    }
+    the_group(key)?
+}
+
+priv fn put(key: str, kind: str, said: comm.Said) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } { let _ = comm.put_in(key, kind, .Some(said.clone()), "", comm.now())? }

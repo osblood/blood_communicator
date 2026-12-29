@@ -1,0 +1,19 @@
+# blood_communicator.groups — custom RPCs
+
+# How far one member is
+MemberState = {
+  router_key: str
+  name:       str
+  admin:      bool
+  lacks:      u64    # entries that they do not have yet, as far as we know
+  heard:      bool   # false=nothing yet: they do not know of the group, or did not answer
+  away:       bool   # no sign of them for 30 days
+  read_at:    otime
+}
+
+service GroupsService {
+  version:     "0.1.0"
+  description: "How a group reaches all its members. What people do with groups is in messages."
+
+  member_states(conversation_sid: str) -> [MemberState] @readonly  # who has everything, and who does not yet
+}

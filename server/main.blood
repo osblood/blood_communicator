@@ -17,7 +17,7 @@ priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.Abou
 
 /// Rows that only the methods of this service write: a write past them would not reach the other Hero, or would let a
 /// row say what another Hero never said. The generated methods that write them are closed.
-priv const CLOSED: [str; 8] = ["event", "invite", "conversation", "message", "sending", "contact_request", "profile", "mail"]
+priv const CLOSED: [str; 10] = ["group_state", "stored_entry", "event", "invite", "conversation", "message", "sending", "contact_request", "profile", "mail"]
 
 /// Who may call. The domain `guest` is for everybody and looks itself at who it is; all the rest is only for this
 /// Hero and its admins. So a new domain, or a new stored type, is closed until somebody opens it here.
@@ -50,17 +50,20 @@ test "others only get to the domain guest, and nobody writes past the methods" {
 }
 
 /// What runs for each call. A call that writes is one transaction: all of it, or nothing.
-priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, Router, Pulse } {
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, Router, Pulse, Disk } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         may_call(methods[index].full, who)?
         if methods[index].reads { return answer(index, who, params)? }
         defer { Pulse.beat() }
         if !in_transaction(methods[index]) { return answer(index, who, params)? }
-        try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { answer(index, who, params)? } }? } catch {
+        let out = try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { answer(index, who, params)? } }? } catch {
             rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
             rpcbin.Malformed { what } => fail rpcbin.Malformed { what },
             e => fail store.broken(e),
         }
+        // The other Hero counts on our copy from now on.
+        if methods[index].full.ends_with("/guest/group_sync") { Disk.settle()? }
+        out
     }
     fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } {
         may_call(methods[index].full, who)?
@@ -78,23 +81,27 @@ priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> 
             comm.messages.MessagesRows.Stored, comm.messages.MessagesApi.Live,
             comm.mail.MailRows.Stored, comm.mail.MailApi.Live,
             comm.outbox.OutboxRows.Stored, comm.outbox.OutboxApi.Live,
+            comm.groups.GroupsRows.Stored, comm.groups.GroupsApi.Live,
             comm.guest.GuestApi.Live, comm.people.PeopleApi.Live,
         } { rpc_dispatch(index, who, params)? }
     }
 }
 
 /// Opens what is stored. The index of a domain is made again when the schema has other `@index` fields.
-priv fn open_all() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
+priv fn open_all() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { rpcbin.Fault } {
     comm.contacts.open_rows()?
     comm.access.open_rows()?
     comm.calendar.open_rows()?
     comm.messages.open_rows()?
     comm.mail.open_rows()?
     comm.outbox.open_rows()?
+    comm.groups.open_rows()?
+    have_a_seed()?
+    groups_begin()?
 }
 
 priv fn serve(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
-    needs { sql.Db, store.Place, Router, Pulse, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { sql.Db, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
     let bus = rpcbin.Bus.new()
     defer rpcbin.Bus.close(move bus)
@@ -103,14 +110,16 @@ priv fn serve(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
 
 /// The server, with the tasks that bring its rows to the disk, and to other Heroes.
 priv fn run(server: rpcbin.Server) -> u8
-    needs { sql.Db, sql.sqlite.Sqlite, store.Place, Router, Pulse, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { sql.Db, sql.sqlite.Sqlite, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let watch = rpcbin.stop_signals()?
     let code: u8 = scope {
         let disk = fork { store.keep_on_disk() }
         let post = fork { keep_telling() }
+        let groups = fork { keep_meeting() }
         let code = serve(server, watch)
+        std.tasks.Task.cancel(move groups)
         std.tasks.Task.cancel(move post)
         std.tasks.Task.cancel(move disk)
         code
@@ -130,7 +139,7 @@ priv fn serve_as(name: str, file: str, about: command_line.About) -> u8
         provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), Router.At(rpcbin.router()), Pulse.On(std.sync.Atomic.new<u64>(begin)) } {
             store.make_tables()?
             open_all()?
-            run(server)?
+            provide { Disk.Real } { run(server)? }
         }
     } catch {
         rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("$file: $text"); 1 },

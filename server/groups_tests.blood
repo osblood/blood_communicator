@@ -1,0 +1,303 @@
+/// Many Heroes in one database, each in a vault of its own. What one asks another goes through the real methods of
+/// `guest`, with the key that the router would prove. Only the network between them is left out.
+namespace comm
+
+priv fn key_of_hero(i: u64) -> str { let d = "$i"; "${"0".repeat(64 - d.len())}$d" }
+priv fn caller(i: u64) -> rpcbin.SessionInfo { rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, router_key: .Some(key_of_hero(i)), ends_at: at(0) } }
+
+/// Heroes 1 to `n`. Each knows number 1, and number 1 knows all.
+priv fn heroes(n: u64) needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    store.make_tables()?
+    for i in 1..n + 1 { new_hero(i, n)? }
+}
+priv fn new_hero(i: u64, n: u64) needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    provide { store.Place.Is(CONTRACT, i) } {
+        open_all()?
+        let p = profile()?
+        p.router_key = key_of_hero(i)
+        p.first_name = "H$i"
+        let _ = store.set(p)?
+        if i == 1 { for j in 2..n + 1 { let _ = let_in(key_of_hero(j), "", "H$j")? } } else { let _ = let_in(key_of_hero(1), "", "H1")? }
+    }
+}
+
+priv fn sid_at(i: u64, j: u64) -> str needs { sql.Db } fails { rpcbin.Fault } {
+    provide { store.Place.Is(CONTRACT, i) } { if contact_with(key_of_hero(j), "")? is .Some(c) { (c.sid ?? "").clone() } else { "" } }
+}
+priv fn talk_at(i: u64, group: str) -> comm.messages.Conversation needs { sql.Db } fails { rpcbin.Fault } {
+    provide { store.Place.Is(CONTRACT, i) } { group_with(group)? ?? { fail missing("group at $i") } }
+}
+
+/// Hero 1 makes a group with 2 to `n`.
+priv fn group_of_all(n: u64) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    let who: Vec<str> = []
+    for j in 2..n + 1 { who.push(sid_at(1, j)?) }
+    provide { store.Place.Is(CONTRACT, 1) } { provide { comm.messages.MessagesApi.Live } { comm.messages.MessagesApi.group_new(comm.messages.GroupNewReq { title: " Club ", contact_sids: who.clone() })?.group_key.clone() } }
+}
+/// Writes, and gives the sid at that Hero.
+priv fn says(i: u64, group: str, text: str) -> str needs { sql.Db, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    let c = talk_at(i, group)?
+    provide { store.Place.Is(CONTRACT, i) } { provide { comm.messages.MessagesApi.Live } { (comm.messages.MessagesApi.message_send(comm.messages.MessageSendReq { conversation_sid: c.sid ?? "", contact_sid: "", text: text.clone(), reply_to_sid: .None })?.sid ?? "").clone() } }
+}
+priv fn change_at(i: u64, group: str, req: comm.messages.GroupEditReq) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
+    let r = req.clone()
+    r.conversation_sid = (talk_at(i, group)?.sid ?? "").clone()
+    provide { store.Place.Is(CONTRACT, i) } { provide { comm.messages.MessagesApi.Live } { let _ = comm.messages.MessagesApi.group_edit(r)? } }
+}
+priv fn no_change() -> comm.messages.GroupEditReq { comm.messages.GroupEditReq { conversation_sid: "", title: "", add_contact_sids: [], remove_keys: [], add_admins: [], drop_admins: [] } }
+
+/// Hero `i` meets Hero `j`, as `keep_meeting` does. False when that did not work.
+priv fn visits(i: u64, group: str, j: u64) -> bool needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(caller(i)) } { provide { store.Place.Is(CONTRACT, j) } { provide { comm.guest.GuestApi.Live } {
+        provide { store.Place.Is(CONTRACT, i), Disk.None } { try { let _ = meet(group, key_of_hero(j))?; true } catch { rpcbin.Fault { .. } => false } }
+    } } }
+}
+/// Hero `j` hears of the group from 1, and then asks 1 itself what there is.
+priv fn joins(j: u64, group: str) needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } { assert visits(1, group, j)? && visits(j, group, 1)? }
+
+/// The answer of `j` never reaches `i`: it did its part, and `i` does not know it.
+priv fn visits_in_vain(i: u64, group: str, j: u64) needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    let ask = provide { store.Place.Is(CONTRACT, i) } { ask_of(group, key_of_hero(j))? }
+    provide { rpcbin.Caller.Is(caller(i)), store.Place.Is(CONTRACT, j) } { provide { comm.guest.GuestApi.Live } { let _ = (try { comm.guest.GuestApi.group_sync(ask)?.out } catch { rpcbin.Fault { .. } => false }) } }
+}
+
+/// What `i` shows in the group: who said it, and what.
+priv fn sees(i: u64, group: str) -> Vec<str> needs { sql.Db } fails { rpcbin.Fault } {
+    let c = talk_at(i, group)?
+    provide { store.Place.Is(CONTRACT, i) } {
+        let out: Vec<str> = []
+        for m in store.having<comm.messages.Message>([store.word_cell("conversation_sid", c.sid ?? "")])? { out.push("${if m.mine { "H$i" } else { m.from_name.clone() }}: ${if m.deleted { "-" } else { m.text.clone() }}") }
+        out.sort_by({ a, b => std.text.cmp(a, b) })
+        out
+    }
+}
+priv fn state_at(i: u64, sid: str) -> comm.messages.MessageState needs { sql.Db } fails { rpcbin.Fault } { provide { store.Place.Is(CONTRACT, i) } { store.get<comm.messages.Message>(sid)?.state } }
+priv fn is_refused(r: Result<bool, rpcbin.Fault>) -> bool { r is .Err(_) }
+
+test "who is added hears it, sees all that was said before, and everybody has it without the one who wrote it" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(5)?
+        let g = provide { store.Place.Is(CONTRACT, 1) } { provide { comm.messages.MessagesApi.Live } { comm.messages.MessagesApi.group_new(comm.messages.GroupNewReq { title: "Club", contact_sids: [sid_at(1, 2)?, sid_at(1, 3)?] })?.group_key.clone() } }
+        let first = says(1, g, "before you came")?
+        assert state_at(1, first)? == .Waiting
+        // 2 hears that it is in the group, and has it all.
+        assert visits(1, g, 2)?
+        assert talk_at(2, g)?.title == "Club" && talk_at(2, g)?.members.len() == 3 && talk_at(2, g)?.unread == 1
+        assert state_at(1, first)? == .Waiting
+        // 3 gets it from 2, and never spoke to 1. They are no contacts, so 1 had to say hello.
+        assert !visits(2, g, 3)?
+        provide { rpcbin.Caller.Is(caller(1)), store.Place.Is(CONTRACT, 3) } { provide { comm.guest.GuestApi.Live } { provide { store.Place.Is(CONTRACT, 1) } { say_hello(g, key_of_hero(3))? } } }
+        assert talk_at(3, g)?.members.len() == 0
+        assert visits(3, g, 2)? && sees(3, g)? == ["H1: before you came"]
+        // 1 learns from 2 that all have it: 3 signed what it has.
+        assert visits(1, g, 2)? && state_at(1, first)? == .Delivered
+        // An administrator adds one, a member may not, and a second administrator may.
+        let add = no_change()
+        add.add_contact_sids = [sid_at(1, 4)?]
+        std.sys.Clock.Test.advance(std.time.seconds(100))
+        assert is_refused(try { change_at(2, g, no_change())?; true })
+        change_at(1, g, add)?
+        assert visits(1, g, 4)? && sees(4, g)? == ["H1: before you came"]
+        // It is there to read, but it is not news.
+        assert talk_at(4, g)?.unread == 0
+        let admin = no_change()
+        admin.add_admins = [key_of_hero(2)]
+        change_at(1, g, admin)?
+        assert visits(2, g, 1)? && talk_at(2, g)?.admin_keys == [key_of_hero(1), key_of_hero(2)]
+        let five = no_change()
+        five.add_contact_sids = [provide { store.Place.Is(CONTRACT, 2) } { (let_in(key_of_hero(5), "", "H5")?.sid ?? "").clone() }]
+        change_at(2, g, five)?
+        provide { store.Place.Is(CONTRACT, 5) } { let _ = let_in(key_of_hero(2), "", "H2")? }
+        assert visits(2, g, 5)? && sees(5, g)? == ["H1: before you came"] && talk_at(5, g)?.members.len() == 5
+        // The outbox has a hello for each, that never ends.
+        provide { store.Place.Is(CONTRACT, 2) } { assert store.all<comm.outbox.Sending>()?.any({ s => s.kind == .GroupHello && s.router_key == key_of_hero(5) }) }
+    }
+}
+
+test "changed and deleted: the same for all, and a deleted text is nowhere any more" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(4)?
+        let g = group_of_all(4)?
+        let one = says(1, g, "wrong")?
+        let two = says(1, g, "secret")?
+        assert visits(1, g, 2)?
+        provide { store.Place.Is(CONTRACT, 1) } { provide { comm.messages.MessagesApi.Live } {
+            let _ = comm.messages.MessagesApi.message_edit(comm.messages.MessageEditReq { message_sid: one, text: "right" })?
+            let _ = comm.messages.MessagesApi.message_edit(comm.messages.MessageEditReq { message_sid: two.clone(), text: "more secret" })?
+            let _ = comm.messages.MessagesApi.message_remove(two)?
+        } }
+        // 2 had it before, 3 gets it after: from 2, with empty bodies and the reason for them. 4 gets it from 3.
+        assert visits(1, g, 2)? && visits(1, g, 3)? && visits(2, g, 3)? && visits(1, g, 4)? && visits(3, g, 4)?
+        for i in 1..5 { assert sees(i, g)? == ["H1: -", "H1: right"] }
+        assert sql"SELECT count(*) FROM osis_kv WHERE instr(value, CAST('secret' AS BLOB)) > 0".scalar<i64>()? == 0
+    }
+}
+
+test "who is taken out reads no more, and who left is not brought back" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(4)?
+        let g = group_of_all(4)?
+        for j in 2..5 { joins(j, g)? }
+        let out = no_change()
+        out.remove_keys = [key_of_hero(3)]
+        change_at(1, g, out)?
+        let _ = says(1, g, "without 3")?
+        // 3 wrote something meanwhile. It does not count, and 3 sees that it is out, and by whom.
+        let _ = says(3, g, "still here?")?
+        assert visits(1, g, 2)?
+        let _ = visits(3, g, 2)?
+        assert talk_at(3, g)?.left && sees(3, g)? == ["H3: still here?"]
+        assert sees(2, g)? == ["H1: without 3"] && talk_at(2, g)?.members.len() == 3
+        assert is_refused(try { let _ = says(3, g, "again")?; true })
+        // In again, it has everything.
+        let again = no_change()
+        again.add_contact_sids = [sid_at(1, 3)?]
+        change_at(1, g, again)?
+        provide { rpcbin.Caller.Is(caller(1)), store.Place.Is(CONTRACT, 3) } { provide { comm.guest.GuestApi.Live } { provide { store.Place.Is(CONTRACT, 1) } { say_hello(g, key_of_hero(3))? } } }
+        assert visits(3, g, 1)? && !talk_at(3, g)?.left
+        assert sees(3, g)?.contains("H1: without 3")
+        // 1 made the group and leaves: the next one is administrator, and 1 has nothing any more once the others know.
+        let sid = (talk_at(1, g)?.sid ?? "").clone()
+        provide { store.Place.Is(CONTRACT, 1) } { provide { comm.messages.MessagesApi.Live } { let _ = comm.messages.MessagesApi.conversation_erase(sid)?; assert comm.messages.MessagesApi.conversation_inbox()?.len() == 0 } }
+        for j in 2..5 { let went = visits(1, g, j)?; provide { store.Place.Is(CONTRACT, 1) } { plan_next(g, went, false)? } }
+        provide { store.Place.Is(CONTRACT, 1) } { assert state_of(g)? is .None && store.having<comm.groups.StoredEntry>([store.word_cell("group_key", g)])?.len() == 0 }
+        assert talk_at(2, g)?.admin_keys == [key_of_hero(2)] && talk_at(2, g)?.members.len() == 3
+    }
+}
+
+test "somebody who is not in it gets nothing, and a member cannot write for another or skip the signatures" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(4)?
+        let g = provide { store.Place.Is(CONTRACT, 1) } { provide { comm.messages.MessagesApi.Live } { comm.messages.MessagesApi.group_new(comm.messages.GroupNewReq { title: "Club", contact_sids: [sid_at(1, 2)?, sid_at(1, 3)?] })?.group_key.clone() } }
+        joins(2, g)?
+        joins(3, g)?
+        let ask = provide { store.Place.Is(CONTRACT, 2) } { ask_of(g, key_of_hero(1))? }
+        // 4 has the request of 2, word for word, and is not in the group.
+        provide { rpcbin.Caller.Is(caller(4)), store.Place.Is(CONTRACT, 1) } { provide { comm.guest.GuestApi.Live } {
+            assert is_refused(try { comm.guest.GuestApi.group_sync(ask)?.out })
+            assert is_refused(try { comm.guest.GuestApi.message_put(comm.guest.MessagePut { group_key: g.clone(), message_sid: "0001", text: "x", sent_at: at(1), edited_at: .None, deleted: false, reply_to_sid: .None, reply_mine: false })? })
+        } }
+        // 2 makes an entry of 1, signed with its own key, and one with another text than was signed.
+        let _ = says(2, g, "honest")?
+        let forged: Vec<comm.groups.Entry> = provide { store.Place.Is(CONTRACT, 2) } {
+            let body = std.json.encode(Said { text: "I, 1, said this" })
+            let all = store.having<comm.groups.StoredEntry>([store.word_cell("group_key", g)])?
+            let last = [e.entry.clone() for e in all if e.entry.author == key_of_hero(1)]
+            last.sort_by({ a, b => b.number.cmp(a.number) })
+            let e = last[0].clone()
+            e.number += 1
+            e.before = entry_print(g, last[0])
+            e.kind = TEXT
+            e.body = body.clone()
+            e.body_print = print_of(body)
+            e.signature = sign_entry(seed()?, g, e)
+            let own = [x.entry.clone() for x in all if x.entry.author == key_of_hero(2)][0].clone()
+            own.body = ""
+            [e, own]
+        }
+        let req = provide { store.Place.Is(CONTRACT, 2) } { ask_of(g, key_of_hero(3))? }
+        req.entries = forged
+        provide { rpcbin.Caller.Is(caller(2)), store.Place.Is(CONTRACT, 3) } { provide { comm.guest.GuestApi.Live } { let _ = comm.guest.GuestApi.group_sync(req)? } }
+        assert sees(3, g)?.len() == 0
+        // The old way into a group is closed for this one.
+        provide { rpcbin.Caller.Is(caller(1)), store.Place.Is(CONTRACT, 3) } { provide { comm.guest.GuestApi.Live } { assert is_refused(try { comm.guest.GuestApi.group_put(comm.guest.GroupPut { group_key: g.clone(), title: "Mine", members: [] })? }) } }
+        assert visits(2, g, 3)? && sees(3, g)? == ["H2: honest"]
+    }
+}
+
+test "a month away: nobody waits for that member, who still gets everything" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(3)?
+        let g = group_of_all(3)?
+        joins(2, g)?
+        joins(3, g)?
+        std.sys.Clock.Test.advance(std.time.seconds(40 * 86400))
+        let sid = says(1, g, "0")?
+        for n in 1..60 { let _ = says(if n % 2 == 0 { 1 } else { 2 }, g, "$n")? }
+        assert visits(1, g, 2)? && state_at(1, sid)? == .Delivered
+        let states = provide { store.Place.Is(CONTRACT, 1) } { member_states(talk_at(1, g)?)? }
+        assert states[2].away && states[2].lacks > 0 && !states[1].away && states[1].lacks == 0
+        assert visits(3, g, 2)? && sees(3, g)?.len() == 60 && talk_at(3, g)?.unread == 60
+        assert sees(3, g)? == sees(1, g)? || sees(3, g)?.len() == sees(1, g)?.len()
+    }
+}
+
+/// Everything Hero `i` has, but for the key it signs with, which is no row.
+priv fn back_up(i: u64) needs { sql.Db } fails { sql.Error } {
+    let all = "osis:$CONTRACT:c$i:%"
+    let _ = sql"DROP TABLE IF EXISTS old_rows".exec()?
+    let _ = sql"DROP TABLE IF EXISTS old_sets".exec()?
+    let _ = sql"CREATE TABLE old_rows (key TEXT, value BLOB)".exec()?
+    let _ = sql"CREATE TABLE old_sets (key TEXT, member TEXT)".exec()?
+    let _ = sql"INSERT INTO old_rows SELECT key, value FROM osis_kv WHERE key LIKE $all".exec()?
+    let _ = sql"INSERT INTO old_sets SELECT key, member FROM osis_kv_set WHERE key || ':' LIKE $all".exec()?
+}
+priv fn put_back(i: u64) needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    let all = "osis:$CONTRACT:c$i:%"
+    let index = "%\\_c$i"
+    let _ = sql"DELETE FROM osis_kv WHERE key LIKE $all".exec()?
+    let _ = sql"DELETE FROM osis_kv_set WHERE key || ':' LIKE $all".exec()?
+    let _ = sql"INSERT INTO osis_kv (db, key, value) SELECT 0, key, value FROM old_rows".exec()?
+    let _ = sql"INSERT INTO osis_kv_set (db, key, member) SELECT 0, key, member FROM old_sets".exec()?
+    // Its index is made again from the rows.
+    let _ = sql"DELETE FROM osis_ix_dbs WHERE name LIKE $index ESCAPE '\\'".exec()?
+    provide { store.Place.Is(CONTRACT, i) } { open_all()? }
+}
+
+/// `n` Heroes that are on a third of the time, whose answers get lost, that are restarted, and one of which is put
+/// back from an old backup. In between they write. At the end nobody lacks anything.
+priv fn storm(seed: u64, n: u64, steps: u64) needs { sql.Db, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Random, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+    heroes(n)?
+    let g = group_of_all(n)?
+    for j in 2..n + 1 { assert visits(1, g, j)? }
+    let x = seed % 1000003 + 1
+    let said: Vec<str> = []
+    for t in 0..steps {
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        x = x * 48271 % 2147483647
+        let i = 1 + x % n
+        x = x * 48271 % 2147483647
+        let on = [k for k in 1..n + 1 if (x >> k) % 3 == 0]
+        if t == steps / 4 { back_up(5)? }
+        if t == steps / 2 { put_back(5)? }
+        x = x * 48271 % 2147483647
+        if x % 5 == 0 { provide { store.Place.Is(CONTRACT, i) } { groups_begin()? } }
+        if x % 3 == 0 { let text = "m$t"; let _ = says(i, g, text)?; said.push("H$i: $text") }
+        for k in on {
+            x = x * 48271 % 2147483647
+            let to = on[x % on.len()]
+            if to == k { continue }
+            if x % 4 == 0 { visits_in_vain(k, g, to)? } else { let _ = visits(k, g, to)? }
+        }
+    }
+    // All on, and nothing goes wrong any more: each meets whom `keep_meeting` would choose.
+    for _ in 0..12 {
+        std.sys.Clock.Test.advance(std.time.seconds(30))
+        for i in 1..n + 1 {
+            let to = provide { store.Place.Is(CONTRACT, i) } { let s = state_of(g)? ?? { fail missing("group") }; whom(s, fold_of(g)?, key_of_hero(i), [], dice()) ?? key_of_hero(1) }
+            let _ = visits(i, g, std.text.parse_u64(to.clone()) ?? 1)?
+        }
+    }
+    // What was said by the one that was put back, and that no other had, went with its disk.
+    let all = sees(1, g)?
+    for s in said { assert all.contains(s) || s.starts_with("H5: ") }
+    for i in 2..n + 1 { let theirs = sees(i, g)?; assert theirs == all }
+    assert all.len() + 10 > said.len()
+    for i in 1..n + 1 { provide { store.Place.Is(CONTRACT, i) } { let c = group_with(g)? ?? { fail missing("group") }; assert waiting_in(c.sid ?? "")?.len() == 0 } }
+}
+
+// One test for each run: they go on at the same time.
+test "whatever goes wrong, in the end everybody has every message, 1" { provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } { storm(0, 12, 150)? } }
+test "whatever goes wrong, in the end everybody has every message, 2" { provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } { storm(1, 12, 150)? } }
+test "whatever goes wrong, in the end everybody has every message, 3" { provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } { storm(2, 12, 150)? } }
+test "whatever goes wrong, in the end everybody has every message, 4" { provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } { storm(3, 12, 150)? } }
+test "whatever goes wrong, in the end everybody has every message, 5" { provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } { storm(4, 12, 150)? } }
+test "whatever goes wrong, in the end everybody has every message, 6" { provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } { storm(5, 12, 150)? } }
+test "whatever goes wrong, in the end everybody has every message, 7" { provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } { storm(6, 12, 150)? } }
+test "whatever goes wrong, in the end everybody has every message, 8" { provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } { storm(7, 12, 150)? } }

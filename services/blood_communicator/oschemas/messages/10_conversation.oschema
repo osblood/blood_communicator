@@ -12,7 +12,8 @@ Conversation = {
   contact_sid?:  str @index @unique @ref(contacts:Contact, restrict)  # ?=a group
   group_key:     str @index     # 32 hex, the same on every Hero; ""=with one contact
   title:         str            # of a group; ""=with one contact
-  admin_key:     str            # router key of who made the group: only they change it
+  admin_key:     str            # router key of who made the group
+  admin_keys:    [str]          # router keys of who may change the group; []=an old group, where only admin_key may
   members:       [ChatMember]   # of a group, us too
   left:          bool           # a group we are out of
   last_at:       otime          # 0=nothing said yet
@@ -20,7 +21,7 @@ Conversation = {
   last_from:     str            # name of who said it; ""=we
   unread:        u32
   read_at:       otime          # how far the owner has read
-  their_read_at: otime          # how far they have read; of a group: the one who read most
+  their_read_at: otime          # how far they have read; of a group: the one who read least; of an old group: who read most
   muted:         bool
   pinned:        bool
 }

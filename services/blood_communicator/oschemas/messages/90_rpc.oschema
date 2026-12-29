@@ -34,6 +34,8 @@ GroupEditReq = {
   title:            str   # ""=as it is
   add_contact_sids: [str]
   remove_keys:      [str] # router keys
+  add_admins:       [str] # router keys of members
+  drop_admins:      [str] # only of who became one after us
 }
 
 service MessagesService {
@@ -49,7 +51,7 @@ service MessagesService {
 
   # ── groups ───────────────────────────────────────────────────────────────
   group_new(req: GroupNewReq)          -> Conversation                        # their Heroes hear it
-  group_edit(req: GroupEditReq)        -> Conversation                        # only who made it
+  group_edit(req: GroupEditReq)        -> Conversation                        # only administrators
   group_leave(conversation_sid: str)   -> Conversation                        # it stays here, to read
 
   # ── messages ─────────────────────────────────────────────────────────────

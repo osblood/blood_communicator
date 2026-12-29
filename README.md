@@ -19,6 +19,9 @@ method of the other Hero, in the binary protocol, with types from the schema:
 
 It has a contract of its own, so it does not take the place of `hero_communicator`.
 
+The manual: [docs/blood_communicator_manual](docs/blood_communicator_manual/01_overview.md). It also has the plan for groups that
+reach everyone, files, signals and agents.
+
 ## The domains
 
 | Domain | Who may call | What |

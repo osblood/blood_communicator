@@ -24,6 +24,8 @@ service GuestService {
   # ── messages ─────────────────────────────────────────────────────────────
   message_put(message: MessagePut)  -> bool             error: NotAccepted                    @auth(public)            # true=new here
   message_read(read: MessageRead)   -> bool             error: NotAccepted                    @auth(public)            # the caller read ours up to here
+  group_hello(hello: GroupHello)    -> GroupWelcome     error: NotAccepted                    @auth(public)            # the caller put us in a group
+  group_sync(sync: GroupSync)       -> GroupSynced      error: NotAccepted                    @auth(public)            # at most 1 MB each way; again until nothing is new
   group_put(group: GroupPut)        -> bool             error: NotAccepted                    @auth(public)            # true=new here
   group_leave(group_key: str)       -> bool                                                   @auth(public)            # the caller is out; false=was not in it
 
