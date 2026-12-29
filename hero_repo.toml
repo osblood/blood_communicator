@@ -29,3 +29,21 @@ dependencies = []
 name = "blood_communicator"
 server_args = ["--server"]
 description = "The server (--server) and the standard commands."
+
+[[content]]
+name         = "blood_communicator_docs"
+path         = "docs"
+display      = "blood_communicator Docs"
+description  = "Collection marker over the blood_communicator books."
+status       = "ok"
+content_type = "hero_collection"
+dependencies = []
+
+[[content]]
+name         = "blood_communicator_manual"
+path         = "docs/blood_communicator_manual"
+display      = "The Communicator"
+description  = "Calendar, contacts, mail and chat, and how groups reach everyone."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []
