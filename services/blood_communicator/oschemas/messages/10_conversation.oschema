@@ -14,6 +14,7 @@ Conversation = {
   title:         str            # of a group; ""=with one contact
   admin_key:     str            # router key of who made the group
   admin_keys:    [str]          # router keys of who may change the group; []=an old group, where only admin_key may
+  keepers:       [str]          # router keys of members that only keep copies
   members:       [ChatMember]   # of a group, us too
   left:          bool           # a group we are out of
   last_at:       otime          # 0=nothing said yet

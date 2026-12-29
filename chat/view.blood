@@ -273,6 +273,7 @@ priv fn State.write(s: State, mut v: ui.View<Msg>, c: comm_client.messages.Conve
     let t = s.t
     v.col("write", ui.Box { pad: ui.Insets { left: 14.0, right: 14.0, top: 8.0, bottom: 12.0 }, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
         if c.left { v.row("left", ui.Box { h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v => hero.text(mut v, "word", "You left this group", t, hero.Text { muted: true }) }; return }
+    if c.keepers.contains(s.people.router_key) { v.row("keeps", ui.Box { h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v => hero.text(mut v, "word", "This Hero only keeps copies of the group", t, hero.Text { muted: true }) }; return }
         let about: Option<(str, str)> = match s.doing {
             .New => .None,
             .Reply(sid) => if s.message(sid) is .Some(m) { .Some(("Reply to ${if m.mine { "yourself" } else { who_said(s, m, c) }}", m.text.clone())) } else { .None },
@@ -332,9 +333,12 @@ priv fn State.member_panel(s: State, mut v: ui.View<Msg>) {
                 let place = place_in(admins, m.router_key)
                 let admin = place < admins.len()
                 if admin { hero.text(mut v, "admin", "administrator", t, hero.Text { size: 12.0, muted: true }) }
+                let keeper = c.keepers.contains(m.router_key)
+                if keeper { hero.text(mut v, "keeper", "only keeps copies", t, hero.Text { size: 12.0, muted: true }) }
                 // Nobody changes who was administrator before them.
                 if owner && !me && (!admin || place > ours) {
-                    if signed { if admin { tool(mut v, "no-admin", "$name is no administrator any more", .ShieldCheck, t, .Admin { key: m.router_key.clone(), on: false }) } else { tool(mut v, "make-admin", "Make $name administrator", .Shield, t, .Admin { key: m.router_key.clone(), on: true }) } }
+                    if signed && !admin { tool(mut v, "keeper-tool", if keeper { "$name is a member like any other" } else { "$name only keeps copies: for a Hero that is always on" }, if keeper { .Users } else { .Archive }, t, .Keeper { key: m.router_key.clone(), on: !keeper }) }
+                    if signed && !keeper { if admin { tool(mut v, "no-admin", "$name is no administrator any more", .ShieldCheck, t, .Admin { key: m.router_key.clone(), on: false }) } else { tool(mut v, "make-admin", "Make $name administrator", .Shield, t, .Admin { key: m.router_key.clone(), on: true }) } }
                     tool(mut v, "out", "Take $name out", .UserMinus, t, .MemberOut(m.router_key.clone()))
                 }
             }

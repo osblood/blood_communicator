@@ -41,3 +41,12 @@ GroupState = {
   out:       bool         # somebody showed us that we were taken out
   unsure:    bool         # we must hear from another member first how far our own numbers went
 }
+
+# Door [rootobject]
+# What we did at our router for one member of a group. Only what we opened ourselves is closed again
+Door = {
+  router_key: str @nonblank @index @unique
+  opened:     bool   # we gave them the rule for the domain guest; false=they could call already
+  checked_at: otime  # when we saw that they may call; 0=not yet: we only know where they are
+  idle_since: otime  # since when they are in no group with us; 0=they are
+}

@@ -21,12 +21,14 @@ Every call may come twice without harm. A message that you changed three times w
 Two gates stand between two Heroes. The router's gate is closed at first, and only the owner opens it. On both sides:
 
 1. The other Hero is known to the router: `remoting.remote_router_set`.
-2. It may call the domain `guest` of the communicator, and nothing else:
+2. It may call the domain `guest` of the communicator, and nothing else. The README gives the grant for every key, `*`. For one Hero alone it is:
 
 ```
 access_grant_set {"data": {"subject": "<their router key>", "admin": false,
                            "access": [{"service": "blood_communicator", "domain": "guest", "method": "*"}]}}
 ```
+
+**For the members of a group the communicator does both by itself.** Chapter 7 says what it opens, and when it closes that.
 
 Behind that is the gate of the communicator: contacts, and rights.
 

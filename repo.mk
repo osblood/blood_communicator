@@ -28,8 +28,8 @@ install-windows: windows ## Build them and put them in ~/hero/bin
 # `make install` is the server and the windows.
 install: install-windows
 
-test-windows: windows ## hcal and hcontacts are used, against the service that runs here (PICTURES=folder)
-	@ui_test/test_hcal.py $(PICTURES) & a=$$!; ui_test/test_hcontacts.py $(PICTURES); b=$$?; wait $$a && exit $$b
+test-windows: windows ## hcal, hcontacts and hchat are used, against the service that runs here (PICTURES=folder)
+	@ui_test/test_hcal.py $(PICTURES) & a=$$!; ui_test/test_hchat.py $(PICTURES) & c=$$!; ui_test/test_hcontacts.py $(PICTURES); b=$$?; wait $$a && wait $$c && exit $$b
 
 test-two-heroes: windows ## Two people on two Heroes use hmail and hchat: this account, and root of this machine
 	@ui_test/two_heroes.py $(PICTURES)

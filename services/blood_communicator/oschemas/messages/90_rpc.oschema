@@ -36,6 +36,8 @@ GroupEditReq = {
   remove_keys:      [str] # router keys
   add_admins:       [str] # router keys of members
   drop_admins:      [str] # only of who became one after us
+  add_keepers:      [str] # router keys of members who are no administrator: they only keep copies
+  drop_keepers:     [str]
 }
 
 service MessagesService {

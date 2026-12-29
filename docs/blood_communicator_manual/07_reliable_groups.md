@@ -1,6 +1,6 @@
 # Groups That Reach Everyone
 
-**Built since 29 December 2026: messages, members, administrators and ticks. Not yet: files, and opening the router. Tried with many Heroes in one test, never between two machines.**
+**Built since 29 December 2026: messages, members, administrators, ticks, opening the router, and Heroes that only keep copies. Not yet: files. Tried with many Heroes in one test, never between two machines.**
 
 **First a message gets three copies. Then the members fetch from each other what they lack, until every one of them has everything. Each can see exactly what it lacks, so nothing goes missing unseen.**
 
@@ -140,11 +140,22 @@ Bob's Hero now brings you a message of Ann. The router proves only that Bob call
 
 ## Letting the Routers Know
 
-**Not built yet.**
+**When you are in a group, your communicator tells your router where the other members are, and lets them in to the domain `guest` and nothing else.** By hand that would be 90 settings for a group of 10.
 
-Today each owner lets each other Hero in by hand: 90 settings for a group of 10. With these rules a member needs only a few others, but the more, the better.
+- **A hello alone lets nobody in.** First the signed list of the group must say that somebody is a member.
+- **Who may call already gets nothing more**, by a grant of their own or by the one for every key. Your own settings stay.
+- **When you close it by hand, it stays closed.** One you blocked is not let in.
+- **It is taken back when you are in no group together any more.** Who was taken out can still ask for 30 days, and hears only that they are out.
+- **The address of a member stays in your router** after that. It lets nobody in, and another service may use it. Your router also tells each Hero that it knows whose it is.
 
-**Proposal: when you join a group, your communicator asks your router to let its members in, to the domain `guest` and nothing else.** It takes that back when you leave. blood_foundry does the same when you share a repository. So far this program never opened the router: that is for the owner to decide.
+## A Hero That Is Always On
+
+**An administrator can say of a member that it only keeps copies.** Good for a group that is hardly ever on at the same time.
+
+- It gets each message first, and counts as one of the three copies.
+- Nobody waits for it: *everyone has it* and *everyone has read it* are about the people.
+- It does not write, and cannot be an administrator. When it is the only one left in the group, it becomes one.
+- **It can read everything.** So it must be a Hero that you trust.
 
 ## In the Contract
 
@@ -162,7 +173,7 @@ Entry = {
   before:     str    # fingerprint of number-1
   clock:      u64    # of the member list: a change is one more than all it knew of
   at:         otime
-  kind:       str    # chat.text, group.member, group.admin, …
+  kind:       str    # chat.text, group.member, group.admin, group.keeper, …
   about:      str    # what it answers, changes or deletes
   body_print: str    # fingerprint of body
   body:       str    # ""=deleted
@@ -187,7 +198,8 @@ Entry = {
 | Step | Brings | |
 |---|---|---|
 | 1 | entries, signatures, `group_sync`, the hello, members and administrators, ticks | **built** |
-| 2 | joining opens the router; three Heroes on two machines, with a pulled cable and a power cut | |
+| 2 | joining opens the router, and Heroes that only keep copies | **built** |
+| | three Heroes on two machines, with a pulled cable and a power cut | |
 | 3 | files, and opening them in Blood Office | |
 | 4 | signals, and the door for agents: chapter 8 | |
 | 5 | old groups move over. **Until then a group from before 29 December works as it did** | |
@@ -196,9 +208,9 @@ Entry = {
 
 Not tried yet: a real network between two machines, and more than twelve members with the real code. **Heroes meet one after the other, so one that does not answer can hold up the next group for up to 40 seconds.**
 
-## To Decide
+## Decided on 29 December 2026
 
-| | Proposed |
+| | |
 |---|---|
-| 1. May the communicator open the router for the members of a group you join? | **yes**, for `guest` only |
-| 2. May a member be a Hero that is always on, and only keeps copies? | **yes**, as a choice. It can read the group, so it must be one you trust |
+| May the communicator open the router for the members of a group you join? | **yes**, for `guest` only |
+| May a member be a Hero that is always on, and only keeps copies? | **yes**, as a choice |

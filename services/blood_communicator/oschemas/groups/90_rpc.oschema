@@ -5,6 +5,7 @@ MemberState = {
   router_key: str
   name:       str
   admin:      bool
+  keeper:     bool   # only keeps copies
   lacks:      u64    # entries that they do not have yet, as far as we know
   heard:      bool   # false=nothing yet: they do not know of the group, or did not answer
   away:       bool   # no sign of them for 30 days
