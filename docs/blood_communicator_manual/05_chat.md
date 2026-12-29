@@ -14,33 +14,28 @@
 
 The Up key changes your last message. Escape leaves what you are doing.
 
-## Groups Today
+## Groups
 
 | | |
 |---|---|
-| Make one | *New group*, a name, and contacts. At most 200 members |
+| Make one | *New group*, a name, and contacts. At most 200 members. You are its administrator |
 | It appears by itself | at each member who let you in. For the others it waits until they do |
-| Who manages it | only who made it: name, members in and out |
-| Leave | you keep what was said, to read |
-| Who said it | your own name for them, else the name that the maker of the group gave |
+| What was said before you came | is there, always |
+| Who manages it | the administrators: name, members in and out, and who else is administrator |
+| A tick | one: safe on three Heroes. Two: everyone has it. Green: everyone has read it |
+| Leave | you keep what was said, to read. When the last administrator leaves, who is in it longest becomes one |
+| Who said it | your own name for them, else the name that the administrator gave who added them |
 
-**Today the writer brings each message to every member.** That is fine for a few people who are often on. It has five weaknesses, and chapter 7 is about them:
+**The members bring each message to each other**, so it arrives also when its writer is off, and however long somebody was away. Chapter 7 says how. **A group from before 29 December still works the old way**: its writer brings everything to each member and gives up after seven days, and only its maker can change it.
 
-1. In a group of 50, the writer sends everything 49 times, one Hero after the other.
-2. If the writer goes off, nobody else can pass the message on.
-3. After seven days the writer gives up. Who was away for longer never gets it, and does not know that something is missing.
-4. Every member's router must know every other member. A group of 10 needs 90 such settings.
-5. When the Hero of who made the group is gone, nobody can change the group any more.
+**Each member's router must know the others.** For now each owner does that by hand.
 
 ## Missing
 
 | What | |
 |---|---|
 | **Files and pictures** | chapter 7 |
-| **Groups that reach everyone for sure** | chapter 7 |
-| **More than one administrator** | chapter 7 |
-| Who has read it, in a group | you see only that somebody did |
-| What was said before you came | a new member begins with an empty group |
+| Which member lacks something | the service knows it, the window does not show it yet |
 | A notice outside the window | |
 | Reactions, naming somebody with `@`, "is typing", links you can press | |
 | Voice messages and calls | |

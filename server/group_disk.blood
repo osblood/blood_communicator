@@ -4,7 +4,7 @@ namespace comm
 
 pub service Disk { fn settle() fails { rpcbin.Fault } }
 
-@derive(sql.Row)
+@derive(Copy, sql.Row)
 priv struct Checkpoint { busy: i64, log: i64, checkpointed: i64 }
 
 pub layer Disk.Real: Disk needs { sql.Db, std.sys.Clock } {

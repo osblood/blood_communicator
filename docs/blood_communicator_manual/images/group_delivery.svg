@@ -6,9 +6,9 @@
 <text x="480" y="36" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="22" font-weight="700" fill="#1E293B">How a Message Reaches a Group</text>
 <text x="480" y="60" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="400" fill="#475569">Nobody has to bring it to everyone</text>
 <rect x="30" y="80" width="440" height="400" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
-<text x="250" y="110" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="17" font-weight="700" fill="#475569">Today: the writer to each member</text>
+<text x="250" y="110" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="17" font-weight="700" fill="#475569">Before: the writer to each member</text>
 <rect x="490" y="80" width="440" height="400" rx="8" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
-<text x="710" y="110" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="17" font-weight="700" fill="#2563EB">Proposed: the members to each other</text>
+<text x="710" y="110" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="17" font-weight="700" fill="#2563EB">Now: the members to each other</text>
 <path d="M 273 167 L 308 181" fill="none" stroke="#94A3B8" stroke-width="2"  marker-end="url(#g)"/>
 <path d="M 268 175 L 348 255" fill="none" stroke="#94A3B8" stroke-width="2"  marker-end="url(#g)"/>
 <path d="M 260 180 L 323 333" fill="none" stroke="#94A3B8" stroke-width="2"  marker-end="url(#g)"/>

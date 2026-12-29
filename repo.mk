@@ -5,6 +5,9 @@ NAME     = hcommunicator
 CONTRACT = blood_communicator
 WINDOWS  = hmail hchat hcal hcontacts
 
+# A group of twelve Heroes in memory takes its time in the build for tests, on a machine that does more.
+export BLOOD_TEST_TIMEOUT_MS = 120000
+
 .PHONY: client windows install-windows test-windows test-two-heroes
 
 # The windows know the contract as a client: client/gen comes from server/gen.

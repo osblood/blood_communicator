@@ -36,7 +36,7 @@
 | One to one, and groups to 200 | ✓ |
 | Answer, change, delete for everyone, ticks | ✓ |
 | Pin, mute, drafts, search | ✓ |
-| Groups that reach everyone for sure | –, chapter 7 |
+| Groups that reach everyone for sure, with administrators, and all that was said before | ✓ new groups, chapter 7; never tried between two machines |
 | Files and pictures | –, chapter 7 |
 | More administrators | –, chapter 7 |
 | Signals, agents | –, chapter 8 |

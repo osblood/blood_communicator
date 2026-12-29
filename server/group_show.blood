@@ -38,7 +38,8 @@ pub fn show_group(group_key: str) needs { sql.Db, store.Place, std.sys.Clock } f
     // Let in again after it was erased: everything is there again.
     let back = was.left && !c.left && was.last_at.secs == 0
     if back { c.last_at = at(now()) }
-    let _ = store.set(c)?
+    // Not written again when it is the same.
+    if std.json.encode(c) != std.json.encode(was) || c.sid is .None { let _ = store.set(c)? }
     if back { for e in store.having<comm.groups.StoredEntry>([store.word_cell("group_key", group_key)])? { if e.entry.kind == TEXT { show_entry(group_key, e.entry)? } } }
     // Whoever was taken out wrote these after it.
     for cut in f.cuts {
