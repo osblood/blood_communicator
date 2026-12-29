@@ -1,0 +1,298 @@
+/// What is in a group: the entries of its members, how they are signed, and who the members are. The member list is
+/// worked out from the entries alone. So Heroes that have the same entries have the same members, in whatever order
+/// the entries came.
+namespace comm
+
+/// What stands in the body of an entry. Each kind uses some of it.
+@derive(std.Json)
+pub struct Said {
+    @std.Json(omit_empty)
+    pub text: str = "",
+    @std.Json(omit_empty)
+    pub who: str = "",
+    @std.Json(omit_empty)
+    pub name: str = "",
+    @std.Json(omit_empty)
+    pub title: str = "",
+    @std.Json(omit_empty)
+    pub sign_key: str = "",
+    /// Of a member that goes out: how many of their entries count.
+    pub until: u64 = 0,
+    pub on: bool = false,
+}
+
+pub const MADE: str = "group.made"
+pub const MEMBER: str = "group.member"
+pub const OUT: str = "group.out"
+pub const LEAVE: str = "group.leave"
+pub const ADMIN: str = "group.admin"
+pub const KEY: str = "group.key"
+pub const NAME_IT: str = "group.name"
+pub const TEXT: str = "chat.text"
+pub const EDIT: str = "chat.edit"
+pub const DELETE: str = "chat.delete"
+
+/// A clock beyond this is a mistake, or meant to stop others from changing the group.
+priv const LAST_CLOCK: u64 = 1099511627776
+pub const LONGEST_BODY: u64 = 524288
+pub const MOST_MEMBERS: u64 = 200
+priv fn title_ok(title: str) -> bool { !store.is_blank(title) && title.len() <= 200 }
+
+pub fn said_of(e: comm.groups.Entry) -> Said { try { std.json.decode<Said>(e.body)? } catch { std.json.Bad => Said {} } }
+
+pub fn print_of(text: str) -> str { std.text.to_hex(std.hash.blake3(std.bytes.of_str(text)).to_vec()) }
+
+/// What is signed: all but the body, each with its length before it, so nothing can move from one field to the next.
+priv fn signed_part(group_key: str, e: comm.groups.Entry) -> str {
+    let out = "hero.group.entry/1"
+    // The key of a group is made from its first entry, so that one cannot have it inside.
+    for x in [if e.kind == MADE { "" } else { group_key.clone() }, e.author.clone(), "${e.number}", e.before.clone(), "${e.clock}", "${e.at.secs}", e.kind.clone(), e.about.clone(), e.body_print.clone()] { out.push("|${x.len()}:$x") }
+    out
+}
+
+/// The fingerprint of an entry. The next one of the same author names it.
+pub fn entry_print(group_key: str, e: comm.groups.Entry) -> str { print_of(signed_part(group_key, e)) }
+
+/// The key of the group that begins with `e`.
+pub fn key_from(e: comm.groups.Entry) -> str { entry_print("", e)[0..32].clone() }
+
+priv fn array_32(hex: str) -> Option<[u8; 32]> {
+    let bytes: Vec<u8> = []
+    let _ = bytes.push_hex_decoded(hex) catch { std.Malformed => return .None }
+    if bytes.len() != 32 { return .None }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = bytes[i] }
+    .Some(out)
+}
+
+pub fn sign_text(seed: [u8; 32], text: str) -> str { std.text.to_hex(std.crypto.ed25519_sign(seed, std.bytes.of_str(text))) }
+
+pub fn is_signed(sign_key: str, text: str, signature: str) -> bool {
+    let .Some(key) = array_32(sign_key) else { return false }
+    let bytes: Vec<u8> = []
+    let _ = bytes.push_hex_decoded(signature) catch { std.Malformed => return false }
+    bytes.len() == 64 && std.crypto.ed25519_verify(key, std.bytes.of_str(text), bytes) == .Valid
+}
+
+pub fn sign_entry(seed: [u8; 32], group_key: str, e: comm.groups.Entry) -> str { sign_text(seed, signed_part(group_key, e)) }
+pub fn entry_is_of(sign_key: str, group_key: str, e: comm.groups.Entry) -> bool { is_signed(sign_key, signed_part(group_key, e), e.signature) }
+
+priv fn has_part(group_key: str, h: comm.groups.MemberHas) -> str {
+    let out = "hero.group.has/1|$group_key|${h.member}|${h.version}|${h.read_at.secs}"
+    for x in h.heads { out.push("|${x.author}:${x.number}") }
+    out
+}
+pub fn sign_has(seed: [u8; 32], group_key: str, h: comm.groups.MemberHas) -> str { sign_text(seed, has_part(group_key, h)) }
+pub fn has_is_of(sign_key: str, group_key: str, h: comm.groups.MemberHas) -> bool { is_signed(sign_key, has_part(group_key, h), h.signature) }
+
+/// Where the key we sign with is kept. Not as a row: no method can read it.
+priv fn seed_place() -> str needs { store.Place } { "comm:${store.Place.service()}:${store.Place.vault()}:sign_seed" }
+
+/// Makes the key that this Hero signs with, when there is none yet.
+pub fn have_a_seed() needs { sql.Db, store.Place, std.sys.Random } fails { rpcbin.Fault } {
+    try {
+        if store.read_key(seed_place())? is .Some(_) { return () }
+        let bytes = std.sys.Random.bytes(32) catch { e => fail rpcbin.Fault { status: 1, code: -32603, text: "no random number: $e" } }
+        store.write_key(seed_place(), bytes)?
+    } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}
+
+pub fn seed() -> [u8; 32] needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let found = store.read_key(seed_place()) catch { e => fail store.broken(e) }
+    let bytes = found ?? []
+    if bytes.len() != 32 { fail missing("the key that this Hero signs with") }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = bytes[i] }
+    out
+}
+pub fn sign_key_of(seed: [u8; 32]) -> str { std.text.to_hex(std.crypto.ed25519_public(seed).to_vec()) }
+
+/// Somebody in a group. `rank`: 0 is no administrator, and a lower number was one earlier.
+@derive(std.Eq)
+pub struct Member { pub key: str, pub name: str, pub rank: u64, pub since: i64 }
+
+/// Of `who` only the entries up to `until` count, but for those with a clock of `ends` or more: then they were let in again.
+@derive(std.Eq)
+pub struct Cut { pub who: str, pub until: u64, pub ends: u64 }
+
+/// A group as its entries say it is.
+pub struct Fold {
+    pub title: str = "",
+    pub members: Vec<Member> = [],
+    pub cuts: Vec<Cut> = [],
+    /// All keys that a member ever signed with here: (member, key).
+    pub keys: Vec<(str, str)> = [],
+    /// How everybody who ever was in it is called: (member, name).
+    pub names: Vec<(str, str)> = [],
+    pub clock: u64 = 0,
+}
+
+pub fn Fold.member(f: Fold, key: str) -> Option<Member> {
+    for m in f.members { if m.key == key { return .Some(m.clone()) } }
+    .None
+}
+pub fn Fold.is_in(f: Fold, key: str) -> bool { f.members.any({ m => m.key == key }) }
+pub fn Fold.rank(f: Fold, key: str) -> u64 { if f.member(key) is .Some(m) { m.rank } else { 0 } }
+
+/// Whether this entry counts: not when it came after its author was taken out.
+pub fn Fold.counts(f: Fold, author: str, number: u64, clock: u64) -> bool { !is_cut(f.cuts, author, number, clock) }
+
+/// How many entries of an author count now. Nobody asks for more, or gives more.
+pub fn Fold.limit(f: Fold, author: str) -> u64 {
+    for c in f.cuts { if c.who == author && c.ends == std.u64.MAX { return c.until } }
+    std.u64.MAX
+}
+
+priv fn is_cut(cuts: Vec<Cut>, author: str, number: u64, clock: u64) -> bool { cuts.any({ c => c.who == author && number > c.until && clock < c.ends }) }
+
+priv fn before(a: comm.groups.Entry, b: comm.groups.Entry) -> std.Ordering {
+    if a.clock != b.clock { return a.clock.cmp(b.clock) }
+    if a.author != b.author { return std.text.cmp(a.author, b.author) }
+    a.number.cmp(b.number)
+}
+
+/// The group that these changes make. Who goes out takes their later changes with them, also those that came before it
+/// in order: so what counts is worked out again, until it stays the same. An administrator can only be taken out by one
+/// who was it earlier, so that ends.
+pub fn fold(changes: Vec<comm.groups.Entry>) -> Fold {
+    let sorted = changes.clone()
+    sorted.sort_by({ a, b => before(a, b) })
+    let f = Fold {}
+    for _ in 0..64 {
+        let again = replay(sorted, f.cuts)
+        let same = again.cuts == f.cuts
+        f = again
+        if same { break }
+    }
+    f
+}
+
+priv fn replay(sorted: Vec<comm.groups.Entry>, cuts: Vec<Cut>) -> Fold {
+    let f = Fold {}
+    let next: u64 = 1
+    for e in sorted {
+        if e.clock > f.clock { f.clock = e.clock }
+        let s = said_of(e)
+        if e.kind == MADE {
+            if f.members.len() > 0 || e.number != 1 { continue }
+            f.title = if title_ok(s.title) { s.title.clone() } else { "Group" }
+            f.names.push((e.author.clone(), s.name.clone()))
+            f.members.push(Member { key: e.author.clone(), name: s.name.clone(), rank: next, since: e.at.secs })
+            f.keys.push((e.author.clone(), s.sign_key.clone()))
+            next += 1
+            continue
+        }
+        if is_cut(cuts, e.author, e.number, e.clock) { continue }
+        let .Some(by) = f.member(e.author) else { continue }
+        if e.kind == LEAVE {
+            f.members = [m.clone() for m in f.members if m.key != e.author]
+            f.cuts.push(Cut { who: e.author.clone(), until: e.number, ends: std.u64.MAX })
+            // A group always has an administrator: when the last one leaves, it is who is in it longest.
+            if f.members.len() > 0 && f.members.all({ m => m.rank == 0 }) { f.members[0].rank = next; next += 1 }
+            continue
+        }
+        if by.rank == 0 { continue }
+        let there = f.member(s.who)
+        if e.kind == MEMBER && there is .None && is_hex(s.who, 64) && f.members.len() < MOST_MEMBERS {
+            f.names.push((s.who.clone(), s.name.clone()))
+            f.members.push(Member { key: s.who.clone(), name: s.name.clone(), rank: 0, since: e.at.secs })
+            for i in 0..f.cuts.len() { if f.cuts[i].who == s.who && f.cuts[i].ends == std.u64.MAX { f.cuts[i].ends = e.clock } }
+            if s.sign_key.len() > 0 { f.keys.push((s.who.clone(), s.sign_key.clone())) }
+        }
+        if e.kind == OUT && there is .Some(m) && (m.rank == 0 || m.rank > by.rank) {
+            f.members = [x.clone() for x in f.members if x.key != s.who]
+            f.cuts.push(Cut { who: s.who.clone(), until: s.until, ends: std.u64.MAX })
+        }
+        if e.kind == ADMIN && there is .Some(m) {
+            for i in 0..f.members.len() {
+                if f.members[i].key != s.who { continue }
+                if s.on && m.rank == 0 { f.members[i].rank = next; next += 1 }
+                if !s.on && m.rank > by.rank { f.members[i].rank = 0 }
+            }
+        }
+        if e.kind == KEY && there is .Some(_) { f.keys.push((s.who.clone(), s.sign_key.clone())) }
+        if e.kind == NAME_IT && title_ok(s.title) { f.title = s.title.clone() }
+    }
+    f
+}
+
+/// Whether an entry has the form it must have, before anything else is looked at.
+pub fn well_made(e: comm.groups.Entry) -> bool {
+    if !is_hex(e.author, 64) || e.number == 0 || e.clock > LAST_CLOCK || e.kind.len() > 60 || e.about.len() > 100 || e.body.len() > LONGEST_BODY { return false }
+    if e.at.secs < 0 { return false }
+    e.body.len() == 0 || print_of(e.body) == e.body_print
+}
+
+priv const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+priv const C: str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+priv const D: str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+
+priv fn change(author: str, number: u64, clock: u64, kind: str, s: Said) -> comm.groups.Entry {
+    let body = std.json.encode(s)
+    comm.groups.Entry { author: author.clone(), number, before: "", clock, at: at(0), kind: kind.clone(), about: "", body_print: print_of(body), body, signature: "" }
+}
+
+test "whatever order the changes came in, the group is the same" (seed: u64) {
+    let all: Vec<comm.groups.Entry> = [
+        change(A, 1, 1, MADE, Said { title: "Club", name: "Ann" }),
+        change(A, 2, 2, MEMBER, Said { who: B, name: "Bob" }),
+        change(A, 3, 3, ADMIN, Said { who: B, on: true }),
+        // Bob and Ann at the same moment: Bob lets Carl in and gives a name, Ann takes Bob out having seen none of it.
+        change(B, 1, 4, MEMBER, Said { who: C, name: "Carl" }),
+        change(B, 2, 5, NAME_IT, Said { title: "Bob's" }),
+        change(A, 4, 4, OUT, Said { who: B, until: 0 }),
+        change(A, 5, 5, MEMBER, Said { who: D, name: "Dan" }),
+    ]
+    let x = seed
+    for i in 0..all.len() {
+        x = (x % 1000003) * 7919 + 17
+        let j = x % all.len()
+        let t = all[i].clone()
+        all[i] = all[j].clone()
+        all[j] = t
+    }
+    let f = fold(all)
+    assert f.title == "Club"
+    assert [m.key.clone() for m in f.members] == [A.clone(), D.clone()]
+    assert f.limit(B) == 0 && f.limit(A) == std.u64.MAX
+}
+
+test "only administrators change a group, and nobody takes out one who was it earlier" {
+    let begin: Vec<comm.groups.Entry> = [
+        change(A, 1, 1, MADE, Said { title: "Club", name: "Ann" }), change(A, 2, 2, MEMBER, Said { who: B, name: "Bob" }),
+        change(A, 3, 3, MEMBER, Said { who: C, name: "Carl" }), change(A, 4, 4, ADMIN, Said { who: B, on: true }),
+    ]
+    let try_it = begin.clone()
+    try_it.push(change(C, 1, 5, MEMBER, Said { who: D, name: "Dan" }))
+    try_it.push(change(C, 2, 5, ADMIN, Said { who: C, on: true }))
+    try_it.push(change(B, 1, 5, OUT, Said { who: A, until: 9 }))
+    try_it.push(change(B, 2, 6, ADMIN, Said { who: A, on: false }))
+    try_it.push(change(D, 1, 6, NAME_IT, Said { title: "Dan's" }))
+    let f = fold(try_it)
+    assert f.title == "Club" && f.members.len() == 3 && f.rank(A) == 1 && f.rank(C) == 0 && f.rank(B) > 0
+    // Out and in again: what was written while out does not count, and what comes after it does.
+    let back = begin.clone()
+    back.push(change(A, 5, 5, OUT, Said { who: C, until: 2 }))
+    back.push(change(A, 6, 9, MEMBER, Said { who: C, name: "Carl" }))
+    let g = fold(back)
+    assert g.is_in(C) && g.counts(C, 2, 4) && !g.counts(C, 3, 6) && g.counts(C, 4, 9) && g.limit(C) == std.u64.MAX
+}
+
+test "an entry is of who signed it, and nothing in it can be changed" {
+    let mine: [u8; 32] = [7; 32]
+    let other: [u8; 32] = [8; 32]
+    let e = change(A, 3, 2, TEXT, Said { text: "hello" })
+    e.signature = sign_entry(mine, "ab", e)
+    let key = sign_key_of(mine)
+    assert entry_is_of(key, "ab", e) && !entry_is_of(sign_key_of(other), "ab", e) && !entry_is_of(key, "ac", e)
+    let f = e.clone()
+    f.number = 4
+    assert !entry_is_of(key, "ab", f)
+    // Without its body the signature still holds, and with another one the entry is refused.
+    f = e.clone()
+    f.body = ""
+    assert entry_is_of(key, "ab", f) && well_made(f)
+    f.body = std.json.encode(Said { text: "bye" })
+    assert !well_made(f)
+}

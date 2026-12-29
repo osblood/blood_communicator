@@ -1,0 +1,6 @@
+/// What the domain `groups` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace comm.groups
+
+pub layer GroupsApi.Live: GroupsApi needs { sql.Db, store.Place, std.sys.Clock } {
+    fn member_states(conversation_sid: str) -> std.Vec<MemberState> fails { rpcbin.Fault } { comm.member_states(store.get<comm.messages.Conversation>(conversation_sid)?)? }
+}

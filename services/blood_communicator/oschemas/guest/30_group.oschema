@@ -1,0 +1,32 @@
+# blood_communicator.guest — how the members of a group keep each other up to date
+
+# You are in a group now. What is in it, you fetch with group_sync, from any of these
+GroupHello = {
+  group_key: str
+  title:     str
+  ask:       [str]  # router keys of members
+}
+
+GroupWelcome = {
+  sign_key: str     # 64 hex: what this Hero signs with
+}
+
+# What the caller has, and what it thinks we lack
+GroupSync = {
+  group_key: str
+  sign_key:  str               # of the caller
+  mine:      groups:MemberHas  # of the caller
+  has:       [groups:MemberHas] # of others
+  entries:   [groups:Entry]
+  proof:     [groups:Entry]    # the deletions that say why a body is empty
+}
+
+# The same the other way. It is on the disk when this comes
+GroupSynced = {
+  out:       bool              # the caller is not in the group any more
+  sign_key:  str
+  mine:      groups:MemberHas
+  has:       [groups:MemberHas]
+  entries:   [groups:Entry]
+  proof:     [groups:Entry]
+}

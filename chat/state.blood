@@ -23,6 +23,8 @@ pub enum Msg {
     Pin
     Members
     MemberOut { key: str }
+    /// Somebody becomes an administrator, or is none any more.
+    Admin { key: str, on: bool }
     LeaveGroup
     Pick(str)
     Erase
@@ -193,7 +195,12 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Mute => { if s.chat() is .Some(c) { s.asks.push(.ChatFlags(comm_client.messages.ConversationFlags { conversation_sid: s.sid.clone(), muted: !c.muted, pinned: c.pinned })) }; s.menu = false },
         .Pin => { if s.chat() is .Some(c) { s.asks.push(.ChatFlags(comm_client.messages.ConversationFlags { conversation_sid: s.sid.clone(), muted: c.muted, pinned: !c.pinned })) }; s.menu = false },
         .Members => { s.members = !s.members; s.menu = false; s.group_who = [] },
-        .MemberOut(key) => s.asks.push(.GroupEdit(comm_client.messages.GroupEditReq { conversation_sid: s.sid.clone(), title: "", add_contact_sids: [], remove_keys: [key.clone()] })),
+        .MemberOut(key) => s.asks.push(.GroupEdit(comm_client.messages.GroupEditReq { conversation_sid: s.sid.clone(), title: "", add_contact_sids: [], remove_keys: [key.clone()], add_admins: [], drop_admins: [] })),
+        .Admin { key, on } => {
+            let who: Vec<str> = [key.clone()]
+            let nobody: Vec<str> = []
+            s.asks.push(.GroupEdit(comm_client.messages.GroupEditReq { conversation_sid: s.sid.clone(), title: "", add_contact_sids: [], remove_keys: [], add_admins: if on { who.clone() } else { nobody.clone() }, drop_admins: if on { nobody } else { who } }))
+        },
         .LeaveGroup => { s.asks.push(.GroupLeave(s.sid.clone())); s.menu = false; s.members = false },
         .Pick(sid) => s.picked = if s.picked == sid { "" } else { sid.clone() },
         .Erase => { s.asks.push(.ChatErase(s.sid.clone())); let _ = s.kept.insert(s.sid.clone(), ""); s.text = hero.TextAreaState.new(""); s.open("") },
@@ -202,7 +209,7 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .GroupPick(sid) => if s.group_who.contains(sid) { s.group_who = [x.clone() for x in s.group_who if x != sid] } else { s.group_who.push(sid.clone()) },
         .GroupMake => {
             if s.group_who.len() == 0 { return }
-            if s.members { s.asks.push(.GroupEdit(comm_client.messages.GroupEditReq { conversation_sid: s.sid.clone(), title: "", add_contact_sids: std.mem.take(mut s.group_who), remove_keys: [] })); return }
+            if s.members { s.asks.push(.GroupEdit(comm_client.messages.GroupEditReq { conversation_sid: s.sid.clone(), title: "", add_contact_sids: std.mem.take(mut s.group_who), remove_keys: [], add_admins: [], drop_admins: [] })); return }
             if std.text.trim(s.group_title).len() == 0 { return }
             s.asks.push(.GroupNew(comm_client.messages.GroupNewReq { title: std.text.trim(s.group_title).clone(), contact_sids: s.group_who.clone() }))
             s.group = false

@@ -1,0 +1,43 @@
+# blood_communicator.groups — how far a group is
+
+# How far something of one author is there
+Head = {
+  author: str
+  number: u64
+}
+
+# The last entry of an author here
+Tip = {
+  author: str
+  number: u64
+  print:  str
+  clock:  u64
+}
+
+# What one member has, signed by that member, so others can pass it on
+MemberHas = {
+  member:    str
+  version:   u64     # seconds since 1970, and always more than before
+  heads:     [Head]
+  read_at:   otime   # how far they have read
+  signature: str
+}
+
+# The key of a member, from that Hero itself; who made the group or an administrator writes it in the group
+KnownKey = {
+  router_key: str
+  sign_key:   str
+}
+
+# GroupState [rootobject]
+GroupState = {
+  group_key: str @nonblank @index @unique
+  tips:      [Tip]
+  has:       [MemberHas]
+  keys:      [KnownKey]
+  ask:       [str]        # who may have it, from the hello that told us; until we know the members
+  news:      u32          # how many must still hear that there is something new
+  next_at:   otime
+  out:       bool         # somebody showed us that we were taken out
+  unsure:    bool         # we must hear from another member first how far our own numbers went
+}

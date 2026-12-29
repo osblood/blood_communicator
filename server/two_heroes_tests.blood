@@ -8,7 +8,7 @@ priv const EVE: str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 
 priv fn calls(hero: str) -> rpcbin.SessionInfo { rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, router_key: .Some(hero.clone()), ends_at: at(0) } }
 
-priv fn open_test() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+priv fn open_test() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
     store.make_tables()?
     open_all()?
 }
@@ -197,7 +197,7 @@ test "an invitation, the answer, another time, and that it is off" {
     }
 }
 
-priv fn ann_invites() needs { std.sys.Clock, std.sys.Stdio, comm.guest.GuestApi, comm.calendar.CalendarApi } fails { rpcbin.Fault, sql.Error } {
+priv fn ann_invites() needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, comm.guest.GuestApi, comm.calendar.CalendarApi } fails { rpcbin.Fault, sql.Error } {
     provide { sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
         open_test()?
         let monday = a_monday()
@@ -283,7 +283,7 @@ priv fn we_are(key: str, name: str) needs { sql.Db, store.Place, std.sys.Clock }
     let _ = store.set(p)?
 }
 
-test "a group: who is in it reads and writes, also without being a contact, and who left does not" {
+test "an old group: who is in it reads and writes, also without being a contact, and who left does not" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
         // This is Bob's Hero. He knows Ann, and not Eve.
         open_test()?
@@ -334,8 +334,14 @@ priv fn ann_makes_a_group() needs { std.sys.Clock, std.sys.Random, std.sys.Stdio
 priv fn erased(sid: str) -> u64 needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
     provide { comm.messages.MessagesApi.Live } { let _ = comm.messages.MessagesApi.conversation_erase(sid)?; comm.messages.MessagesApi.conversation_inbox()?.len() }
 }
-priv fn my_group(who: Vec<str>) -> str needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
-    provide { comm.messages.MessagesApi.Live } { (comm.messages.MessagesApi.group_new(comm.messages.GroupNewReq { title: " Lunch club ", contact_sids: who.clone() })?.sid ?? "").clone() }
+/// A group as they were made before their entries were signed: whoever has one keeps it.
+priv fn my_group(who: Vec<str>) -> str needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let c = empty_group("ab".repeat(16), "Lunch club", our_key()?)
+    c.members = [comm.messages.ChatMember { router_key: our_key()?, name: owner_name()? }]
+    for sid in who { c.members.push(comm.messages.ChatMember { router_key: hero_of(sid)?, name: store.get<comm.contacts.Contact>(sid)?.display_name.clone() }) }
+    let saved = store.put(c)?
+    for to in hearers(saved)? { queue(to, .Group, saved.sid ?? "")? }
+    (saved.sid ?? "").clone()
 }
 priv fn in_group(sid: str, text: str) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random } fails { rpcbin.Fault } {
     provide { comm.messages.MessagesApi.Live } { let _ = comm.messages.MessagesApi.message_send(comm.messages.MessageSendReq { conversation_sid: sid.clone(), contact_sid: "", text: text.clone(), reply_to_sid: .None })? }

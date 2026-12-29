@@ -240,7 +240,8 @@ priv fn State.end_of(s: State, mut v: ui.View<Msg>, m: comm_client.messages.Mess
             let read = m.state == .Delivered && c.their_read_at.secs >= m.sent_at.secs
             let (icon, tint, word) = match m.state {
                 .Waiting => (hero.theme.IconName.Clock, t.muted, "On its way"), .Held => (hero.theme.IconName.Clock, t.warning, "Waits until they let you in"), .Refused => (hero.theme.IconName.CircleAlert, t.danger, "Not delivered"),
-                .Delivered | .Received => if read { (hero.theme.IconName.CheckCheck, t.success, "Read") } else { (hero.theme.IconName.Check, t.muted, "Delivered") },
+                .Safe => (hero.theme.IconName.Check, t.muted, "Safe: on three Heroes. Not everybody has it yet"),
+                .Delivered | .Received => if c.admin_keys.len() > 0 && !read { (hero.theme.IconName.CheckCheck, t.muted, "Everybody has it") } else if read { (hero.theme.IconName.CheckCheck, t.success, "Read") } else { (hero.theme.IconName.Check, t.muted, "Delivered") },
             }
             hero.hero_icon(mut v, "state", icon, 14.0, tint, word)
         }
@@ -314,7 +315,11 @@ priv fn State.chat_menu(s: State, mut v: ui.View<Msg>) {
 priv fn State.member_panel(s: State, mut v: ui.View<Msg>) {
     let t = s.t
     let .Some(c) = s.chat() else { return }
-    let owner = c.admin_key == s.people.router_key
+    // Administrators, who was it first in front. An old group has only the one who made it.
+    let admins: Vec<str> = if c.admin_keys.len() > 0 { c.admin_keys.clone() } else { [c.admin_key.clone()] }
+    let signed = c.admin_keys.len() > 0
+    let owner = !c.left && admins.contains(s.people.router_key)
+    let ours = place_in(admins, s.people.router_key)
     hero.modal(mut v, "members", c.title, t, hero.Panel { width: 420.0 }, .Members) { mut v =>
         for i in 0..c.members.len() {
             let m = c.members[i].clone()
@@ -324,7 +329,14 @@ priv fn State.member_panel(s: State, mut v: ui.View<Msg>) {
                 hero.avatar(mut v, "face", name, t, hero.Avatar { size: 34.0, color: link.color_of(name) })
                 hero.text(mut v, "name", name, t, hero.Text { face: ui.FACE_MEDIUM })
                 v.spacer("space", .Fill, .Hug)
-                if m.router_key == c.admin_key { hero.text(mut v, "owner", "owner", t, hero.Text { size: 12.0, muted: true }) } else if owner { tool(mut v, "out", "Take $name out", .UserMinus, t, .MemberOut(m.router_key.clone())) }
+                let place = place_in(admins, m.router_key)
+                let admin = place < admins.len()
+                if admin { hero.text(mut v, "admin", "administrator", t, hero.Text { size: 12.0, muted: true }) }
+                // Nobody changes who was administrator before them.
+                if owner && !me && (!admin || place > ours) {
+                    if signed { if admin { tool(mut v, "no-admin", "$name is no administrator any more", .ShieldCheck, t, .Admin { key: m.router_key.clone(), on: false }) } else { tool(mut v, "make-admin", "Make $name administrator", .Shield, t, .Admin { key: m.router_key.clone(), on: true }) } }
+                    tool(mut v, "out", "Take $name out", .UserMinus, t, .MemberOut(m.router_key.clone()))
+                }
             }
         }
         if owner {
@@ -335,6 +347,9 @@ priv fn State.member_panel(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Our own name for a member, or that of who made the group.
+/// Where `key` stands in this list; its length when it is not there.
+priv fn place_in(keys: Vec<str>, key: str) -> u64 { for i in 0..keys.len() { if keys[i] == key { return i } }; keys.len() }
+
 priv fn State.known(s: State, m: comm_client.messages.ChatMember) -> str {
     for p in s.people.contacts { if p.router_key == m.router_key { return p.display_name.clone() } }
     m.name.clone()

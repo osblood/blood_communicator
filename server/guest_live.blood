@@ -143,7 +143,7 @@ pub layer GuestApi.Live: GuestApi needs { sql.Db, store.Place, std.sys.Clock, rp
         let time = comm.now()
         // A clock that runs ahead would keep a message on top for ever.
         let sent = if message.sent_at.secs > time || message.sent_at.secs < 0 { comm.at(time) } else { message.sent_at }
-        let m = store.put(comm.messages.Message { conversation_sid: sid.clone(), mine: false, from_key: hero.clone(), from_name: comm.name_in(c.members, hero)?, text: if message.deleted { "" } else { message.text.clone() }, sent_at: sent, state: .Received, their_sid: theirs, reply_to_sid: answered(message, hero, sid)?, edited_at: message.edited_at, deleted: message.deleted })?
+        let m = store.put(comm.messages.Message { conversation_sid: sid.clone(), mine: false, from_key: hero.clone(), from_name: comm.name_in(c.members, hero)?, text: if message.deleted { "" } else { message.text.clone() }, sent_at: sent, state: .Received, their_sid: theirs, entry: "", reply_to_sid: answered(message, hero, sid)?, edited_at: message.edited_at, deleted: message.deleted })?
         if !m.deleted { c.unread += 1; c.last_preview = comm.preview(m.text); c.last_from = m.from_name.clone() }
         if sent.secs > c.last_at.secs { c.last_at = sent }
         let _ = store.set(c)?
@@ -158,6 +158,8 @@ pub layer GuestApi.Live: GuestApi needs { sql.Db, store.Place, std.sys.Clock, rp
         true
     }
 
+    fn group_hello(hello: GroupHello) -> GroupWelcome fails { rpcbin.Fault } { comm.hear_hello(comm.guest()?, hello)? }
+    fn group_sync(sync: GroupSync) -> GroupSynced fails { rpcbin.Fault } { comm.answer_sync(comm.guest()?, sync)? }
     fn group_put(group: GroupPut) -> bool fails { rpcbin.Fault } {
         let g = comm.guest()?
         let hero = g.hero()?
@@ -165,6 +167,8 @@ pub layer GuestApi.Live: GuestApi needs { sql.Db, store.Place, std.sys.Clock, rp
         if !comm.is_hex(group.group_key, 32) { fail store.refused("group_key: 32 hex digits") }
         if group.members.len() > 200 { fail store.refused("a group has at most 200 members") }
         for m in group.members { if !comm.is_hex(m.router_key, 64) { fail store.refused("members: a router_key is 64 hex digits") }; comm.at_most("members", m.name, 200)? }
+        // A group with signed entries only changes through those.
+        if comm.state_of(group.group_key)? is .Some(_) { fail store.refused("this group has moved on: use group_sync") }
         let inside = group.members.any({ m => m.router_key == me })
         if comm.group_with(group.group_key)? is .Some(old) {
             if old.admin_key != hero { fail store.refused("only who made the group can change it") }
@@ -179,13 +183,14 @@ pub layer GuestApi.Live: GuestApi needs { sql.Db, store.Place, std.sys.Clock, rp
         let _ = g.must_be_accepted()?
         if !inside || !group.members.any({ m => m.router_key == hero }) { return false }
         let _ = store.set(comm.messages.Conversation {
-            contact_sid: .None, group_key: group.group_key.clone(), title: group.title.clone(), admin_key: hero.clone(), members: group.members.clone(), left: false, last_at: comm.at(comm.now()), last_preview: "", last_from: "",
+            contact_sid: .None, group_key: group.group_key.clone(), title: group.title.clone(), admin_key: hero.clone(), admin_keys: [], members: group.members.clone(), left: false, last_at: comm.at(comm.now()), last_preview: "", last_from: "",
             unread: 0, read_at: comm.at(0), their_read_at: comm.at(0), muted: false, pinned: false,
         })?
         true
     }
     fn group_leave(group_key: str) -> bool fails { rpcbin.Fault } {
         let hero = comm.guest()?.hero()?
+        if comm.state_of(group_key)? is .Some(_) { return false }
         let .Some(c) = comm.group_with(group_key)? else { return false }
         let left: Vec<comm.messages.ChatMember> = [m.clone() for m in c.members if m.router_key != hero]
         if left.len() == c.members.len() { return false }

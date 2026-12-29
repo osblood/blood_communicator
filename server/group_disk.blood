@@ -1,0 +1,24 @@
+/// Whether what was written is on the disk. A Hero says that it has something only when a power cut cannot take it
+/// away again: others count on that copy.
+namespace comm
+
+pub service Disk { fn settle() fails { rpcbin.Fault } }
+
+@derive(sql.Row)
+priv struct Checkpoint { busy: i64, log: i64, checkpointed: i64 }
+
+pub layer Disk.Real: Disk needs { sql.Db, std.sys.Clock } {
+    fn settle() fails { rpcbin.Fault } {
+        for _ in 0..40 {
+            // RETURNING goes to the connection that writes: only that one can do this.
+            let s = sql"PRAGMA wal_checkpoint(PASSIVE)".returning_one<Checkpoint>() catch { e => fail store.broken(e) }
+            if s.busy == 0 && s.checkpointed >= s.log { return () }
+            // Somebody reads or writes just now.
+            std.sys.Clock.sleep(std.time.millis(25))
+        }
+        fail rpcbin.Fault { status: 9, code: -32603, text: "the disk is busy: try again" }
+    }
+}
+
+/// For tests, whose database is in memory.
+pub layer Disk.None: Disk { fn settle() fails { rpcbin.Fault } { () } }

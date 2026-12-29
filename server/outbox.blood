@@ -35,7 +35,7 @@ pub fn due() -> Vec<comm.outbox.Sending> needs { sql.Db, store.Place, std.sys.Cl
 pub enum Outcome { Done, Held(str), Refused(str), NotReached(str) }
 
 /// Makes the one call for `s` at the Hero whose `guest` is given. A row that is gone has nothing left to tell.
-pub fn tell(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, comm.guest.GuestApi } {
+pub fn tell(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, std.sys.Clock, comm.guest.GuestApi } {
     try { call(s)?; Outcome.Done } catch {
         rpcbin.Fault { status, code, text, .. } => if status == 8 || status == 9 { Outcome.NotReached(text.clone()) } else {
             match code {
@@ -48,7 +48,7 @@ pub fn tell(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, comm
     }
 }
 
-priv fn call(s: comm.outbox.Sending) needs { sql.Db, store.Place, comm.guest.GuestApi } fails { rpcbin.Fault } {
+priv fn call(s: comm.outbox.Sending) needs { sql.Db, store.Place, std.sys.Clock, comm.guest.GuestApi } fails { rpcbin.Fault } {
     match s.kind {
         .Message => {
             let .Some(m) = store.find<comm.messages.Message>(s.item_sid)? else { return () }
@@ -58,6 +58,10 @@ priv fn call(s: comm.outbox.Sending) needs { sql.Db, store.Place, comm.guest.Gue
         .MessageRead => {
             let .Some(c) = store.find<comm.messages.Conversation>(s.item_sid)? else { return () }
             let _ = comm.guest.GuestApi.message_read(comm.guest.MessageRead { group_key: c.group_key.clone(), up_to: c.read_at })?
+        },
+        .GroupHello => {
+            let .Some(c) = store.find<comm.messages.Conversation>(s.item_sid)? else { return () }
+            if state_of(c.group_key)? is .Some(_) { say_hello(c.group_key, s.router_key)? }
         },
         .Group => {
             let .Some(c) = store.find<comm.messages.Conversation>(s.item_sid)? else { return () }
@@ -117,7 +121,8 @@ pub fn settle(s: comm.outbox.Sending, outcome: Outcome) needs { sql.Db, store.Pl
     let sid = s.sid ?? ""
     let .Some(row) = store.find<comm.outbox.Sending>(sid)? else { return () }
     let time = now()
-    let old = time - row.since.secs > GIVE_UP
+    // Whoever is in a group must hear it, however long they are away.
+    let old = s.kind != .GroupHello && time - row.since.secs > GIVE_UP
     match outcome {
         .Done => { let _ = store.delete<comm.outbox.Sending>(sid)?; return mark(s, .Delivered, "")? },
         .Held(why) => { row.state = if old { .Expired } else { .Held }; row.last_error = why.clone(); row.next_at = at(time + HELD_PAUSE) },
@@ -148,7 +153,7 @@ priv fn mark(s: comm.outbox.Sending, new: comm.messages.MessageState, why: str) 
 
 priv fn mark_mail(s: comm.outbox.Sending, new: comm.messages.MessageState, why: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     let .Some(m) = store.find<comm.mail.Mail>(s.item_sid)? else { return () }
-    let state: comm.mail.DeliveryState = match new { .Delivered | .Received => .Delivered, .Held => .Held, .Refused => .Refused, .Waiting => .Waiting }
+    let state: comm.mail.DeliveryState = match new { .Delivered | .Received => .Delivered, .Held => .Held, .Refused => .Refused, .Waiting | .Safe => .Waiting }
     for i in 0..m.deliveries.len() {
         if m.deliveries[i].router_key == s.router_key {
             if m.deliveries[i].state == state && m.deliveries[i].why == why { return () }
@@ -170,14 +175,14 @@ pub fn deliver() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.ta
     }
 }
 
-priv fn tell_at(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, std.sys.Net, std.tasks.Tasks, Router } {
+priv fn tell_at(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.tasks.Tasks, Router } {
     try { with_timeout(std.time.millis(PATIENCE_MS)) { visit(s)? } } catch {
         std.tasks.Timeout => Outcome.NotReached("the other Hero did not answer in time"),
         rpcbin.Fault { text, .. } => Outcome.NotReached(text.clone()),
     }
 }
 
-priv fn visit(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, std.sys.Net, Router } fails { rpcbin.Fault } {
+priv fn visit(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, Router } fails { rpcbin.Fault } {
     let peer = open_at(s.router_key)?
     defer { close_at(peer) }
     provide { comm.guest.GuestApi.Remote(peer) } { tell(s) }

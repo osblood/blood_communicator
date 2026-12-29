@@ -4,7 +4,7 @@ namespace comm
 pub fn conversation_with(contact_sid: str) -> comm.messages.Conversation needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     let there = store.having<comm.messages.Conversation>([store.word_cell("contact_sid", contact_sid)])?
     if there.len() > 0 { return there[0].clone() }
-    store.put(comm.messages.Conversation { contact_sid: .Some(contact_sid.clone()), group_key: "", title: "", admin_key: "", members: [], left: false, last_from: "", last_at: at(0), last_preview: "", unread: 0, read_at: at(0), their_read_at: at(0), muted: false, pinned: false })?
+    store.put(comm.messages.Conversation { contact_sid: .Some(contact_sid.clone()), group_key: "", title: "", admin_key: "", admin_keys: [], members: [], left: false, last_from: "", last_at: at(0), last_preview: "", unread: 0, read_at: at(0), their_read_at: at(0), muted: false, pinned: false })?
 }
 
 pub fn group_with(group_key: str) -> Option<comm.messages.Conversation> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
@@ -27,11 +27,11 @@ pub fn name_in(members: Vec<comm.messages.ChatMember>, key: str) -> str needs { 
     "Hero ${key[0..16]}"
 }
 
-/// The conversation in which the caller may write: a group with both of us in it, or the one with that contact.
+/// The conversation in which the caller may write: an old group with both of us in it, or the one with that contact.
 pub fn conversation_of_guest(g: Guest, group_key: str) -> comm.messages.Conversation needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     if group_key.len() == 0 { return conversation_with(g.must_be_accepted()?.sid ?? "")? }
     let hero = g.hero()?
-    if !g.is_blocked() && group_with(group_key)? is .Some(c) && !c.left && c.members.any({ m => m.router_key == hero }) { return c }
+    if !g.is_blocked() && state_of(group_key)? is .None && group_with(group_key)? is .Some(c) && !c.left && c.members.any({ m => m.router_key == hero }) { return c }
     fail rpcbin.declared(0, "you are not in this group here", .Some(std.json.encode(comm.guest.NotAccepted { asked: false })))
 }
 

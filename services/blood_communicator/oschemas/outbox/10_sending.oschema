@@ -1,9 +1,9 @@
 # blood_communicator.outbox — what other Heroes must still hear
 
 # The method of `guest` that is called there: message=message_put, message_read, group=group_put, group_leave, mail=mail_put, invite=invite_put, invite_withdraw, invite_reply
-SendingKind = "message" | "message_read" | "group" | "group_leave" | "mail" | "invite" | "invite_withdraw" | "invite_reply"
+SendingKind = "message" | "message_read" | "group" | "group_leave" | "mail" | "invite" | "invite_withdraw" | "invite_reply" | "group_hello"
 
-# waiting=not reached yet; held=they did not let us in yet; both are tried again, for 7 days
+# waiting=not reached yet; held=they did not let us in yet; both are tried again, for 7 days; a group_hello for as long as it takes
 SendingState = "waiting" | "held" | "refused" | "expired"
 
 # Sending [rootobject]
