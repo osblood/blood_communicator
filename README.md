@@ -66,15 +66,17 @@ of the Hero.** On each of the two:
 
 1. **To call:** the other Hero is a remote of our router (`remoting.remote_router_set`). Else the outbox says *this router
    knows no Hero ...*.
-2. **To be called:** a grant for the key of the other, on `guest` and nothing else:
+2. **To be called:** one grant for every key, `*`, on the methods of `guest` and nothing else. The router takes no wildcard
+   there, so each method is named; a new method of `guest` is closed for others until it is added:
 
 ```
-access_grant_set {"data": {"subject": "<their router key>", "admin": false,
-                           "access": [{"service": "blood_communicator", "domain": "guest", "method": "*"}]}}
+access_grant_set {"data": {"subject": "*", "admin": false, "access": [{"service": "blood_communicator", "domain": "guest",
+  "method": "visitor_whoami,contact_ask,card_get,calendar_list,busy_list,event_list,slot_list,event_book,booking_cancel,contact_list,message_put,message_read,group_hello,group_sync,group_put,group_leave,mail_put,invite_put,invite_withdraw,invite_reply"}]}}
 ```
 
-A key has one grant: one that is there already gets a rule more, and keeps its `sid`. Without a grant for `*`, a stranger
-cannot ask to be let in. Then, in the window: *People*, a name and the key, *Ask*; the other presses *Accept*.
+There is one such grant on a router: when it is there already, give it a rule more and keep its `sid`. A stranger then can
+ask to be let in, and little else: see the table above. Then, in the window: *People*, a name and the key, *Ask*; the
+other presses *Accept*.
 
 Both routers must be from 28 December 2026 (hero_router `41681f8b`) or later: those ask a service itself what it can do.
 An older one looks for it on the build farm, does not find a service in Blood there, and answers `unknown_method`.
