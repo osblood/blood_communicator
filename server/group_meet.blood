@@ -227,7 +227,7 @@ priv fn has_our_own(s: comm.groups.GroupState, me: str) -> bool {
 /// does not have yet.
 priv fn after_meeting(group_key: str, complete: bool, before: Vec<comm.groups.Head>) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     let s = need_state(group_key)?
-    show_group(group_key)?
+    if !same_heads(before, heads_now(s)) { show_group(group_key)? }
     for t in s.tips { for n in number_in(before, t.author) + 1..t.number + 1 { if stored(group_key, t.author, n)? is .Some(x) { show_entry(group_key, x.entry)? } } }
     let me = our_key()?
     if s.unsure && complete && has_our_own(s, me) { s.unsure = false; let _ = store.set(s)? }
@@ -427,12 +427,16 @@ pub fn whom(s: comm.groups.GroupState, f: Fold, me: str, off: Vec<str>, dice: u6
     .Some(all[dice % all.len()].clone())
 }
 
-/// When the next meeting in this group is. `went`: the last one was held. `nobody`: there was nobody left to ask.
-pub fn plan_next(group_key: str, went: bool, nobody: bool) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+/// How a meeting went. `Nobody`: there was nobody left to ask.
+@derive(Copy, std.Eq)
+pub enum Meeting { Held, Failed, Nobody }
+
+/// When the next meeting in this group is, after one that went like this.
+pub fn plan_next(group_key: str, last: Meeting) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     let .Some(s) = state_of(group_key)? else { return () }
     let f = fold_of(group_key)?
     let me = our_key()?
-    if went && s.news > 0 { s.news -= 1 }
+    if last == .Held && s.news > 0 { s.news -= 1 }
     // We are out: once some of the others know it, there is nothing left to do but to wait for a new hello.
     if s.out || (f.members.len() > 0 && !f.is_in(me)) {
         if s.out || s.news == 0 { if is_erased(group_key)? { return forget_group(group_key)? } }
@@ -441,7 +445,7 @@ pub fn plan_next(group_key: str, went: bool, nobody: bool) needs { sql.Db, store
         return ()
     }
     let eager = s.unsure || f.members.any({ m => m.key != me && !is_level(s, f, m.key) })
-    let pause = if nobody { EAGER } else if s.news > 0 || s.unsure { 0 } else if eager { EAGER } else { CALM }
+    let pause = if last == .Nobody { EAGER } else if s.news > 0 || s.unsure { 0 } else if eager { EAGER } else { CALM }
     s.next_at = at(now() + pause)
     let _ = store.set(s)?
 }
@@ -468,14 +472,14 @@ priv fn meet_all(mut off: Vec<(str, i64)>) needs { sql.Db, store.Place, std.sys.
     for s in groups_due()? {
         let dice = dice()
         let resting: Vec<str> = [x.0.clone() for x in off]
-        let .Some(hero) = whom(s, fold_of(s.group_key)?, our_key()?, resting, dice) else { plan_next(s.group_key, false, true)?; continue }
+        let .Some(hero) = whom(s, fold_of(s.group_key)?, our_key()?, resting, dice) else { plan_next(s.group_key, .Nobody)?; continue }
         let went = try { with_timeout(std.time.millis(5 * PATIENCE_MS)) { meet_at(s.group_key, hero)? }; true } catch {
             std.tasks.Timeout => false,
             // It answered, but does not want us, or does not know us yet.
             rpcbin.Fault { .. } => false,
         }
         if !went { off.push((hero.clone(), now() + OFF_FOR)) }
-        plan_next(s.group_key, went, false)?
+        plan_next(s.group_key, if went { .Held } else { .Failed })?
         Pulse.beat()
     }
 }

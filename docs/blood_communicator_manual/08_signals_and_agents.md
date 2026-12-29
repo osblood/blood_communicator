@@ -1,6 +1,6 @@
 # Signals and Agents
 
-**A proposal of 29 December 2026. Nothing of this chapter is built.**
+**A proposal of 29 December 2026. The entries are built (chapter 7), with the kinds `chat.text`, `chat.edit`, `chat.delete` and those of `group`. The rest of this chapter is not, and the windows do not show signals yet.**
 
 **A group carries more than talk. Everything that happens in it is an entry too, also what people do not normally see. Programs and agents read the same entries.**
 
@@ -15,7 +15,6 @@ So a signal is as reliable as a message: it uses the same way, and nobody misses
 | `group.member` | somebody came, left or was taken out | small line |
 | `group.admin` | a new administrator | small line |
 | `group.name` | another name | small line |
-| `group.offer` | there is another group, and you may join | with a button |
 | `calendar.event` | an event for all of the group, new or changed | card with Yes, Maybe, No |
 | `calendar.answer` | who comes | on the card |
 | `contact.card` | a contact, to add | card |
@@ -25,7 +24,7 @@ So a signal is as reliable as a message: it uses the same way, and nobody misses
 - **Hidden means: not shown, never secret.** *Show signals* in the menu of a chat shows them all, for you alone.
 - **Each kind says itself in one line of text.** So a Hero that does not know the kind yet still keeps it, passes it on, and can show that line.
 - **A signal tells, it does not command.** Your Hero decides what to do with it. An event of the group stands in your calendar as an invitation, until you answer.
-- What counts for the group is the list of members. `group.member` and `group.admin` are made from it by each Hero, so nobody can write a false one.
+- What counts for the group is the list of members. An entry that changes it only counts when an administrator signed it, so nobody can write a false one.
 
 ## Agents
 

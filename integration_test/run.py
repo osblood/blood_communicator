@@ -192,7 +192,22 @@ def steps():
     must(len(waiting) == 1 and waiting[0]["attempts"] > 0 and waiting[0]["state"] == "waiting", f"outbox: {waiting}")
     print(f"   after {waiting[0]['attempts']} try: {waiting[0]['last_error']}")
 
-    print("6. it stops by itself, and its rows are there after it")
+    print("6. a group: who is in it gets all of it, and nobody else does")
+    group = own("messages/group_new", req={"title": "test_ club", "contact_sids": [contact["sid"]]})
+    said = own("messages/message_send", req={"contact_sid": "", "conversation_sid": group["sid"], "text": "hello club"})
+    must(said["state"] == "waiting", f"nobody has it yet: {said}")
+    none = varint(0)
+    has = packed(member=text(ANN), version=varint(1), heads=none, read_at=when(0), signature=text(""))
+    sync = lambda who: guest(who, "group_sync", packed(group_key=text(group["group_key"]), sign_key=text("ab" * 32), mine=has, has=none, entries=none, proof=none))
+    status, got = sync(ann)
+    must(status == 0 and b"hello club" in got and b"group.made" in got, f"a member does not get it: {status} {got[:300]!r}")
+    must(sync(eve)[0] == 1, "a stranger gets the group")
+    states = own("groups/member_states", conversation_sid=group["sid"])
+    must([(m["admin"], m["heard"]) for m in states] == [(True, True), (False, False)], f"members: {states}")
+    must(refused("groups/stored_entry_set", data={}), "stored_entry_set is open")
+    must(any(s["kind"] == "group_hello" for s in own("outbox/sending_open")), "no hello waits for the new member")
+
+    print("7. it stops by itself, and its rows are there after it")
     proc("service", "stop", NAME)
     for _ in range(300):
         if not OURS.exists():
@@ -202,7 +217,7 @@ def steps():
     proc("service", "start", NAME)
     for _ in range(200):
         try:
-            if len(own("messages/conversation_inbox")) == 1:
+            if len(own("messages/conversation_inbox")) == 2 and own("messages/message_search", text="hello club")[0]["entry"].endswith("/3"):
                 break
         except (OSError, ValueError, RuntimeError):
             pass
