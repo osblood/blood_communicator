@@ -89,7 +89,27 @@ fn Draft.req(d: Draft) -> comm_client.mail.MailDraftReq {
 pub enum Back { Nothing, Unsend { sid: str }, Move { keys: Vec<str>, inbox: bool } }
 
 /// The line below, about what was just done.
-pub struct Snack { pub no: u64, pub text: str, pub back: Back }
+pub struct Snack {
+    pub no: u64,
+    pub text: str,
+    pub back: Back,
+    /// When it goes away, on the clock of `std.perf.now_ns`. 0=it was not shown yet.
+    pub until: u64 = 0,
+}
+
+/// Ends the bar at the bottom in its time. A sent mail leaves after five seconds, and then there is nothing to undo.
+pub fn State.snack_over(mut s: State, now: u64) -> bool {
+    let .Some(sn) = s.snack else { return false }
+    if sn.until == 0 {
+        let shown = sn.clone()
+        shown.until = now + if sn.back is .Unsend(_) { 5000000000 } else { 7000000000 }
+        s.snack = .Some(shown)
+        return false
+    }
+    if now < sn.until { return false }
+    s.snack = .None
+    true
+}
 
 pub struct State {
     pub t: hero.theme.Theme
@@ -163,7 +183,6 @@ fn State.leave_thread(mut s: State) {
 fn State.say(mut s: State, text: str, move back: Back, mut cmds: ui.Cmds<Msg>) {
     let no = s.next()
     s.snack = .Some(Snack { no, text: text.clone(), back })
-    cmds.after(std.time.millis(6000), .SnackEnd(no))
 }
 
 /// Takes in what the server said.
@@ -472,4 +491,12 @@ test "a quote is what comes after who wrote it, and a subject gets one Re:" {
     assert split_quote("Yes!\n\nOn Mon 4 Jan 2027, 10:00, Ann wrote:\n> Lunch?") == ("Yes!", "On Mon 4 Jan 2027, 10:00, Ann wrote:\n> Lunch?")
     assert split_quote("On time\n") == ("On time", "")
     assert again("Re:", "Lunch") == "Re: Lunch" && again("Re:", "RE: Lunch") == "RE: Lunch"
+}
+
+test "the bar at the bottom goes away in its time" {
+    let s = State.new(false)
+    assert !s.snack_over(10)
+    s.snack = .Some(Snack { no: 1, text: "Message sent", back: .Unsend("0001") })
+    assert !s.snack_over(10) && !s.snack_over(5000000009) && s.snack.is_some()
+    assert s.snack_over(5000000010) && s.snack.is_none()
 }

@@ -112,7 +112,8 @@ priv fn State.chat_line(s: State, mut v: ui.View<Msg>, i: u64, c: comm_client.me
     let quiet = if on { hero.core.mix_oklab(t.accent, white, 0.75) } else { t.muted }
     let style = v.style(ui.Style { bg: .Some(hero.ink(if on { t.accent } else { t.surface })), hover_bg: .Some(hero.ink(if on { t.accent } else { t.background_secondary() })) })
     v.row_at("chat", i, ui.Box { h: .Fixed(68.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style }) { mut v =>
-        hero.avatar(mut v, "face", title, t, hero.Avatar { size: 50.0, color: link.color_of(title) })
+        // The chosen row is blue: a blue face would be gone in it.
+        hero.avatar(mut v, "face", title, t, hero.Avatar { size: 50.0, color: if on && link.color_of(title) == .Accent { .Default } else { link.color_of(title) } })
         v.col("two", ui.Box { gap: 5.0 }) { mut v =>
             v.row("first", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
                 if c.group_key.len() > 0 { hero.hero_icon(mut v, "group", .Users, 14.0, if on { white } else { t.foreground }, "") }
@@ -185,7 +186,8 @@ priv fn State.bubble(s: State, mut v: ui.View<Msg>, i: u64, m: comm_client.messa
     let t = s.t
     let sid = (m.sid ?? "").clone()
     let group = c.group_key.len() > 0
-    let hovered = v.hover_within(v.id_at("message", i))
+    // Its actions show under the pointer, or after a click.
+    let hovered = v.hover_within(v.id_at("message", i)) || s.picked == sid
     let most = std.num.min(width * 0.66, 520.0)
     let font = plain(14.0, ui.FACE_REGULAR)
     let text = if m.deleted { "Message deleted" } else { m.text.clone() }
@@ -223,6 +225,8 @@ priv fn State.bubble(s: State, mut v: ui.View<Msg>, i: u64, m: comm_client.messa
         }
         if !m.mine && hovered && !m.deleted { s.message_tools(mut v, sid, false) }
     }
+    v.describe(0, "Message ${if m.mine { "of yours" } else { "from ${who_said(s, m, c)}" }}")
+    v.on_click(.Pick(sid))
 }
 
 priv fn who_said(s: State, m: comm_client.messages.Message, c: comm_client.messages.Conversation) -> str { if m.from_name.len() > 0 { m.from_name.clone() } else { s.title(c) } }

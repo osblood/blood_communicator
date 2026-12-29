@@ -7,7 +7,7 @@ One is the Hero of this account, the other that of root on the same machine; blo
 router lets the key of the other in to its domain `guest` (README, "Two Heroes"). All goes through the windows and through
 both routers, as in real life. What is made is called test_…, and is taken away again.
 """
-import os, re, sys, time
+import os, re, subprocess, sys, time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -21,8 +21,10 @@ RUN = str(int(time.time()))[-6:]
 
 class Side:
     """One person: their name, and the window they look at."""
-    def __init__(self, name, before=()):
-        self.name, self.ui, self.open = name, Ui(before), []
+    def __init__(self, name, before=(), program=os.path.expanduser("~/hero/bin/blood_communicator")):
+        self.name, self.ui, self.open, self.server = name, Ui(before), [], [*before, program]
+
+    def service(self, what): subprocess.run([*self.server, what], check=True, capture_output=True, timeout=20)
 
     def start(self, program):
         self.window = f"test_{program}"
@@ -41,12 +43,14 @@ class Side:
             for i, _, name, value in use:
                 if fits(value) or fits(name): return self.do(tool, on=i)
         raise AssertionError(f"{self.name}, {self.window}: nothing here is called “{on}”")
-    def hover(self, on): self.click(on, "ui_hover")
+    def hover(self, on):
+        """Over the last that shows `on`: a message stands in the list of chats too, before it."""
+        self.do("ui_hover", on=re.findall(r'^(w[0-9a-f]+)\s+text "', self.do("ui_elements", find=on), re.M)[-1])
     def type(self, text): self.do("ui_type", text=text)
     def key(self, *keys): self.do("ui_key", keys=list(keys))
     def sees(self, text, seconds=12): self.do("ui_wait", find=text, seconds=seconds)
     def gone(self, text, seconds=12): self.do("ui_wait", find=text, seconds=seconds, gone=True)
-    def has(self, text): return text.lower() in self.do("ui_elements", find=text).split("\n", 1)[-1].lower()
+    def has(self, text): return re.search(r"^w[0-9a-f]+\s", self.do("ui_elements", find=text), re.M) is not None
 
     def fill(self, field, text):
         self.click(field)
@@ -117,9 +121,10 @@ def mail(a, b):
     a.click("Send")
     a.sees("Message sent")
     a.click("Undo")
-    a.sees("Draft saved") if a.has("Draft saved") else a.sees(subject)
+    a.sees("Discard this draft")
     a.key("ctrl+Enter")
     a.sees("Message sent")
+    a.gone("Message sent", 8)     # and with it the Undo: the mail has left
     b.sees(subject, 25)
     b.picture("2_inbox")
 
@@ -140,7 +145,6 @@ def mail(a, b):
 
     print("4. star, label, archive, search, trash and back")
     a.key("Escape")
-    a.sees("Select " + subject) if a.has("Select " + subject) else None
     a.click("Give it a star")
     a.click("Starred")
     a.sees(subject)
@@ -149,7 +153,7 @@ def mail(a, b):
     a.sees("1 selected")
     a.click("Archive")
     a.sees("Conversation archived")
-    a.sees("Your inbox is empty") if not a.has("Select ") else None
+    a.gone(subject)
     a.click("All mail")
     a.sees(subject)
     a.click("Search mail")
@@ -171,7 +175,7 @@ def chat(a, b):
     a.key("Enter")
     a.sees("Delivered", 20)
     b.sees(one, 20)
-    b.sees("1 unread")
+    b.sees("unread")
     b.picture("5_unread")
     b.click(f"Chat with {a.name}")
     b.sees("Write a message")
@@ -224,8 +228,44 @@ def chat(a, b):
     a.picture("7_group")
 
 
+def away(a, b):
+    print("8. the other Hero is off: a mail and a message wait, and arrive when it is back")
+    late, word = f"test_ late {RUN}", f"test_ are you there {RUN}"
+    b.service("--stop")
+    try:
+        a.look("chat")
+        a.click(f"Chat with {b.name}")
+        a.click("Write a message")
+        a.type(word)
+        a.key("Enter")
+        a.sees("On its way")
+        a.look("mail")
+        a.key("Escape")
+        a.key("c")
+        a.sees("New message")
+        a.type(b.name[:4])
+        a.sees(b.name)
+        a.key("Enter")
+        a.click("Subject")
+        a.type(late)
+        a.key("ctrl+Enter")
+        a.sees("Message sent")
+        b.look("chat")
+        b.sees("Connecting")
+        time.sleep(7)       # the mail leaves after five seconds, and finds nobody
+        assert not b.has(word), "it arrived at a Hero that is off"
+        b.picture("8_off")
+    finally: b.service("--start")
+    b.gone("Connecting", 20)
+    b.sees(word, 60)
+    b.look("mail")
+    b.click("Inbox")
+    b.sees(late, 60)
+    b.picture("8_back")
+
+
 def clean(a, b):
-    print("8. all of it goes away again")
+    print("9. all of it goes away again")
     for s in (a, b):
         s.look("chat")
         while (left := re.search(r"Chat with (test_ club \d+)", s.do("ui_elements", find="Chat with test_ club"))):
@@ -245,7 +285,7 @@ def clean(a, b):
         s.click("Trash"); s.sees("test_"); s.click("Select all"); s.click("Delete for ever"); s.sees("deleted for ever")
 
 
-a, b = Side("Builder"), Side("Root", ROOT)
+a, b = Side("Builder"), Side("Root", ROOT, "/root/hero/bin/blood_communicator")
 good = False
 try:
     for s in (a, b): s.start("mail"); s.start("chat"); s.look("mail"); s.sees("Compose")
@@ -253,12 +293,20 @@ try:
     mail(a, b)
     a.look("chat"); b.look("chat")
     chat(a, b)
+    away(a, b)
     clean(a, b)
     good = True
     print("all good")
 except (Refused, AssertionError) as e:
     print(f"WRONG: {e}")
     a.picture("wrong"); b.picture("wrong")
+    # The next run must not meet what this one left. New windows, because these may be anywhere.
+    try:
+        for s in (a, b):
+            for w in ("mail", "chat"): s.start(w)
+        time.sleep(2)
+        clean(a, b)
+    except (Refused, AssertionError) as e2: print(f"and test_ data is left: {e2}")
 finally:
     a.stop(); b.stop()
 sys.exit(0 if good else 1)

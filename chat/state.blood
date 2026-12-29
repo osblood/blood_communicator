@@ -24,6 +24,7 @@ pub enum Msg {
     Members
     MemberOut { key: str }
     LeaveGroup
+    Pick(str)
     Erase
     GroupForm
     GroupTitle { text: str }
@@ -58,6 +59,8 @@ pub struct State {
     pub doing: Doing = .New
     /// What was typed in each chat and not sent, until the window closes.
     pub kept: Map<str, str>
+    /// The message whose actions show, after a click on it.
+    pub picked: str = ""
     /// Go to the last message.
     pub fall: bool = false
     pub menu: bool = false
@@ -192,6 +195,7 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Members => { s.members = !s.members; s.menu = false; s.group_who = [] },
         .MemberOut(key) => s.asks.push(.GroupEdit(comm_client.messages.GroupEditReq { conversation_sid: s.sid.clone(), title: "", add_contact_sids: [], remove_keys: [key.clone()] })),
         .LeaveGroup => { s.asks.push(.GroupLeave(s.sid.clone())); s.menu = false; s.members = false },
+        .Pick(sid) => s.picked = if s.picked == sid { "" } else { sid.clone() },
         .Erase => { s.asks.push(.ChatErase(s.sid.clone())); let _ = s.kept.insert(s.sid.clone(), ""); s.text = hero.TextAreaState.new(""); s.open("") },
         .GroupForm => { s.group = !s.group; s.group_title = ""; s.group_who = [] },
         .GroupTitle(text) => s.group_title = text.clone(),

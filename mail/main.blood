@@ -33,6 +33,7 @@ priv fn with_calls(mut s: State, asks: std.sync.Channel<link.Ask>, news: std.syn
                 let new = false
                 while news.try_recv() is .Ok(g) { s.take(g); new = true }
                 for a in move std.mem.take(mut s.asks) { let _ = asks.send(a) }
+                if s.snack_over(std.perf.now_ns()) { new = true }
                 ui_debug.Turn { changed: new }
             })
         // What was still being written is kept.
