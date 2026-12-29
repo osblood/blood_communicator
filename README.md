@@ -2,7 +2,8 @@
 
 Contacts, calendar, mail and messages of one person, and what others may do with them. Written in Blood.
 
-With two programs for people: **`blood_mail`, which works like Gmail, and `blood_chat`, which works like Telegram.**
+With four programs for people: **`hmail` works like Gmail, `hcal` like Google Calendar, `hcontacts` like Google Contacts, and
+`hchat` like Telegram.**
 
 It does what `hero_communicator` does, in another way. **There are no custom messages between Heroes.** A Hero calls a
 method of the other Hero, in the binary protocol, with types from the schema:
@@ -78,20 +79,25 @@ member must be a remote of the others, with a grant.
 
 ## The windows
 
-Made with [BloodHeroUI](https://porabuild.com/bloodheroui) 0.2.0. That version does not compile with Blood 0.0.26, so this repo
-stays on 0.0.25 until there is a newer one. They call the server of this Hero through hero_router,
+Made with [BloodHeroUI](https://porabuild.com/bloodheroui), from `blood_lib`. They call the server of this Hero through hero_router,
 and know within a second when something changed (`outbox.change_count`).
 
-| | `blood_mail` | `blood_chat` |
+| | `hmail` | `hchat` |
 |---|---|---|
 | What | inbox, starred, sent, drafts, all mail, spam, trash, labels; threads, reply, reply all, forward, cc and bcc; a draft saves itself; Undo for five seconds after sending | contacts and groups; ticks for delivered and read; answer, change, delete for everyone; pin, mute, search, drafts |
 | Keys | `c` write, `j` `k` move, `o` or Enter open, `x` select, `e` archive, `#` delete, `!` spam, `u` back, `r` `a` `f` answer, Ctrl+Enter send | Enter send, Shift+Enter new line, Up change the last one, Escape leave |
 | Search | `from:` `to:` `subject:` `label:` `in:trash` `is:unread` `is:starred`, words, `"two words"` | names, and what was said |
 
+| | `hcal` | `hcontacts` |
+|---|---|---|
+| What | day, week, month and a list; a press or a pull on the hours makes an event, and pulling one moves it or its end; repeating, whole days, guests, private, free; invitations with Yes, Maybe, No; several calendars with a color | list with a star and labels (the groups of the contract), all details, notes; let in, ask or block the Hero of a contact; trash with Undo |
+| Keys | `c` new, `d` `w` `m` `a` the page, `t` today, `j` `k` further and back, `e` change, Ctrl+Enter save | `c` new, `e` change, `#` delete, Escape back, Ctrl+Enter save |
+| Search | title, place, text and guests, three months back and nine ahead | name, work, city, email, phone, notes |
+
 | Package | What |
 |---|---|
-| `mail/`, `chat/` | one window each: `state.blood` what a click does, `view.blood` how it looks |
-| `link/` | what they share: the calls, in a task beside the window, and the panel *People* |
+| `mail/`, `chat/`, `calendar/`, `contacts/` | one window each: `state.blood` what a click does, `view.blood` how it looks |
+| `link/` | what they share: the calls, in a task beside the window, the panel *People*, and the local time with its summer time |
 | `client/` | the contract as a client, made from `server/gen` |
 
 ## Work on it
@@ -101,8 +107,9 @@ make build
 make check              # schema, lint and unit tests
 make test-integration   # a service of its own under hero_proc, called as another Hero
 make run                # installs it and starts it
-make install-windows    # blood_mail and blood_chat, into ~/hero/bin
-make test-windows       # two people on two Heroes use both: this account, and root of the same machine
+make install            # the server and the four windows, into ~/hero/bin
+make test-windows       # hcal and hcontacts are used, against the service that runs here
+make test-two-heroes    # two people on two Heroes use hmail and hchat: this account, and root of the same machine
 ```
 
 | File in `server/` | What |
@@ -120,7 +127,9 @@ make test-windows       # two people on two Heroes use both: this account, and r
 - **Only between Heroes.** `mail` does not reach an address on the internet.
 - Between two real Heroes it was used on one machine. Not over the network between two.
 - No files with a mail or a message, no formatted text, no reactions, no "is typing", no notification outside the window.
-- The calendar has no window yet.
+- `hcal`: a repeating event is changed as a whole series, or ended from one day on. One single time of it cannot be moved or
+  deleted: the contract has no exceptions. When others may book, and the calendars of others, are in the contract and not in the window.
+- `hcontacts`: no import, no pictures, no search for doubles.
 - From `hero_communicator`: channels, internet mail, Telegram and WhatsApp, notes, tasks, import of contacts and calendars,
   search by ledger name.
 - Mail and chat read all rows at each change. That is fast for thousands, and was not measured for more.

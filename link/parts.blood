@@ -1,0 +1,90 @@
+/// Parts that the windows of the calendar and the contacts share.
+namespace link
+
+/// A round button with only a picture.
+pub fn tool<Msg>(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName, t: hero.theme.Theme, move msg: Msg) {
+    hero.button(mut v, key, name, t, hero.Button { variant: .Ghost, size: .Sm, icon: .Some(icon), icon_only: true }, move msg)
+}
+
+/// A field without a frame. The hint shows when it is empty.
+pub fn bare_field<Msg>(mut v: ui.View<Msg>, key: str, hint: str, value: str, size: f32, t: hero.theme.Theme, send: |move str| -> Msg) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(hero.ink(if value.len() == 0 { t.field_placeholder } else { t.foreground })), caret_ink: .Some(hero.ink(t.foreground)), font: ui.Font.sized(size, ui.FACE_REGULAR), pad: ui.Insets.xy(0.0, 4.0) })
+    v.field(key, hint, value, ui.FieldSpec { w: .Fill, h: .Fixed(if size > 16.0 { 40.0 } else { 32.0 }), style }, send)
+}
+
+/// The same on a soft ground, for in a form.
+pub fn soft_field<Msg>(mut v: ui.View<Msg>, key: str, hint: str, value: str, width: ui.Sizing, wrong: bool, t: hero.theme.Theme, send: |move str| -> Msg) {
+    let style = v.style(ui.Style { radius: 10.0, bg: .Some(hero.ink(t.fill_hover)), border_w: 1.0, border: .Some(if wrong { hero.ink(t.danger) } else { ui.Color.clear() }), color: .Some(hero.ink(if value.len() == 0 { t.field_placeholder } else { t.foreground })), caret_ink: .Some(hero.ink(t.foreground)), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(12.0, 6.0) })
+    v.field(key, hint, value, ui.FieldSpec { w: width, h: .Fixed(36.0), style }, send)
+}
+
+/// Ctrl+Enter or Cmd+Enter in the field that was just drawn. A field keeps the keys for itself, so each one needs it.
+pub fn on_send<Msg: std.Clone>(mut v: ui.View<Msg>, move msg: Msg) { for m in [ui.Mods { ctrl: true }, ui.Mods { cmd: true }] { v.on_key(.Enter, m, msg.clone()) } }
+
+/// A line of the bar on the left.
+@derive(Copy)
+pub struct Line { pub icon: hero.theme.IconName, pub tint: hero.core.RgbaColor, pub count: u64 = 0, pub on: bool = false }
+
+pub fn side_line<Msg>(mut v: ui.View<Msg>, kind: str, at: u64, name: str, line: Line, t: hero.theme.Theme, move msg: Msg) {
+    let ink = if line.on { t.soft_foreground(.Accent) } else { line.tint }
+    let style = v.style(ui.Style { radius: 16.0, bg: if line.on { .Some(hero.ink(t.soft(.Accent, false))) } else { .Some(ui.Color.clear()) }, hover_bg: .Some(hero.ink(if line.on { t.soft(.Accent, true) } else { t.background_tertiary() })) })
+    v.row_at(kind, at, ui.Box { h: .Fixed(32.0), gap: 14.0, align: .Center, pad: ui.Insets { left: 12.0, right: 12.0 }, style }) { mut v =>
+        hero.hero_icon(mut v, "icon", line.icon, 17.0, ink, "")
+        let font = ui.Font.sized(14.0, if line.on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+        let text = fit(mut v, name, font, 130.0)
+        hero.text(mut v, "name", text, t, hero.Text { size: 14.0, face: font.face, color: .Some(if line.on { ink } else { t.foreground }) })
+        v.spacer("space", .Fill, .Hug)
+        if line.count > 0 { hero.text(mut v, "count", "${line.count}", t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, color: .Some(if line.on { ink } else { t.foreground }) }) }
+    }
+    v.describe(0, name)
+    v.on_click(move msg)
+}
+
+/// The search field above the page. `go`: what Enter does, `none`: what empties it.
+pub fn search_bar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, hint: str, value: str, width: f32, t: hero.theme.Theme, move go: Msg, move none: Msg, send: |move str| -> Msg) {
+    v.row("find", ui.Box { w: .Fixed(width), h: .Fixed(44.0), align: .Center, gap: 10.0, pad: ui.Insets { left: 16.0, right: 8.0 }, style: v.style(ui.Style { radius: 22.0, bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
+        hero.hero_icon(mut v, "icon", .Search, 18.0, t.muted, "")
+        bare_field(mut v, "edit", hint, value, 15.0, t, send)
+        v.on_key(.Enter, ui.Mods {}, go.clone())
+        v.on_key(.Escape, ui.Mods {}, none.clone())
+        if value.len() > 0 { tool(mut v, "clear", "Clear the search", .X, t, none.clone()) }
+    }
+}
+
+/// The bar at the bottom about what was just done. `T`: what takes it back.
+pub struct Snack<T> {
+    pub text: str
+    pub back: Option<T> = .None
+    /// When it goes away, on the clock of `std.perf.now_ns`. 0=it was not shown yet.
+    pub until: u64 = 0
+}
+
+/// Whether its seven seconds are over. The first time it is asked they begin.
+pub fn Snack.over<T>(mut s: Snack<T>, now: u64) -> bool {
+    if s.until == 0 { s.until = now + 7000000000; return false }
+    now >= s.until
+}
+
+pub fn snack_line<Msg>(mut v: ui.View<Msg>, text: str, can_undo: bool, t: hero.theme.Theme, move undo: Msg, move close: Msg) {
+    v.col("snack", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 24.0, bottom: 24.0 } }) { mut v =>
+        let dark = hero.core.RgbaColor { r: 0.13, g: 0.13, b: 0.14, a: 1.0 }
+        let light = hero.core.RgbaColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+        v.row("line", ui.Box { w: .Hug, h: .Fixed(46.0), align: .Center, gap: 16.0, pad: ui.Insets { left: 18.0, right: 14.0 }, style: v.style(ui.Style { bg: .Some(hero.ink(dark)), radius: 8.0, shadow_blur: 16.0, shadow_dy: 3.0, shadow_alpha: 0.3 }) }) { mut v =>
+            let line = fit(mut v, text, ui.Font.sized(14.0, ui.FACE_REGULAR), 720.0)
+            hero.text(mut v, "text", line, t, hero.Text { size: 14.0, color: .Some(light) })
+            if can_undo {
+                v.row("undo", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => hero.text(mut v, "word", "Undo", t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD, color: .Some(hero.core.RgbaColor { r: 0.54, g: 0.71, b: 0.97, a: 1.0 }) }) }
+                v.describe(0, "Undo")
+                v.on_click(move undo)
+            }
+            v.row("off", ui.Box { w: .Fixed(24.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v => hero.hero_icon(mut v, "x", .X, 15.0, light, "") }
+            v.describe(0, "Close")
+            v.on_click(move close)
+        }
+    }
+}
+
+test "a snack stays seven seconds" {
+    let s = Snack<u8> { text: "Saved" }
+    assert !s.over(10) && !s.over(7000000009) && s.over(7000000010)
+}

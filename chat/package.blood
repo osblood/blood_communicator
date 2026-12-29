@@ -1,4 +1,4 @@
-/// `blood_chat`: the messages of this Hero in a window.
+/// `hchat`: the messages of this Hero in a window.
 Package {
     name: "chat_app"
     entry: "chat_app.main"

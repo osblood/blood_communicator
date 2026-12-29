@@ -1,0 +1,754 @@
+/// How it looks: the bar on the left, and the days as hours, as a month or as a list.
+namespace calendar_app
+
+pub const SIDE: f32 = 256.0
+priv const EDGE: f32 = 16.0
+/// How high an hour is, and how wide the hours stand on the left.
+pub const HOUR: f32 = 48.0
+priv const GUTTER: f32 = 60.0
+/// A line of a whole day, or of a month.
+priv const LINE: f32 = 22.0
+
+priv fn root() -> ui.Id { ui.key("root") }
+priv fn form_body() -> ui.Id { root().child("form").child("place").child("panel").child("body") }
+pub fn title_field() -> ui.Id { form_body().child("title") }
+pub fn guest_field() -> ui.Id { form_body().child("guest").child("typed") }
+
+pub fn calendar_field() -> ui.Id { root().child("calendar_form").child("place").child("panel").child("name") }
+
+priv fn plain(size: f32, face: u8) -> ui.Font { ui.Font.sized(size, face) }
+priv fn white() -> hero.core.RgbaColor { hero.core.RgbaColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+priv fn minutes(m: i64) -> f32 { m.to_f32() * HOUR / 60.0 }
+
+pub fn State.draw(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    let back = v.style(ui.Style { bg: .Some(hero.ink(t.background_secondary())) })
+    v.stack("root", ui.Box { h: .Fill, style: back }) { mut v =>
+        v.row("all", ui.Box { h: .Fill }) { mut v =>
+            s.side(mut v)
+            v.col("main", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { top: 12.0, right: EDGE, bottom: 12.0 } }) { mut v =>
+                s.top(mut v)
+                let card = v.style(ui.Style { bg: .Some(hero.ink(t.surface)), radius: 16.0, clip_children: true })
+                v.col("card", ui.Box { h: .Fill, style: card }) { mut v =>
+                    if s.day == 0 { s.waiting(mut v) } else {
+                        match s.page { .Day | .Week => s.hours(mut v), .Month => s.month(mut v), .Schedule | .Search => s.list(mut v) }
+                    }
+                }
+            }
+        }
+        if s.item(s.open) is .Some(i) { s.detail(mut v, i) }
+        if s.form is .Some(f) { s.sheet(mut v, f) }
+        if s.calendar_form is .Some(f) { s.calendar_sheet(mut v, f) }
+        link.people_panel(mut v, s.people, t) { move m => .People(move m) }
+        if s.snack is .Some(sn) { link.snack_line(mut v, sn.text, sn.back.is_some(), t, .Undo, .SnackEnd) }
+        s.keys(mut v)
+    }
+}
+
+priv fn State.waiting(s: State, mut v: ui.View<Msg>) {
+    v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        if s.why.len() == 0 { hero.spinner(mut v, "spin", "Loading", s.t, .Accent, 28.0) } else { hero.text(mut v, "why", "The communicator does not answer: ${s.why}", s.t, hero.Text { muted: true }) }
+    }
+}
+
+/// The keys of Google Calendar. While somebody types in a field, the field has them.
+priv fn State.keys(s: State, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    if s.form.is_some() { for m in [ui.Mods { ctrl: true }, ui.Mods { cmd: true }] { v.key(.Enter, m, .Save) }; return }
+    if s.people.open || s.calendar_form.is_some() { return }
+    if s.open.len() > 0 { v.key(.Char('e'), none, .Edit); v.key(.Delete, none, .Delete); v.key(.Backspace, none, .Delete); return }
+    v.key(.Char('d'), none, .Page(.Day))
+    v.key(.Char('1'), none, .Page(.Day))
+    v.key(.Char('w'), none, .Page(.Week))
+    v.key(.Char('2'), none, .Page(.Week))
+    v.key(.Char('m'), none, .Page(.Month))
+    v.key(.Char('3'), none, .Page(.Month))
+    v.key(.Char('a'), none, .Page(.Schedule))
+    v.key(.Char('4'), none, .Page(.Schedule))
+    v.key(.Char('j'), none, .Turn(true))
+    v.key(.Char('n'), none, .Turn(true))
+    v.key(.Char('k'), none, .Turn(false))
+    v.key(.Char('p'), none, .Turn(false))
+    v.key(.Right, none, .Turn(true))
+    v.key(.Left, none, .Turn(false))
+    v.key(.Char('t'), none, .Today)
+    v.key(.Char('c'), none, .New)
+}
+
+priv fn State.side(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 2.0, pad: ui.Insets { top: 14.0, left: 12.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+        v.row("name", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 8.0, bottom: 12.0 } }) { mut v =>
+            hero.hero_icon(mut v, "logo", .CalendarDays, 24.0, t.accent, "")
+            hero.heading(mut v, "title", "Calendar", t, .H4)
+        }
+        v.row("write", ui.Box { pad: ui.Insets { bottom: 12.0 } }) { mut v => hero.button(mut v, "create", "Create", t, hero.Button { size: .Lg, radius: .Lg, icon: .Some(.Plus) }, .New) }
+        s.small_month(mut v, "mini", s.mini, s.day, t.background_secondary(), .MiniTurn(false), .MiniTurn(true)) { d => .Day(d) }
+        v.scroll("lists", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { top: 10.0 } }) { mut v =>
+            let waiting = [i.clone() for i in s.invites if i.status == .Invited && i.end_time.secs >= s.now.secs]
+            if waiting.len() > 0 {
+                hero.text(mut v, "asked", "Invitations", t, hero.Text { size: 13.0, face: ui.FACE_MEDIUM })
+                for i in 0..waiting.len() { s.invitation(mut v, i, waiting[i]) }
+            }
+            v.row("mine", ui.Box { align: .Center, pad: ui.Insets { left: 8.0, top: 6.0 } }) { mut v =>
+                hero.text(mut v, "word", "My calendars", t, hero.Text { size: 13.0, face: ui.FACE_MEDIUM })
+                v.spacer("space", .Fill, .Hug)
+                link.tool(mut v, "add", "New calendar", .Plus, t, .CalendarNew)
+            }
+            for i in 0..s.calendars.len() { let c = s.calendars[i].clone(); let sid = (c.sid ?? "").clone(); s.calendar_line(mut v, i, c.name, s.color_of(sid), sid) }
+            s.calendar_line(mut v, 1000, "Invitations", INVITE_COLOR, INVITES)
+        }
+        link.side_line(mut v, "own", 0, "People", link.Line { icon: .Users, tint: t.foreground, count: s.people.requests.len() }, t, .People(.Open))
+        link.side_line(mut v, "own", 1, if t.is_dark() { "Light" } else { "Dark" }, link.Line { icon: .SunMoon, tint: t.foreground }, t, .Dark)
+    }
+}
+
+/// A calendar in the bar: whether it is shown, and a pencil when the mouse is over it.
+priv fn State.calendar_line(s: State, mut v: ui.View<Msg>, at: u64, name: str, color: str, sid: str) {
+    let t = s.t
+    let hovered = v.hover_within(v.id_at("calendar", at))
+    let on = !s.hidden.contains(sid)
+    v.row_at("calendar", at, ui.Box { h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { radius: 16.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_tertiary())) }) }) { mut v =>
+        v.row("show", ui.Box { h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets { left: 10.0 } }) { mut v =>
+            hero.hero_icon(mut v, "icon", if on { .SquareCheck } else { .Square }, 18.0, link.hex(color), "")
+            let text = link.fit(mut v, name, plain(14.0, ui.FACE_REGULAR), 140.0)
+            hero.text(mut v, "name", text, t, hero.Text { size: 14.0 })
+        }
+        v.describe(0, if on { "Hide $name" } else { "Show $name" })
+        v.on_click(.Hide(sid.clone()))
+        if hovered && sid != INVITES { link.tool(mut v, "edit", "Change $name", .Pencil, t, .CalendarEdit(sid.clone())) }
+    }
+}
+
+priv fn State.invitation(s: State, mut v: ui.View<Msg>, at: u64, i: comm_client.calendar.Invite) {
+    let t = s.t
+    let sid = (i.sid ?? "").clone()
+    v.col_at("invitation", at, ui.Box { gap: 2.0, pad: ui.Insets.all(10.0), style: v.style(ui.Style { radius: 12.0, bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
+        let day = if i.is_all_day { link.down(i.start_time.secs, 86400) } else { s.zone.day(i.start_time.secs) }
+        let when = "${link.day_short(day, s.today())}${if i.is_all_day { "" } else { ", ${link.clock(s.zone.minute(i.start_time.secs))}" }}"
+        v.col("what", ui.Box { gap: 1.0 }) { mut v =>
+            let title = link.fit(mut v, if i.title.len() > 0 { i.title.clone() } else { "(No title)" }, plain(14.0, ui.FACE_SEMIBOLD), 190.0)
+            hero.text(mut v, "title", title, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD })
+            hero.text(mut v, "when", when, t, hero.Text { size: 12.0, muted: true })
+        }
+        v.describe(0, "Go to the day of ${i.title}")
+        v.on_click(.Day(day))
+        v.row("answer", ui.Box { gap: 4.0 }) { mut v => answers(mut v, sid, .Invited, t) }
+    }
+}
+
+priv fn answers(mut v: ui.View<Msg>, sid: str, now: comm_client.calendar.AttendanceStatus, t: hero.theme.Theme) {
+    let all: Vec<(comm_client.calendar.AttendanceStatus, str)> = [(.Accepted, "Yes"), (.Tentative, "Maybe"), (.Declined, "No")]
+    for a in all { hero.button(mut v, a.1, a.1, t, hero.Button { size: .Sm, variant: if a.0 == now { .Primary } else { .Secondary } }, .Answer { sid: sid.clone(), status: a.0 }) }
+}
+
+/// A month of which a day can be picked.
+priv fn State.small_month(s: State, mut v: ui.View<Msg>, key: str, month: i64, picked: i64, ground: hero.core.RgbaColor, move back: Msg, move further: Msg, send: (i64) -> Msg) {
+    let t = s.t
+    let d = link.date_of(month)
+    v.col(key, ui.Box { w: .Fixed(224.0), gap: 0.0 }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(32.0), align: .Center, pad: ui.Insets { left: 10.0 } }) { mut v =>
+            hero.text(mut v, "month", "${std.time.month_long(d.month)} ${d.year}", t, hero.Text { size: 13.0, face: ui.FACE_SEMIBOLD })
+            v.spacer("space", .Fill, .Hug)
+            link.tool(mut v, "back", "Month before", .ChevronLeft, t, move back)
+            link.tool(mut v, "on", "Month after", .ChevronRight, t, move further)
+        }
+        v.row("names", ui.Box { h: .Fixed(22.0) }) { mut v =>
+            for i in 0..7u64 { v.row_at("name", i, ui.Box { w: .Fixed(32.0), h: .Fill, align: .Center, justify: .Center }) { mut v => hero.text(mut v, "word", link.weekday_name(i.to_i64() + 4)[0..1], t, hero.Text { size: 11.0, muted: true }) } }
+        }
+        let first = month - link.weekday(month)
+        for w in 0..6u64 {
+            v.row_at("week", w, ui.Box { h: .Fixed(28.0) }) { mut v =>
+                for i in 0..7u64 {
+                    let day = first + (w * 7 + i).to_i64()
+                    let (today, on) = (day == s.today(), day == picked)
+                    let bg = if today { t.accent } else if on { t.soft(.Accent, false) } else { ground }
+                    let ink = if today { t.accent_foreground } else if on { t.soft_foreground(.Accent) } else if link.date_of(day).month != d.month { t.muted } else { t.foreground }
+                    v.row_at("day", i, ui.Box { w: .Fixed(32.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.row("dot", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 13.0, bg: .Some(hero.ink(bg)), hover_bg: .Some(hero.ink(if today { t.accent } else { t.soft(.Accent, true) })) }) }) { mut v =>
+                            hero.text(mut v, "no", "${link.date_of(day).day.to_i64()}", t, hero.Text { size: 12.0, face: if today || on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, color: .Some(ink) })
+                        }
+                        v.describe(0, "Pick ${link.day_short(day, s.today())}")
+                        v.on_click(send(day))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What is shown, the way to other days, the search and the pages.
+priv fn State.top(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    v.row("top", ui.Box { h: .Fixed(44.0), gap: 6.0, align: .Center }) { mut v =>
+        hero.button(mut v, "today", "Today", t, hero.Button { variant: .Outline, size: .Sm }, .Today)
+        link.tool(mut v, "back", "Back", .ChevronLeft, t, .Turn(false))
+        link.tool(mut v, "on", "Further", .ChevronRight, t, .Turn(true))
+        hero.text(mut v, "what", s.heading(), t, hero.Text { size: 20.0 })
+        v.spacer("space", .Fill, .Hug)
+        if !s.online { hero.chip(mut v, "offline", "Not connected", t, hero.Chip { color: .Warning }) }
+        link.search_bar(mut v, "Search events", s.search, std.f32.min(300.0, v.width() - 930.0), t, .SearchGo, .Search("")) { move x => .Search(move x) }
+        let pages: Vec<(Page, str)> = [(.Day, "Day"), (.Week, "Week"), (.Month, "Month"), (.Schedule, "Schedule")]
+        v.row("pages", ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, pad: ui.Insets.all(3.0), style: v.style(ui.Style { radius: 18.0, bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
+            for p in pages {
+                let on = s.page == p.0
+                v.row(p.1, ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { radius: 15.0, bg: .Some(if on { hero.ink(t.soft(.Accent, false)) } else { ui.Color.clear() }), hover_bg: .Some(hero.ink(t.soft(.Accent, true))) }) }) { mut v =>
+                    hero.text(mut v, "word", p.1, t, hero.Text { size: 13.0, face: ui.FACE_MEDIUM, color: .Some(if on { t.soft_foreground(.Accent) } else { t.foreground }) })
+                }
+                v.describe(0, "Show ${p.1}")
+                v.on_click(.Page(p.0))
+            }
+        }
+        let name = if s.people.name.len() > 0 { s.people.name.clone() } else { "?" }
+        hero.avatar(mut v, "me", name, t, hero.Avatar { size: 36.0, color: link.color_of(name) })
+        v.on_click(.People(.Open))
+    }
+}
+
+priv fn State.heading(s: State) -> str {
+    if s.day == 0 { return "" }
+    if s.page == .Search { return "Search" }
+    let (day, n) = s.days()
+    let d = link.date_of(s.day)
+    if s.page == .Day { return "${d.day.to_i64()} ${std.time.month_long(d.month)} ${d.year}" }
+    if s.page == .Month { return "${std.time.month_long(d.month)} ${d.year}" }
+    let (a, b) = (link.date_of(day), link.date_of(day + n - 1))
+    if a.month == b.month { return "${std.time.month_long(a.month)} ${a.year}" }
+    if a.year == b.year { return "${std.time.month_short(a.month)} – ${std.time.month_short(b.month)} ${a.year}" }
+    "${std.time.month_short(a.month)} ${a.year} – ${std.time.month_short(b.month)} ${b.year}"
+}
+
+/// A day or a week as hours.
+priv fn State.hours(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    let (first, n) = s.days()
+    let wide = std.f32.floor((v.width() - SIDE - EDGE - GUTTER - 8.0) / n.to_f32())
+    v.row("heads", ui.Box { h: .Fixed(68.0), pad: ui.Insets { left: GUTTER } }) { mut v =>
+        for i in 0..n.to_u64() {
+            let day = first + i.to_i64()
+            let today = day == s.today()
+            v.col_at("head", i, ui.Box { w: .Fixed(wide), h: .Fill, align: .Center, justify: .Center, gap: 1.0 }) { mut v =>
+                hero.text(mut v, "name", std.text.upper(link.weekday_name(day)[0..3]), t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, color: .Some(if today { t.accent } else { t.muted }) })
+                v.row("dot", ui.Box { w: .Fixed(38.0), h: .Fixed(38.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 19.0, bg: .Some(if today { hero.ink(t.accent) } else { ui.Color.clear() }) }) }) { mut v =>
+                    hero.text(mut v, "no", "${link.date_of(day).day.to_i64()}", t, hero.Text { size: 22.0, color: .Some(if today { t.accent_foreground } else { t.foreground }) })
+                }
+            }
+            v.describe(0, "Show ${link.day_short(day, s.today())}")
+            v.on_click(.DayPage(day))
+        }
+    }
+    s.whole_days(mut v, first, n, wide)
+    hero.separator(mut v, "line", .Horizontal, t)
+    // Another key for a day than for a week: each begins at the top, and `fall` brings it to the morning.
+    v.scroll(if n == 1 { "day" } else { "week" }, ui.Box { h: .Fill }) { mut v =>
+        v.row("grid", ui.Box { h: .Fixed(HOUR * 24.0) }) { mut v =>
+            v.col("clock", ui.Box { w: .Fixed(GUTTER), h: .Fill }) { mut v =>
+                // Each hour stands beside its line, so the first one is not named.
+                v.spacer("first", .Hug, .Fixed(HOUR - 6.0))
+                for h in 1..24u64 { v.row_at("hour", h, ui.Box { h: .Fixed(HOUR), justify: .End, pad: ui.Insets { right: 8.0 } }) { mut v => hero.text(mut v, "word", link.clock(h.to_i64() * 60), t, hero.Text { size: 11.0, muted: true, line_height: 12.0 }) } }
+            }
+            for i in 0..n.to_u64() { s.day_column(mut v, i, first + i.to_i64(), first, n, wide) }
+        }
+    }
+}
+
+/// The events of whole days, above the hours.
+priv fn State.whole_days(s: State, mut v: ui.View<Msg>, first: i64, n: i64, wide: f32) {
+    let t = s.t
+    let all = [i.clone() for i in s.items if i.is_wide() && i.last >= first && i.first < first + n]
+    let lanes = stacked([(i.first, i.last) for i in all])
+    let most: u64 = 1
+    for l in lanes { if l + 1 > most { most = l + 1 } }
+    if most > 6 { most = 6 }
+    v.stack("whole", ui.Box { h: .Fixed(most.to_f32() * LINE + 6.0) }) { mut v =>
+        v.row("days", ui.Box { h: .Fill, pad: ui.Insets { left: GUTTER } }) { mut v =>
+            for i in 0..n.to_u64() {
+                let day = first + i.to_i64()
+                v.row_at("day", i, ui.Box { w: .Fixed(wide), h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_secondary())) }) }) { mut v => v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.divider(false))) }) }) }
+                v.describe(0, "New whole day on ${link.day_short(day, s.today())}")
+                v.on_click(.NewDay(day))
+            }
+        }
+        for k in 0..all.len() { if lanes[k] < most { s.bar(mut v, k, all[k], first, n, wide, GUTTER, lanes[k].to_f32() * LINE + 2.0) } }
+    }
+}
+
+/// An event that is a bar over days: `first` is the day on the left, at `left`.
+priv fn State.bar(s: State, mut v: ui.View<Msg>, at: u64, i: Item, first: i64, n: i64, wide: f32, left: f32, top: f32) {
+    let t = s.t
+    let a = std.num.max(i.first, first)
+    let b = std.num.min(i.last, first + n - 1)
+    let w = (b - a + 1).to_f32() * wide - 6.0
+    v.col_at("bar", at, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left + (a - first).to_f32() * wide + 2.0, top } }) { mut v =>
+        let (style, ink) = s.paint(mut v, i, 5.0)
+        v.row("chip", ui.Box { w: .Fixed(w), h: .Fixed(LINE - 2.0), align: .Center, gap: 5.0, pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+            let text = link.fit(mut v, if i.all_day { i.name() } else { "${link.clock(i.from)} ${i.name()}" }, plain(12.0, ui.FACE_MEDIUM), w - 16.0)
+            hero.text(mut v, "name", text, t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, color: .Some(ink) })
+        }
+        v.describe(0, s.spoken(i))
+        v.on_click(.Open(i.id.clone()))
+    }
+}
+
+/// The ground of an event, and the color of the text on it. What is over is softer; what is not answered is an outline.
+priv fn State.paint(s: State, mut v: ui.View<Msg>, i: Item, radius: f32) -> (ui.StyleId, hero.core.RgbaColor) {
+    let t = s.t
+    let color = link.hex(i.color)
+    let strong = if t.is_dark() { hero.core.mix_oklab(color, white(), 0.35) } else { color }
+    if i.is_open() { return (v.style(ui.Style { radius, bg: .Some(hero.ink(t.surface)), hover_bg: .Some(hero.ink(t.background_tertiary())), border_w: 1.5, border: .Some(hero.ink(color)) }), strong) }
+    let over = i.end < s.now.secs
+    let bg = if over { hero.core.mix_oklab(t.surface, color, 0.3) } else { color }
+    (v.style(ui.Style { radius, clip_children: true, bg: .Some(hero.ink(bg)), hover_bg: .Some(hero.ink(hero.core.mix_oklab(bg, t.foreground, 0.12))), border_w: 1.0, border: .Some(hero.ink(t.surface)) }), if over { hero.core.mix_oklab(t.foreground, color, 0.3) } else { white() })
+}
+
+priv fn State.when(s: State, i: Item) -> str {
+    let today = s.today()
+    let a = link.day_short(i.first, today)
+    if i.all_day { return if i.first == i.last { a } else { "$a – ${link.day_short(i.last, today)}" } }
+    let end = link.clock(i.to)
+    if i.first == i.last { if i.start == i.end { "$a, ${link.clock(i.from)}" } else { "$a, ${link.clock(i.from)} – $end" } } else { "$a, ${link.clock(i.from)} – ${link.day_short(i.last, today)}, $end" }
+}
+
+priv fn State.spoken(s: State, i: Item) -> str { "${i.name()}, ${s.when(i)}" }
+
+/// A day with its hours: a press and a pull make an event, and one that is there can be pulled to another time.
+priv fn State.day_column(s: State, mut v: ui.View<Msg>, at: u64, day: i64, first: i64, n: i64, wide: f32) {
+    let t = s.t
+    let mine = [i.clone() for i in s.items if !i.is_wide() && i.first <= day && i.last >= day]
+    let blocks: Vec<(i64, i64)> = []
+    for i in mine {
+        let a: i64 = if i.first == day { i.from } else { 0 }
+        let b: i64 = if i.last == day { i.to } else { 1440 }
+        blocks.push((a, if b < a + 20 { a + 20 } else { b }))
+    }
+    // In the order of the day: one that began yesterday comes first.
+    let lanes = side_by_side(blocks)
+    v.stack_at("column", at, ui.Box { w: .Fixed(wide), h: .Fill }) { mut v =>
+        v.rect("slot", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.describe(0, "Hours of ${link.day_short(day, s.today())}")
+        v.on_drag { ev => .Some(Msg.Slot { day, kind: ev.kind, a: (ev.start_y - ev.rect.y) * 60.0 / HOUR, b: (ev.y - ev.rect.y) * 60.0 / HOUR }) }
+        v.col("lines", ui.Box { h: .Fill }) { mut v =>
+            v.decorative()
+            for h in 0..24u64 { v.col_at("hour", h, ui.Box { h: .Fixed(HOUR) }) { mut v => if h > 0 { v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.divider(false))) }) }) } } }
+        }
+        v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.divider(false))) }) })
+        for k in 0..mine.len() { s.block(mut v, k, mine[k], day, blocks[k], lanes[k], wide) }
+        if s.ghost is .Some(g) && g.0 == day { s.shade(mut v, "ghost", g.1, g.2, "", t.accent, wide) }
+        if s.drag is .Some(d) && s.item(d.id) is .Some(i) {
+            // An event over midnight is drawn on its first day.
+            let to = i.from + (i.end - i.start) / 60
+            if d.end_only { if i.first == day { s.shade(mut v, "pulled", i.from, std.num.max(i.from + 15, to + d.minutes), i.name(), link.hex(i.color), wide) } }
+            else if i.first + d.days == day { s.shade(mut v, "pulled", i.from + d.minutes, to + d.minutes, i.name(), link.hex(i.color), wide) }
+        }
+        if day == s.today() {
+            let m = s.zone.minute(s.now.secs)
+            v.col("now", ui.Box { h: .Hug, pad: ui.Insets { top: minutes(m) - 5.0 } }) { mut v =>
+                v.decorative()
+                v.row("line", ui.Box { h: .Fixed(10.0), align: .Center }) { mut v =>
+                    v.rect("dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: v.style(ui.Style { radius: 5.0, bg: .Some(hero.ink(t.danger)) }) })
+                    v.rect("rule", ui.Box { h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(hero.ink(t.danger)) }) })
+                }
+            }
+        }
+    }
+}
+
+/// Where an event is about to be.
+priv fn State.shade(s: State, mut v: ui.View<Msg>, key: str, from: i64, to: i64, name: str, color: hero.core.RgbaColor, wide: f32) {
+    let (a, b) = (std.num.clamp(from, 0, 1425), std.num.clamp(to, 15, 1440))
+    v.col(key, ui.Box { h: .Hug, pad: ui.Insets { left: 2.0, top: minutes(a) } }) { mut v =>
+        v.decorative()
+        v.col("shade", ui.Box { w: .Fixed(wide - 10.0), h: .Fixed(std.f32.max(18.0, minutes(b - a))), pad: ui.Insets.xy(8.0, 3.0), style: v.style(ui.Style { radius: 6.0, clip_children: true, bg: .Some(hero.ink(color)), shadow_blur: 12.0, shadow_dy: 3.0, shadow_alpha: 0.3 }) }) { mut v =>
+            hero.text(mut v, "text", std.text.trim("$name ${link.clock(from)} – ${link.clock(to)}"), s.t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, color: .Some(white()), line_height: 15.0 })
+        }
+    }
+}
+
+/// An event between the hours.
+priv fn State.block(s: State, mut v: ui.View<Msg>, at: u64, i: Item, day: i64, span: (i64, i64), lane: (u64, u64), wide: f32) {
+    let t = s.t
+    let room = wide - 8.0
+    let one = room / lane.1.to_f32()
+    let w = one - 1.0
+    let h = std.f32.max(18.0, minutes(span.1 - span.0) - 1.0)
+    let pulled = if s.drag is .Some(d) { d.id == i.id } else { false }
+    v.col_at("event", at, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 2.0 + one * lane.0.to_f32(), top: minutes(span.0) }, style: v.style(ui.Style { opacity: if pulled { 0.4 } else { 1.0 } }) }) { mut v =>
+        let (style, ink) = s.paint(mut v, i, 6.0)
+        let own = i.event.is_some()
+        v.stack("chip", ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
+            v.col("text", ui.Box { h: .Fill, pad: ui.Insets { left: 7.0, right: 4.0, top: if h < 24.0 { 1.0 } else { 3.0 } } }) { mut v =>
+                let bold = plain(12.0, ui.FACE_SEMIBOLD)
+                let hours = if i.start == i.end { link.clock(i.from) } else { "${link.clock(i.from)} – ${link.clock(i.to)}" }
+                if h < 36.0 {
+                    let line = link.fit(mut v, "${i.name()}, ${link.clock(i.from)}", bold, w - 12.0)
+                    hero.text(mut v, "name", line, t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, color: .Some(ink), line_height: 15.0 })
+                } else {
+                    let line = link.fit(mut v, i.name(), bold, w - 12.0)
+                    hero.text(mut v, "name", line, t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, color: .Some(ink), line_height: 15.0 })
+                    let time = link.fit(mut v, hours, plain(11.0, ui.FACE_REGULAR), w - 12.0)
+                    hero.text(mut v, "hours", time, t, hero.Text { size: 11.0, color: .Some(ink), line_height: 14.0 })
+                    if h > 52.0 && i.place.len() > 0 { let place = link.fit(mut v, i.place, plain(11.0, ui.FACE_REGULAR), w - 12.0); hero.text(mut v, "place", place, t, hero.Text { size: 11.0, color: .Some(ink), line_height: 14.0 }) }
+                }
+            }
+        }
+        v.describe(0, s.spoken(i))
+        v.on_click(.Open(i.id.clone()))
+        // An invitation has its time from the other Hero. The last points of an event of ours pull its end.
+        if own {
+            let grip = h > 30.0 && i.last == day
+            v.on_drag { ev =>
+                let end_only = grip && ev.start_y > ev.rect.y + ev.rect.h - 8.0
+                let (dx, dy) = (ev.x - ev.start_x, ev.y - ev.start_y)
+                let days = if end_only { 0 } else { std.f32.round(dx / wide).to_i64() }
+                .Some(Msg.Chip { id: i.id.clone(), kind: ev.kind, end_only, days, minutes: quarter(dy * 60.0 / HOUR), still: std.f32.abs(dx) < 5.0 && std.f32.abs(dy) < 5.0 })
+            }
+        }
+    }
+}
+
+/// Six weeks, each with its events in lines.
+priv fn State.month(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    let (first, _) = s.days()
+    let wide = std.f32.floor((v.width() - SIDE - EDGE) / 7.0)
+    let high = std.f32.floor((v.height() - 68.0 - 26.0 - 12.0) / 6.0)
+    let month = link.date_of(s.day).month
+    v.row("names", ui.Box { h: .Fixed(26.0) }) { mut v =>
+        for i in 0..7u64 { v.row_at("name", i, ui.Box { w: .Fixed(wide), h: .Fill, align: .Center, justify: .Center }) { mut v => hero.text(mut v, "word", std.text.upper(link.weekday_name(i.to_i64() + 4)[0..3]), t, hero.Text { size: 11.0, face: ui.FACE_MEDIUM, muted: true }) } }
+    }
+    let rows = std.num.max(1, std.f32.floor((high - 30.0) / LINE).to_i64()).to_u64()
+    for w in 0..6u64 {
+        let monday = first + w.to_i64() * 7
+        let all = [i.clone() for i in s.items if i.last >= monday && i.first < monday + 7]
+        let lanes = stacked([(i.first, i.last) for i in all])
+        // When it does not fit, the last line says how many more there are.
+        let fits = lanes.all({ l => l < rows })
+        let shown = if fits { rows } else { rows - 1 }
+        v.stack_at("week", w, ui.Box { h: .Fixed(high) }) { mut v =>
+            v.row("days", ui.Box { h: .Fill }) { mut v =>
+                for i in 0..7u64 {
+                    let day = monday + i.to_i64()
+                    let d = link.date_of(day)
+                    let today = day == s.today()
+                    let edge = ui.Style { border_w: 0.5, border: .Some(hero.ink(t.divider(false))), bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_secondary())) }
+                    v.col_at("day", i, ui.Box { w: .Fixed(wide), h: .Fill, align: .Center, pad: ui.Insets { top: 3.0 }, style: v.style(edge) }) { mut v =>
+                        let label = if d.day.to_i64() == 1 { "1 ${std.time.month_short(d.month)}" } else { "${d.day.to_i64()}" }
+                        v.row("no", ui.Box { w: if d.day.to_i64() == 1 { .Fixed(48.0) } else { .Fixed(24.0) }, h: .Fixed(24.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 12.0, bg: .Some(if today { hero.ink(t.accent) } else { ui.Color.clear() }) }) }) { mut v =>
+                            hero.text(mut v, "text", label, t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, color: .Some(if today { t.accent_foreground } else if d.month == month { t.foreground } else { t.muted }) })
+                        }
+                        v.describe(0, "Show ${link.day_short(day, s.today())}")
+                        v.on_click(.DayPage(day))
+                    }
+                    v.describe(0, "New event on ${link.day_short(day, s.today())}")
+                    v.on_click(.NewDay(day))
+                }
+            }
+            for k in 0..all.len() {
+                if lanes[k] >= shown { continue }
+                let i = all[k].clone()
+                let top = 29.0 + lanes[k].to_f32() * LINE
+                if i.is_wide() || i.first != i.last { s.bar(mut v, k, i, monday, 7, wide, 0.0, top) } else { s.dotted(mut v, k, i, (i.first - monday).to_f32() * wide + 4.0, top, wide - 10.0) }
+            }
+            if !fits {
+                for d in 0..7u64 {
+                    let day = monday + d.to_i64()
+                    let more: u64 = 0
+                    for k in 0..all.len() { if lanes[k] >= shown && all[k].first <= day && all[k].last >= day { more += 1 } }
+                    if more == 0 { continue }
+                    v.col_at("more", d, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: d.to_f32() * wide + 4.0, top: 29.0 + shown.to_f32() * LINE } }) { mut v =>
+                        v.row("chip", ui.Box { w: .Fixed(wide - 10.0), h: .Fixed(LINE - 2.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_tertiary())) }) }) { mut v => hero.text(mut v, "text", "$more more", t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD }) }
+                        v.describe(0, "$more more on ${link.day_short(day, s.today())}")
+                        v.on_click(.DayPage(day))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An event of some hours in a month: a dot, when, and what.
+priv fn State.dotted(s: State, mut v: ui.View<Msg>, at: u64, i: Item, left: f32, top: f32, w: f32) {
+    let t = s.t
+    v.col_at("bar", at, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top } }) { mut v =>
+        v.row("chip", ui.Box { w: .Fixed(w), h: .Fixed(LINE - 2.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_tertiary())) }) }) { mut v =>
+            dot(mut v, i, t)
+            let text = link.fit(mut v, "${link.clock(i.from)} ${i.name()}", plain(12.0, ui.FACE_REGULAR), w - 28.0)
+            hero.text(mut v, "name", text, t, hero.Text { size: 12.0, muted: i.end < s.now.secs })
+        }
+        v.describe(0, s.spoken(i))
+        v.on_click(.Open(i.id.clone()))
+    }
+}
+
+/// A round in the color of its calendar, open when it is not answered.
+priv fn dot(mut v: ui.View<Msg>, i: Item, t: hero.theme.Theme) {
+    let color = hero.ink(link.hex(i.color))
+    v.rect("dot", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: v.style(ui.Style { radius: 4.5, bg: .Some(if i.is_open() { hero.ink(t.surface) } else { color }), border_w: 1.5, border: .Some(color) }) })
+}
+
+/// The events as a list, by day.
+priv fn State.list(s: State, mut v: ui.View<Msg>) {
+    let t = s.t
+    if s.got is .None { s.waiting(mut v); return }
+    let all = s.listed()
+    if all.len() == 0 {
+        v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+            hero.hero_icon(mut v, "icon", if s.page == .Search { .Search } else { .CalendarDays }, 40.0, t.muted, "")
+            hero.text(mut v, "title", if s.page == .Search { "Nothing was found, three months back and nine ahead" } else { "Nothing in these two months" }, t, hero.Text { size: 16.0, muted: true })
+        }
+        return
+    }
+    let (from, _) = s.days()
+    let width = v.width() - SIDE - EDGE - 480.0
+    v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { top: 8.0, bottom: 16.0 } }) { mut v =>
+        let before: i64 = -1000000
+        for k in 0..all.len() {
+            let i = all[k].clone()
+            let day = std.num.max(i.first, from)
+            let fresh = day != before
+            before = day
+            if fresh && k > 0 { v.row_at("line", k, ui.Box { pad: ui.Insets { left: 16.0, right: 16.0 } }) { mut v => hero.separator(mut v, "rule", .Horizontal, t) } }
+            v.row_at("one", k, ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_secondary())) }) }) { mut v =>
+                v.row("day", ui.Box { w: .Fixed(170.0), align: .Center, gap: 10.0 }) { mut v =>
+                    if fresh {
+                        let today = day == s.today()
+                        v.row("no", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 16.0, bg: .Some(if today { hero.ink(t.accent) } else { ui.Color.clear() }) }) }) { mut v => hero.text(mut v, "text", "${link.date_of(day).day.to_i64()}", t, hero.Text { size: 18.0, color: .Some(if today { t.accent_foreground } else { t.foreground }) }) }
+                        let d = link.date_of(day)
+                        let year = if d.year == link.date_of(s.today()).year { "" } else { " ${d.year}" }
+                        hero.text(mut v, "name", "${std.time.month_short(d.month)}$year, ${link.weekday_name(day)[0..3]}", t, hero.Text { size: 12.0, muted: true })
+                    }
+                }
+                v.row("dot", ui.Box { w: .Fixed(24.0), align: .Center }) { mut v => dot(mut v, i, t) }
+                v.row("when", ui.Box { w: .Fixed(150.0) }) { mut v => hero.text(mut v, "text", if i.all_day { "All day" } else if i.first == i.last { "${link.clock(i.from)} – ${link.clock(i.to)}" } else { "from ${link.clock(i.from)}" }, t, hero.Text { size: 13.0, muted: true }) }
+                let text = link.fit(mut v, if i.place.len() > 0 { "${i.name()} · ${i.place}" } else { i.name() }, plain(14.0, ui.FACE_MEDIUM), width)
+                hero.text(mut v, "name", text, t, hero.Text { size: 14.0, face: ui.FACE_MEDIUM, muted: i.end < s.now.secs })
+            }
+            v.describe(0, s.spoken(i))
+            v.on_click(.Open(i.id.clone()))
+        }
+    }
+}
+
+/// One event: when, where, who, and what can be done with it.
+priv fn State.detail(s: State, mut v: ui.View<Msg>, i: Item) {
+    let t = s.t
+    hero.modal(mut v, "detail", "", t, hero.Panel { width: 460.0, backdrop: .Transparent, gap: 12.0, close_button: false }, .Shut) { mut v =>
+        v.row("tools", ui.Box { h: .Fixed(32.0), align: .Center, gap: 2.0 }) { mut v =>
+            v.rect("color", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: v.style(ui.Style { radius: 4.0, bg: .Some(hero.ink(link.hex(i.color))) }) })
+            v.spacer("space", .Fill, .Hug)
+            if i.event.is_some() { link.tool(mut v, "edit", "Edit event", .Pencil, t, .Edit); link.tool(mut v, "delete", "Delete event", .Trash2, t, .Delete) }
+            link.tool(mut v, "close", "Close", .X, t, .Shut)
+        }
+        hero.text(mut v, "title", i.name(), t, hero.Text { size: 22.0, width: .Fill })
+        fact(mut v, "when", .Clock, s.when(i), t)
+        if i.repeat.len() > 0 {
+            let start = if i.event is .Some(e) { e.start_time.secs } else if i.invite is .Some(w) { w.start_time.secs } else { i.start }
+            let day = if i.all_day { link.down(start, 86400) } else { s.zone.day(start) }
+            let (rep, until) = rep_of(i.repeat, start, day)
+            let end = if until is .Some(u) { ", until ${link.day_short(if i.all_day { link.down(u, 86400) } else { s.zone.day(u) }, s.today())}" } else { "" }
+            fact(mut v, "repeat", .Repeat, if rep == .Other { i.repeat.clone() } else { "${rep_name(rep, day)}$end" }, t)
+        }
+        if i.place.len() > 0 { fact(mut v, "place", .MapPin, i.place, t) }
+        if i.event is .Some(e) {
+            if e.attendees.len() > 0 {
+                let yes: u64 = 0
+                for a in e.attendees { if a.status == .Accepted { yes += 1 } }
+                fact(mut v, "guests", .Users, "${e.attendees.len()} ${if e.attendees.len() == 1 { "guest" } else { "guests" }}, $yes yes", t)
+                for n in 0..e.attendees.len() {
+                    if n == 8 { break }
+                    let a = e.attendees[n].clone()
+                    let (word, color): (str, hero.core.Color) = if a.router_key.len() == 0 { ("Not on a Hero, so not asked", .Default) } else { match a.status { .Accepted => ("Yes", .Success), .Declined => ("No", .Danger), .Tentative => ("Maybe", .Warning), .Invited => ("Not answered", .Default) } }
+                    v.row_at("guest", n, ui.Box { align: .Center, gap: 10.0, pad: ui.Insets { left: 30.0 } }) { mut v =>
+                        hero.avatar(mut v, "face", a.name, t, hero.Avatar { size: 26.0, color: link.color_of(a.name) })
+                        hero.text(mut v, "name", a.name, t, hero.Text { size: 14.0 })
+                        v.spacer("space", .Fill, .Hug)
+                        hero.chip(mut v, "state", word, t, hero.Chip { size: .Sm, color })
+                    }
+                }
+            }
+            for c in s.calendars { if (c.sid ?? "") == e.calendar_sid { fact(mut v, "calendar", .Calendar, c.name, t) } }
+            if e.private { fact(mut v, "private", .Lock, "Private: others only see that you are busy", t) }
+        } else { fact(mut v, "who", .User, "From ${s.organizer(i)}", t) }
+        if i.about.len() > 0 { fact(mut v, "about", .TextAlignStart, i.about, t) }
+        if i.invite is .Some(w) {
+            hero.separator(mut v, "line", .Horizontal, t)
+            v.row("answer", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                hero.text(mut v, "going", "Going?", t, hero.Text { size: 14.0, face: ui.FACE_MEDIUM })
+                v.spacer("space", .Fill, .Hug)
+                answers(mut v, w.sid ?? "", w.status, t)
+            }
+        }
+        if s.sure {
+            hero.separator(mut v, "line", .Horizontal, t)
+            hero.text(mut v, "sure", "This event repeats. What should be deleted?", t, hero.Text { size: 14.0, face: ui.FACE_MEDIUM })
+            v.row("which", ui.Box { gap: 8.0 }) { mut v =>
+                v.spacer("space", .Fill, .Hug)
+                hero.button(mut v, "after", "This and all after it", t, hero.Button { size: .Sm, variant: .Secondary }, .DeleteSome(false))
+                hero.button(mut v, "all", "All of them", t, hero.Button { size: .Sm, color: .Danger }, .DeleteSome(true))
+            }
+        }
+    }
+}
+
+priv fn fact(mut v: ui.View<Msg>, key: str, icon: hero.theme.IconName, text: str, t: hero.theme.Theme) {
+    v.row(key, ui.Box { gap: 14.0 }) { mut v =>
+        v.row("side", ui.Box { w: .Fixed(16.0), h: .Fixed(22.0), align: .Center }) { mut v => hero.hero_icon(mut v, "icon", icon, 16.0, t.muted, "") }
+        hero.text(mut v, "text", text, t, hero.Text { size: 14.0, width: .Fill, line_height: 21.0 })
+    }
+}
+
+/// A button that says what is picked, and opens its menu.
+priv fn pick(mut v: ui.View<Msg>, key: str, name: str, text: str, on: bool, t: hero.theme.Theme, move msg: Msg) {
+    let style = v.style(ui.Style { radius: 10.0, bg: .Some(hero.ink(if on { t.soft(.Accent, false) } else { t.fill_hover })), hover_bg: .Some(hero.ink(t.soft(.Accent, true))) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0), style }) { mut v =>
+        hero.text(mut v, "text", text, t, hero.Text { size: 14.0 })
+        hero.hero_icon(mut v, "down", .ChevronDown, 14.0, t.muted, "")
+    }
+    v.describe(0, "$name: $text")
+    v.on_click(move msg)
+}
+
+/// A line of the form, with its picture on the left.
+priv fn line(mut v: ui.View<Msg>, key: str, icon: hero.theme.IconName, t: hero.theme.Theme, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.row("side", ui.Box { w: .Fixed(22.0), align: .Center }) { mut v => hero.hero_icon(mut v, "icon", icon, 16.0, t.muted, "") }
+        body(mut v)
+    }
+}
+
+/// The form of an event.
+priv fn State.sheet(s: State, mut v: ui.View<Msg>, f: Form) {
+    let t = s.t
+    let today = s.today()
+    let start = link.day_short(f.first, today)
+    hero.modal(mut v, "form", if f.is_new() { "New event" } else if f.event.repeat.len() > 0 { "Change all events of this series" } else { "Change event" }, t, hero.Panel { width: 620.0, dismiss_outside: f.is_new() && f.title.len() == 0 }, .FormClose) { mut v =>
+        v.scroll("body", ui.Box { h: .Fixed(std.f32.min(560.0, v.height() - 190.0)), gap: 10.0 }) { mut v =>
+            link.bare_field(mut v, "title", "Add a title", f.title, 22.0, t) { move x => .Title(move x) }
+            link.on_send(mut v, .Save)
+            v.on_key(.Enter, ui.Mods {}, .Save)
+            hero.separator(mut v, "line", .Horizontal, t)
+            line(mut v, "time", .Clock, t) { mut v =>
+                pick(mut v, "first", "Begins on", start, f.menu == .First, t, .Menu(.First))
+                if !f.all_day {
+                    link.soft_field(mut v, "from", "Begins at", f.from, .Fixed(72.0), minute_of(f.from) is .None, t) { move x => .From(move x) }
+                    link.on_send(mut v, .Save)
+                    v.on_key(.Up, ui.Mods {}, .FromStep(15))
+                    v.on_key(.Down, ui.Mods {}, .FromStep(-15))
+                }
+                hero.text(mut v, "till", "–", t, hero.Text { muted: true })
+                if !f.all_day {
+                    link.soft_field(mut v, "to", "Ends at", f.to, .Fixed(72.0), minute_of(f.to) is .None, t) { move x => .To(move x) }
+                    link.on_send(mut v, .Save)
+                    v.on_key(.Up, ui.Mods {}, .ToStep(15))
+                    v.on_key(.Down, ui.Mods {}, .ToStep(-15))
+                }
+                pick(mut v, "last", "Ends on", link.day_short(f.last, today), f.menu == .Last, t, .Menu(.Last))
+            }
+            if f.menu == .First || f.menu == .Last { s.form_month(mut v, f, if f.menu == .First { f.first } else { f.last }) }
+            line(mut v, "again", .Repeat, t) { mut v =>
+                hero.checkbox(mut v, "all_day", "All day", f.all_day, t, hero.Choice { size: .Sm }, .AllDay)
+                pick(mut v, "repeat", "Repeats", if f.rep == .Other { f.event.repeat.clone() } else { rep_name(f.rep, f.first) }, f.menu == .Repeat, t, .Menu(.Repeat))
+                if f.rep != .Once && f.rep != .Other { pick(mut v, "until", "Until", if f.until is .Some(u) { "until ${link.day_short(u, today)}" } else { "for ever" }, f.menu == .Until, t, .Menu(.Until)) }
+            }
+            if f.menu == .Repeat { menu(mut v, "reps", t) { mut v => for i in 0..REPS.len() { option(mut v, i, rep_name(REPS[i], f.first), f.rep == REPS[i], .None, t, .Repeat(REPS[i])) } } }
+            if f.menu == .Until { s.form_month(mut v, f, f.until ?? 0); v.row("forever", ui.Box { pad: ui.Insets { left: 30.0 } }) { mut v => hero.button(mut v, "button", "For ever", t, hero.Button { size: .Sm, variant: .Secondary }, .Forever) } }
+            line(mut v, "guest", .Users, t) { mut v =>
+                link.soft_field(mut v, "typed", "Add guests from your contacts", f.guest, .Fill, false, t) { move x => .Guest(move x) }
+                link.on_send(mut v, .Save)
+                v.on_key(.Enter, ui.Mods {}, .GuestEnter)
+            }
+            s.guests(mut v, f)
+            line(mut v, "place", .MapPin, t) { mut v => link.soft_field(mut v, "typed", "Add a place or a link", f.place, .Fill, false, t) { move x => .Place(move x) }; link.on_send(mut v, .Save) }
+            let calendar = "Calendar"
+            for c in s.calendars { if (c.sid ?? "") == f.calendar { calendar = c.name.clone() } }
+            line(mut v, "where", .Calendar, t) { mut v =>
+                pick(mut v, "calendar", "In calendar", calendar, f.menu == .Calendar, t, .Menu(.Calendar))
+                v.spacer("gap", .Fixed(8.0), .Hug)
+                hero.checkbox(mut v, "free", "Show me as free", f.free, t, hero.Choice { size: .Sm }, .Free)
+                hero.checkbox(mut v, "private", "Private", f.private, t, hero.Choice { size: .Sm }, .Private)
+            }
+            if f.menu == .Calendar { menu(mut v, "calendars", t) { mut v => for i in 0..s.calendars.len() { let sid = (s.calendars[i].sid ?? "").clone(); option(mut v, i, s.calendars[i].name, sid == f.calendar, .Some(link.hex(s.color_of(sid))), t, .InCalendar(sid.clone())) } } }
+            line(mut v, "about", .TextAlignStart, t) { mut v => hero.text_area(mut v, "typed", "Add a description", f.about, 96.0, t, hero.Input { secondary: true }) { move c => .About(move c) }; link.on_send(mut v, .Save) }
+        }
+        if f.error.len() > 0 { hero.field_error(mut v, "error", f.error, t) }
+        v.row("foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.spacer("space", .Fill, .Hug)
+            hero.button(mut v, "cancel", "Cancel", t, hero.Button { variant: .Tertiary }, .FormClose)
+            hero.button(mut v, "save", "Save", t, hero.Button { pending: f.saving }, .Save)
+        }
+    }
+}
+
+priv fn State.form_month(s: State, mut v: ui.View<Msg>, f: Form, picked: i64) {
+    v.row("month", ui.Box { pad: ui.Insets { left: 30.0 } }) { mut v => s.small_month(mut v, "days", f.month, picked, s.t.overlay, .FormTurn(false), .FormTurn(true)) { d => .PickDay(d) } }
+}
+
+priv fn menu(mut v: ui.View<Msg>, key: str, t: hero.theme.Theme, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { pad: ui.Insets { left: 30.0 } }) { mut v => v.col("list", ui.Box { pad: ui.Insets.all(4.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(hero.ink(t.fill_hover)) }) }, body) }
+}
+
+priv fn option(mut v: ui.View<Msg>, at: u64, name: str, on: bool, color: Option<hero.core.RgbaColor>, t: hero.theme.Theme, move msg: Msg) {
+    v.row_at("option", at, ui.Box { h: .Fixed(32.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.soft(.Accent, true))) }) }) { mut v =>
+        if color is .Some(c) { v.rect("dot", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(hero.ink(c)) }) }) }
+        hero.text(mut v, "name", name, t, hero.Text { size: 14.0 })
+        v.spacer("space", .Fill, .Hug)
+        if on { hero.hero_icon(mut v, "on", .Check, 15.0, t.accent, "") }
+    }
+    v.describe(0, "Choose $name")
+    v.on_click(move msg)
+}
+
+/// Who can be added with what is typed, and who is a guest.
+priv fn State.guests(s: State, mut v: ui.View<Msg>, f: Form) {
+    let t = s.t
+    if std.text.trim(f.guest).len() > 0 {
+        let found = s.guests_like(f)
+        menu(mut v, "found", t) { mut v =>
+            if found.len() == 0 { v.row("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => hero.text(mut v, "text", "No contact with this name", t, hero.Text { size: 13.0, muted: true }) } }
+            for i in 0..found.len() {
+                if i == 5 { break }
+                let c = found[i].clone()
+                v.row_at("one", i, ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.soft(.Accent, true))) }) }) { mut v =>
+                    hero.avatar(mut v, "face", c.display_name, t, hero.Avatar { size: 26.0, color: link.color_of(c.display_name) })
+                    hero.text(mut v, "name", c.display_name, t, hero.Text { size: 14.0 })
+                    if c.router_key.len() == 0 { hero.text(mut v, "not", "not on a Hero", t, hero.Text { size: 12.0, muted: true }) }
+                }
+                v.describe(0, "Invite ${c.display_name}")
+                v.on_click(.GuestPut((c.sid ?? "").clone()))
+            }
+        }
+    }
+    for i in 0..f.guests.len() {
+        let g = f.guests[i].clone()
+        v.row_at("invited", i, ui.Box { h: .Fixed(32.0), align: .Center, gap: 10.0, pad: ui.Insets { left: 30.0 } }) { mut v =>
+            hero.avatar(mut v, "face", g.name, t, hero.Avatar { size: 26.0, color: link.color_of(g.name) })
+            hero.text(mut v, "name", g.name, t, hero.Text { size: 14.0 })
+            if !g.on_hero { hero.text(mut v, "not", "not on a Hero: tell them yourself", t, hero.Text { size: 12.0, muted: true }) }
+            v.spacer("space", .Fill, .Hug)
+            link.tool(mut v, "off", "Take ${g.name} out", .X, t, .GuestDrop(i))
+        }
+    }
+}
+
+priv fn State.calendar_sheet(s: State, mut v: ui.View<Msg>, f: CalendarForm) {
+    let t = s.t
+    let c = f.calendar.clone()
+    hero.modal(mut v, "calendar_form", if c.sid is .None { "New calendar" } else { "Change calendar" }, t, hero.Panel { width: 400.0 }, .CalendarClose) { mut v =>
+        link.soft_field(mut v, "name", "Name of the calendar", c.name, .Fill, false, t) { move x => .CalendarName(move x) }
+        v.on_key(.Enter, ui.Mods {}, .CalendarSave)
+        v.row("colors", ui.Box { gap: 8.0 }) { mut v =>
+            for i in 0..COLORS.len() {
+                v.row_at("color", i, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 15.0, bg: .Some(hero.ink(link.hex(COLORS[i]))) }) }) { mut v => if c.color == COLORS[i] { hero.hero_icon(mut v, "on", .Check, 16.0, white(), "") } }
+                v.describe(0, "Color ${i + 1}")
+                v.on_click(.CalendarColor(COLORS[i].clone()))
+            }
+        }
+        hero.checkbox(mut v, "default", "New events go here", c.is_default, t, hero.Choice { size: .Sm }, .CalendarDefault)
+        v.row("foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            if c.sid.is_some() { link.tool(mut v, "delete", "Delete this calendar", .Trash2, t, .CalendarDelete) }
+            v.spacer("space", .Fill, .Hug)
+            hero.button(mut v, "cancel", "Cancel", t, hero.Button { variant: .Tertiary, size: .Sm }, .CalendarClose)
+            hero.button(mut v, "save", "Save", t, hero.Button { size: .Sm, disabled: std.text.trim(c.name).len() == 0 }, .CalendarSave)
+        }
+    }
+}

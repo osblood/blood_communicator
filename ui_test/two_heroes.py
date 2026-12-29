@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two people on two Heroes write to each other, each in their own windows: blood_mail and blood_chat.
+"""Two people on two Heroes write to each other, each in their own windows: hmail and hchat.
 
     ui_test/two_heroes.py [FOLDER FOR PICTURES]
     ui_test/two_heroes.py --clean                 only takes away what an earlier run left, with the whole chat of the two
@@ -34,7 +34,7 @@ class Side:
         self.window = f"test_{program}"
         try: self.ui("ui_stop", window=self.window)
         except Refused: pass
-        self.ui("ui_start", window=self.window, command=[str(REPO / "target" / f"blood_{program}")])
+        self.ui("ui_start", window=self.window, command=[str(REPO / "target" / f"h{program}")])
         self.open.append(self.window)
 
     def look(self, program): self.window = f"test_{program}"

@@ -1,0 +1,18 @@
+/// `hcal`: the calendar of this Hero in a window.
+Package {
+    name: "calendar_app"
+    entry: "calendar_app.main"
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "hero.core" }
+        Dep { name: "hero.theme" }
+        Dep { name: "hero" }
+        Dep { name: "link" }
+        Dep { name: "comm_client" }
+        Dep { name: "rpcbin" }
+        Dep { name: "command_line" }
+        Dep { name: "ui_debug", allow_ffi: true }
+    ]
+}

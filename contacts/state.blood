@@ -1,0 +1,355 @@
+/// What the window shows, and what each click does. Nothing here waits: it leaves an `Ask`, and `take` gets the answer.
+namespace contacts_app
+
+@derive(Copy, Eq)
+pub enum Shelf { All, Starred, Label, Trash }
+
+/// A field of the form that is one line of text.
+@derive(Copy, Eq)
+pub enum Field { First, Last, Org, Title, City, Country, Birthday, Key, Notes }
+
+pub enum Msg {
+    Go { shelf: Shelf, label: str }
+    Search { text: str }
+    Pick { sid: str }
+    PickAll
+    Open { sid: str }
+    Back
+    Star { sid: str }
+    /// `sid`: "" is all that is picked, or the one that is open.
+    Trash { sid: str }
+    Restore { sid: str }
+    Erase { sid: str }
+    LabelMenu
+    LabelPut { sid: str }
+    Trust { sid: str, on: bool }
+    Ask { sid: str }
+    // the form
+    New
+    Edit { sid: str }
+    FormClose
+    Type { field: Field, text: str }
+    /// `phone`: of the phones, else of the emails.
+    Value { phone: bool, at: u64, text: str }
+    Kind { phone: bool, at: u64, text: str }
+    More { phone: bool }
+    Less { phone: bool, at: u64 }
+    Notes { change: ui.FieldChange }
+    FormLabel { sid: str }
+    Save
+    // labels
+    LabelNew
+    LabelEdit { sid: str }
+    LabelClose
+    LabelName { text: str }
+    LabelSave
+    LabelDelete
+    Undo
+    SnackEnd
+    People { msg: link.PeopleMsg }
+    Dark
+}
+
+/// An email address or a phone number, and what kind it is.
+pub struct Way { pub value: str, pub kind: str }
+
+/// A contact that is being written.
+pub struct Form {
+    pub no: u64
+    /// As it was. Without `sid`: a new one.
+    pub contact: comm_client.contacts.Contact
+    /// By `Field`, but for the notes.
+    pub texts: Vec<str>
+    pub emails: Vec<Way>
+    pub phones: Vec<Way>
+    pub notes: hero.TextAreaState
+    pub labels: Vec<str>
+    pub error: str = ""
+    pub saving: bool = false
+}
+
+pub fn Form.is_new(f: Form) -> bool { f.contact.sid is .None }
+pub fn Form.text(f: Form, field: Field) -> str { f.texts[place(field)].clone() }
+
+priv fn place(f: Field) -> u64 { match f { .First => 0, .Last => 1, .Org => 2, .Title => 3, .City => 4, .Country => 5, .Birthday => 6, .Key => 7, .Notes => 8 } }
+
+pub struct LabelForm { pub group: comm_client.contacts.Group, pub sure: bool = false }
+
+pub struct State {
+    pub t: hero.theme.Theme
+    pub now: link.Now = link.Now {}
+    pub online: bool = false
+    pub why: str = ""
+    pub people: link.People = link.People {}
+    /// Also those in the trash. Nothing: it was not answered yet.
+    pub all: Option<Vec<comm_client.contacts.Contact>> = .None
+    pub labels: Vec<comm_client.contacts.Group> = []
+    pub shelf: Shelf = .All
+    pub label: str = ""
+    pub search: str = ""
+    pub picked: Vec<str> = []
+    pub open: str = ""
+    pub label_menu: bool = false
+    pub form: Option<Form> = .None
+    pub label_form: Option<LabelForm> = .None
+    /// What the Undo in it takes out of the trash.
+    pub snack: Option<link.Snack<Vec<str>>> = .None
+    pub count: u64 = 0
+    pub asks: Vec<link.Ask> = []
+}
+
+pub fn State.new(dark: bool) -> State { State { t: if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() } } }
+
+pub fn State.contact(s: State, sid: str) -> Option<comm_client.contacts.Contact> {
+    if s.all is .Some(all) { for c in all { if (c.sid ?? "") == sid { return .Some(c.clone()) } } }
+    .None
+}
+
+/// The labels of a contact.
+pub fn State.labels_of(s: State, sid: str) -> Vec<comm_client.contacts.Group> { [g.clone() for g in s.labels if g.member_sids.contains(sid)] }
+
+/// How many are on a shelf.
+pub fn State.size(s: State, shelf: Shelf, label: str) -> u64 {
+    let n: u64 = 0
+    if s.all is .Some(all) { for c in all { if s.is_on(c, shelf, label) { n += 1 } } }
+    n
+}
+
+priv fn State.is_on(s: State, c: comm_client.contacts.Contact, shelf: Shelf, label: str) -> bool {
+    if shelf == .Trash { return c.trashed }
+    if c.trashed { return false }
+    match shelf {
+        .Starred => c.is_favorite,
+        .Label => s.labels.any({ g => (g.sid ?? "") == label && g.member_sids.contains(c.sid ?? "") }),
+        _ => true,
+    }
+}
+
+/// What the list shows, by name. A search goes over all but the trash.
+pub fn State.listed(s: State) -> Vec<comm_client.contacts.Contact> {
+    let words: Vec<str> = [std.text.lower(w) for w in s.search.split(" ") if w.len() > 0]
+    let out: Vec<comm_client.contacts.Contact> = []
+    let all = s.all.clone() ?? []
+    for c in all {
+        if words.len() == 0 { if s.is_on(c, s.shelf, s.label) { out.push(c.clone()) }; continue }
+        if c.trashed { continue }
+        let text = "${c.display_name} ${c.org} ${c.title} ${c.city} ${c.ledger_name} ${c.notes}"
+        for e in c.emails { text.push(" ${e.value}") }
+        // A number is found with and without the spaces in it.
+        for p in c.phones { text.push(" ${p.value} ${p.value.replace(" ", "")}") }
+        let text = std.text.lower(text)
+        if words.all({ w => text.contains(w) }) { out.push(c.clone()) }
+    }
+    out.sort_by({ a, b => std.text.lower(a.display_name).cmp(std.text.lower(b.display_name)) })
+    out
+}
+
+/// What a button is about.
+pub fn State.chosen(s: State) -> Vec<str> { if s.open.len() > 0 { [s.open.clone()] } else { s.picked.clone() } }
+
+/// Whether all that is chosen has this label.
+pub fn State.has_label(s: State, sid: str) -> bool {
+    let all = s.chosen()
+    s.labels.any({ g => (g.sid ?? "") == sid && all.all({ c => g.member_sids.contains(c) }) })
+}
+
+fn State.refresh(mut s: State) { s.asks.push(.Book); s.asks.push(.People) }
+fn State.next(mut s: State) -> u64 { s.count += 1; s.count }
+fn State.say(mut s: State, text: str, back: Vec<str>) { s.snack = .Some(link.Snack<Vec<str>> { text: text.clone(), back: if back.len() > 0 { .Some(back.clone()) } else { .None } }) }
+
+/// Ends the bar at the bottom in its time.
+pub fn State.snack_over(mut s: State, now: u64) -> bool {
+    let .Some(was) = s.snack else { return false }
+    let sn = was.clone()
+    if sn.over(now) { s.snack = .None; return true }
+    s.snack = .Some(sn)
+    false
+}
+
+/// Takes in what the server said.
+pub fn State.take(mut s: State, got: link.Got) {
+    match got {
+        .Online => { s.online = true; s.why = "" },
+        .Offline(why) => { s.online = false; s.why = why.clone() },
+        .Changed => s.refresh(),
+        .Clock { now, offset } => s.now = link.Now { secs: now, offset },
+        .People { profile, contacts, requests } => s.people.take(profile, contacts, requests),
+        .Book { contacts, groups } => {
+            s.all = .Some(contacts.clone())
+            s.labels = groups.clone()
+            s.labels.sort_by({ a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) })
+            s.picked = [p.clone() for p in s.picked if s.contact(p).is_some()]
+            if s.open.len() > 0 && s.contact(s.open) is .None { s.open = "" }
+        },
+        .ContactSaved { form, sid } => {
+            s.asks.push(.Book)
+            if s.form is .Some(f) && f.no == form { s.form = .None; s.open = sid.clone(); s.say("Contact saved", []) }
+        },
+        .Trouble { text, compose } => {
+            if compose > 0 && s.form is .Some(f) && f.no == compose { let g = f.clone(); g.saving = false; g.error = text.clone(); s.form = .Some(g) }
+            else { s.say(text, []) }
+        },
+        _ => (),
+    }
+}
+
+fn State.open_form(mut s: State, c: comm_client.contacts.Contact) {
+    let no = s.next()
+    // One that asked to be let in has only the name it gave.
+    let first = if c.first_name.len() + c.last_name.len() == 0 && c.sid.is_some() { c.display_name.clone() } else { c.first_name.clone() }
+    let emails: Vec<Way> = [Way { value: e.value.clone(), kind: e.label.clone() } for e in c.emails]
+    let phones: Vec<Way> = [Way { value: p.value.clone(), kind: p.label.clone() } for p in c.phones]
+    if emails.len() == 0 { emails.push(Way { value: "", kind: "" }) }
+    if phones.len() == 0 { phones.push(Way { value: "", kind: "" }) }
+    let labels: Vec<str> = if c.sid is .Some(sid) { [(g.sid ?? "").clone() for g in s.labels_of(sid)] } else if s.shelf == .Label { [s.label.clone()] } else { [] }
+    s.form = .Some(Form {
+        no, contact: c.clone(), texts: [first, c.last_name.clone(), c.org.clone(), c.title.clone(), c.city.clone(), c.country.clone(), c.birthday.clone(), c.router_key.clone()],
+        emails, phones, notes: hero.TextAreaState.new(c.notes.clone()), labels,
+    })
+}
+
+fn State.writes(mut s: State, change: |mut Form| -> ()) {
+    let .Some(now) = s.form else { return }
+    let f = now.clone()
+    f.error = ""
+    change(mut f)
+    s.form = .Some(f)
+}
+
+fn Form.trimmed(f: Form, field: Field) -> str { std.text.trim(f.texts[place(field)]).clone() }
+
+/// The contact as the form says, or what is wrong.
+pub fn Form.made(f: Form) -> Result<comm_client.contacts.Contact, str> {
+    let c = f.contact.clone()
+    c.first_name = f.trimmed(.First)
+    c.last_name = f.trimmed(.Last)
+    c.org = f.trimmed(.Org)
+    c.title = f.trimmed(.Title)
+    c.city = f.trimmed(.City)
+    c.country = f.trimmed(.Country)
+    c.birthday = f.trimmed(.Birthday)
+    c.router_key = std.text.lower(f.trimmed(.Key))
+    c.notes = "${f.notes.value()}"
+    c.emails = [comm_client.contacts.EmailAddress { label: std.text.trim(w.kind).clone(), value: std.text.trim(w.value).clone() } for w in f.emails if std.text.trim(w.value).len() > 0]
+    c.phones = [comm_client.contacts.PhoneNumber { label: std.text.trim(w.kind).clone(), value: std.text.trim(w.value).clone() } for w in f.phones if std.text.trim(w.value).len() > 0]
+    if c.first_name.len() + c.last_name.len() + c.emails.len() + c.ledger_name.len() == 0 { return .Err("Give a name or an email address") }
+    for e in c.emails { if !e.value.contains("@") { return .Err("“${e.value}” is not an email address") } }
+    if c.router_key.len() > 0 && !link.is_key(c.router_key) { return .Err("The key of a Hero is 64 characters: 0 to 9 and a to f") }
+    if c.birthday.len() > 0 { let real: bool = try { let _ = std.time.parse_date(c.birthday)?; true } catch { std.Malformed { .. } => false }; if !real { return .Err("Write the birthday as 1990-12-31") } }
+    // Of the name that somebody gave, only what is written now is left.
+    if c.first_name.len() + c.last_name.len() > 0 { c.display_name = "" }
+    .Ok(c)
+}
+
+fn State.save(mut s: State) {
+    let .Some(f) = s.form else { return }
+    if f.saving { return }
+    match f.made() {
+        .Err(why) => s.writes { mut g => g.error = why.clone() },
+        .Ok(c) => { s.asks.push(.ContactSave { form: f.no, contact: c, groups: f.labels.clone() }); s.writes { mut g => g.saving = true } },
+    }
+}
+
+/// The contacts of a button: one, or all that is chosen.
+fn State.about(s: State, sid: str) -> Vec<str> { if sid.len() > 0 { [sid.clone()] } else { s.chosen() } }
+priv fn how_many(all: Vec<str>) -> str { if all.len() == 1 { "Contact" } else { "${all.len()} contacts" } }
+
+fn State.leave(mut s: State, all: Vec<str>) {
+    if all.contains(s.open) { s.open = "" }
+    s.picked = [p.clone() for p in s.picked if !all.contains(p)]
+}
+
+pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Go { shelf, label } => { s.shelf = shelf; s.label = label.clone(); s.search = ""; s.picked = []; s.open = ""; s.label_menu = false },
+        .Search(text) => { s.search = text.clone(); s.open = ""; s.picked = [] },
+        .Pick(sid) => if s.picked.contains(sid) { s.picked = [p.clone() for p in s.picked if p != sid] } else { s.picked.push(sid.clone()) },
+        .PickAll => { let all: Vec<str> = [(c.sid ?? "").clone() for c in s.listed()]; s.picked = if s.picked.len() == 0 { all } else { [] } },
+        .Open(sid) => { s.open = sid.clone(); s.label_menu = false },
+        .Back => { s.open = ""; s.label_menu = false },
+        .Star(sid) => if s.contact(sid) is .Some(c) { let d = c.clone(); d.is_favorite = !d.is_favorite; let groups: Vec<str> = [(g.sid ?? "").clone() for g in s.labels_of(sid)]; s.asks.push(.ContactSave { form: 0, contact: d, groups }) },
+        .Trash(sid) => {
+            let all = s.about(sid)
+            if all.len() == 0 { return }
+            s.asks.push(.ContactTrash { sids: all.clone(), on: true })
+            s.say("${how_many(all)} moved to the trash", all)
+            s.leave(all)
+        },
+        .Restore(sid) => { let all = s.about(sid); s.asks.push(.ContactTrash { sids: all.clone(), on: false }); s.say("${how_many(all)} is back", []); s.leave(all) },
+        .Erase(sid) => { let all = s.about(sid); s.asks.push(.ContactErase(all.clone())); s.leave(all) },
+        .LabelMenu => s.label_menu = !s.label_menu,
+        .LabelPut(sid) => { s.asks.push(.GroupPut { group: sid.clone(), contacts: s.chosen(), on: !s.has_label(sid) }); s.label_menu = false },
+        .Trust { sid, on } => s.asks.push(.ContactTrust(comm_client.contacts.ContactTrustReq { contact_sid: sid.clone(), trust: if on { .Allowed } else { .Blocked } })),
+        .Ask(sid) => if s.contact(sid) is .Some(c) {
+            s.asks.push(.PersonAdd(comm_client.people.PersonAskReq { router_key: c.router_key.clone(), user_key: c.user_key.clone(), name: c.display_name.clone(), note: "" }))
+            s.say("Asked. They can write to you, and you to them when they accept", [])
+        },
+        .New => { s.open_form(comm_client.contacts.Contact { trust: .Unknown }); cmds.focus(first_field()) },
+        .Edit(sid) => if s.contact(sid) is .Some(c) { s.open_form(c); cmds.focus(first_field()) },
+        .FormClose => s.form = .None,
+        .Type { field, text } => s.writes { mut f => if field != .Notes { f.texts[place(field)] = text.clone() } },
+        .Value { phone, at, text } => s.writes { mut f => if phone { f.phones[at] = Way { value: text.clone(), kind: f.phones[at].kind.clone() } } else { f.emails[at] = Way { value: text.clone(), kind: f.emails[at].kind.clone() } } },
+        .Kind { phone, at, text } => s.writes { mut f => if phone { f.phones[at] = Way { value: f.phones[at].value.clone(), kind: text.clone() } } else { f.emails[at] = Way { value: f.emails[at].value.clone(), kind: text.clone() } } },
+        .More(phone) => s.writes { mut f => if phone { f.phones.push(Way { value: "", kind: "" }) } else { f.emails.push(Way { value: "", kind: "" }) } },
+        .Less { phone, at } => s.writes { mut f => if phone { f.phones = [f.phones[i].clone() for i in 0..f.phones.len() if i != at] } else { f.emails = [f.emails[i].clone() for i in 0..f.emails.len() if i != at] } },
+        .Notes(change) => s.writes { mut f => let _ = f.notes.apply(change) },
+        .FormLabel(sid) => s.writes { mut f => if f.labels.contains(sid) { f.labels = [l.clone() for l in f.labels if l != sid] } else { f.labels.push(sid.clone()) } },
+        .Save => s.save(),
+        .LabelNew => { s.label_menu = false; s.label_form = .Some(LabelForm { group: comm_client.contacts.Group { name: "" } }); cmds.focus(label_field()) },
+        .LabelEdit(sid) => if s.labels.find({ g => (g.sid ?? "") == sid }) is .Some(g) { s.label_form = .Some(LabelForm { group: g.clone() }) },
+        .LabelClose => s.label_form = .None,
+        .LabelName(text) => if s.label_form is .Some(f) { let g = f.clone(); g.group.name = text.clone(); s.label_form = .Some(g) },
+        .LabelSave => if s.label_form is .Some(f) && std.text.trim(f.group.name).len() > 0 {
+            let g = f.group.clone()
+            // A new one is for what was picked.
+            if g.sid is .None { g.member_sids = s.chosen() }
+            s.asks.push(.GroupSave(g))
+            s.label_form = .None
+        },
+        // The contacts stay, but the label may give rights: so it asks once more.
+        .LabelDelete => if s.label_form is .Some(f) {
+            if !f.sure { let g = f.clone(); g.sure = true; s.label_form = .Some(g); return }
+            let sid = (f.group.sid ?? "").clone()
+            s.asks.push(.GroupDelete(sid.clone()))
+            s.label_form = .None
+            if s.shelf == .Label && s.label == sid { s.shelf = .All; s.label = "" }
+        },
+        .Undo => { if s.snack is .Some(sn) && sn.back is .Some(b) { s.asks.push(.ContactTrash { sids: b.clone(), on: false }) }; s.snack = .None },
+        .SnackEnd => s.snack = .None,
+        .People(m) => if s.people.on(m) is .Some(ask) { s.asks.push(ask) },
+        .Dark => s.t = if s.t.is_dark() { hero.theme.Theme.light() } else { hero.theme.Theme.dark() },
+    }
+}
+
+test "a search finds words anywhere, and a phone number without its spaces" {
+    let s = State.new(false)
+    let ann = comm_client.contacts.Contact { display_name: "Ann Smith", org: "Lake Tours", trust: .Unknown, sid: .Some("a"), phones: [comm_client.contacts.PhoneNumber { value: "+32 470 12 34 56" }] }
+    let bob = comm_client.contacts.Contact { display_name: "Bob", trust: .Unknown, sid: .Some("b"), is_favorite: true }
+    let old = comm_client.contacts.Contact { display_name: "Annette", trust: .Unknown, sid: .Some("c"), trashed: true }
+    s.take(.Book { contacts: [bob, old, ann], groups: [comm_client.contacts.Group { name: "Club", member_sids: ["b"], sid: .Some("g") }] })
+    assert s.listed().len() == 2 && s.listed()[0].display_name == "Ann Smith"
+    assert s.size(.Starred, "") == 1 && s.size(.Label, "g") == 1 && s.size(.Trash, "") == 1
+    s.search = "lake ann"
+    assert s.listed().len() == 1
+    s.search = "0470"
+    assert s.listed().len() == 0
+    s.search = "4701234"
+    assert s.listed().len() == 1
+}
+
+test "a contact needs a name or an address, and what is written must be right" {
+    let s = State.new(false)
+    let cmds = ui.Cmds.new<Msg>()
+    s.on(.New, mut cmds)
+    s.on(.Save, mut cmds)
+    assert s.form is .Some(f) && f.error == "Give a name or an email address"
+    s.on(.Type { field: .First, text: " Ann " }, mut cmds)
+    s.on(.Type { field: .Birthday, text: "31-12-1990" }, mut cmds)
+    s.on(.Save, mut cmds)
+    assert s.form is .Some(g) && g.error.starts_with("Write the birthday") && s.asks.len() == 0
+    s.on(.Type { field: .Birthday, text: "1990-12-31" }, mut cmds)
+    s.on(.Value { phone: false, at: 0, text: "ann@example.org" }, mut cmds)
+    s.on(.Save, mut cmds)
+    let ok: bool = if s.asks.len() == 1 && s.asks[0] is .ContactSave { contact, .. } { contact.first_name == "Ann" && contact.emails.len() == 1 && contact.phones.len() == 0 } else { false }
+    assert ok
+}

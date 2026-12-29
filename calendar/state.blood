@@ -1,0 +1,619 @@
+/// What the window shows, and what each click does. Nothing here waits: it leaves an `Ask`, and `take` gets the answer.
+namespace calendar_app
+
+/// Text on them is white, so none is light.
+pub const COLORS: [str; 8] = ["#1a73e8", "#0b8043", "#d50000", "#8e24aa", "#c75b00", "#3f51b5", "#00796b", "#616161"]
+/// In `hidden` it stands for what others invited us to.
+pub const INVITES: str = "invites"
+priv const INVITE_COLOR: str = "#00796b"
+
+@derive(Copy, Eq)
+pub enum Page { Day, Week, Month, Schedule, Search }
+
+@derive(Copy, Eq)
+pub enum Menu { None, First, Last, Repeat, Until, Calendar }
+
+pub enum Msg {
+    Page { to: Page }
+    /// A page further or back.
+    Turn { on: bool }
+    Today
+    Day { day: i64 }
+    /// To the page of one day.
+    DayPage { day: i64 }
+    MiniTurn { on: bool }
+    Search { text: str }
+    SearchGo
+    Hide { sid: str }
+    Slot { day: i64, kind: ui.DragKind, a: f32, b: f32 }
+    Chip { id: str, kind: ui.DragKind, end_only: bool, days: i64, minutes: i64, still: bool }
+    Open { id: str }
+    Shut
+    New
+    NewDay { day: i64 }
+    Edit
+    Delete
+    /// Of a repeating event: this one and all after it, or all.
+    DeleteSome { all: bool }
+    Answer { sid: str, status: comm_client.calendar.AttendanceStatus }
+    // the form
+    FormClose
+    Title { text: str }
+    AllDay
+    Menu { menu: Menu }
+    FormTurn { on: bool }
+    PickDay { day: i64 }
+    From { text: str }
+    To { text: str }
+    FromStep { by: i64 }
+    ToStep { by: i64 }
+    Repeat { rep: Rep }
+    Forever
+    Guest { text: str }
+    GuestEnter
+    GuestPut { sid: str }
+    GuestDrop { at: u64 }
+    Place { text: str }
+    InCalendar { sid: str }
+    Free
+    Private
+    About { change: ui.FieldChange }
+    Save
+    // calendars
+    CalendarNew
+    CalendarEdit { sid: str }
+    CalendarClose
+    CalendarName { text: str }
+    CalendarColor { color: str }
+    CalendarDefault
+    CalendarSave
+    CalendarDelete
+    Undo
+    SnackEnd
+    People { msg: link.PeopleMsg }
+    Dark
+    Nothing
+}
+
+/// One time that something happens, with what is needed to draw it.
+pub struct Item {
+    pub id: str
+    pub title: str
+    pub place: str
+    pub about: str
+    pub start: i64
+    pub end: i64
+    pub all_day: bool
+    /// The days here, both included, and the minutes in the first and in the last.
+    pub first: i64
+    pub last: i64
+    pub from: i64
+    pub to: i64
+    pub color: str
+    pub repeat: str
+    pub event: Option<comm_client.calendar.Event> = .None
+    pub invite: Option<comm_client.calendar.Invite> = .None
+}
+
+/// Drawn as a bar over days, and not between the hours.
+pub fn Item.is_wide(i: Item) -> bool { i.all_day || i.end - i.start >= 86400 }
+/// Not answered yet.
+pub fn Item.is_open(i: Item) -> bool { if i.invite is .Some(v) { v.status == .Invited } else { false } }
+pub fn Item.name(i: Item) -> str { if std.text.trim(i.title).len() > 0 { i.title.clone() } else { "(No title)" } }
+
+pub struct Guest { pub sid: str, pub name: str, pub on_hero: bool }
+
+/// An event that is being written.
+pub struct Form {
+    pub no: u64
+    /// As it was. Without `sid`: a new one.
+    pub event: comm_client.calendar.Event
+    /// When the one that was opened starts. Of a repeating event it is not the first.
+    pub opened: i64 = 0
+    pub title: str = ""
+    pub first: i64
+    pub last: i64
+    pub from: str
+    pub to: str
+    pub all_day: bool = false
+    pub rep: Rep = .Once
+    /// The last day of a repeating event.
+    pub until: Option<i64> = .None
+    pub guests: Vec<Guest> = []
+    pub guest: str = ""
+    pub place: str = ""
+    pub calendar: str = ""
+    pub free: bool = false
+    pub private: bool = false
+    pub about: hero.TextAreaState
+    pub menu: Menu = .None
+    /// The month that the days of the menu are of.
+    pub month: i64 = 0
+    pub error: str = ""
+    pub saving: bool = false
+}
+
+pub fn Form.is_new(f: Form) -> bool { f.event.sid is .None }
+
+pub struct CalendarForm { pub calendar: comm_client.calendar.Calendar }
+
+pub enum Back { Save { event: comm_client.calendar.Event, guests: Vec<str> }, Answer { req: comm_client.calendar.InviteAnswerReq } }
+
+pub struct Drag { pub id: str, pub end_only: bool, pub days: i64, pub minutes: i64 }
+
+pub struct State {
+    pub t: hero.theme.Theme
+    pub now: link.Now = link.Now {}
+    pub zone: link.Zone = link.Zone {}
+    pub online: bool = false
+    pub why: str = ""
+    pub people: link.People = link.People {}
+    pub page: Page = .Week
+    /// The day that is looked at, and the month in the small calendar.
+    pub day: i64 = 0
+    pub mini: i64 = 0
+    pub search: str = ""
+    pub calendars: Vec<comm_client.calendar.Calendar> = []
+    pub invites: Vec<comm_client.calendar.Invite> = []
+    pub hidden: Vec<str> = []
+    pub asked: (i64, i64)
+    pub got: Option<Vec<comm_client.calendar.Occurrence>> = .None
+    pub items: Vec<Item> = []
+    pub open: str = ""
+    pub sure: bool = false
+    pub form: Option<Form> = .None
+    pub calendar_form: Option<CalendarForm> = .None
+    /// The time that is being drawn on a day: the day, and two minutes of it.
+    pub ghost: Option<(i64, i64, i64)> = .None
+    pub drag: Option<Drag> = .None
+    pub snack: Option<link.Snack<Back>> = .None
+    /// The morning must come in sight. Once for each page: after that the window knows where it was.
+    pub fall: bool = false
+    pub fell: Vec<Page> = []
+    pub count: u64 = 0
+    pub asks: Vec<link.Ask> = []
+}
+
+pub fn State.new(dark: bool) -> State { State { t: if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() }, asked: (0, 0) } }
+
+pub fn State.today(s: State) -> i64 { s.zone.day(s.now.secs) }
+
+/// The days that are shown: the first, and how many.
+pub fn State.days(s: State) -> (i64, i64) {
+    match s.page {
+        .Day => (s.day, 1), .Week => (s.day - link.weekday(s.day), 7),
+        .Month => { let m = link.month_start(s.day, 0); (m - link.weekday(m), 42) },
+        .Schedule => (s.day, 60), .Search => (s.today() - 90, 360),
+    }
+}
+
+/// Asks for the days that are shown. A day more on each side: a whole day is one in UTC, and here it may begin earlier.
+fn State.look(mut s: State) {
+    if s.zone.steps.len() == 0 || s.now.secs == 0 { return }
+    let (day, n) = s.days()
+    let range = ((day - 1) * 86400, (day + n + 1) * 86400)
+    if range != s.asked { s.asked = range; s.got = .None; s.items = [] }
+    s.asks.push(.Agenda { from: range.0, to: range.1 })
+}
+
+fn State.refresh(mut s: State) {
+    s.look()
+    s.asks.push(.Calendars)
+    s.asks.push(.People)
+}
+
+fn State.go(mut s: State, page: Page, day: i64) {
+    s.page = page
+    s.day = day
+    s.mini = link.month_start(day, 0)
+    if (page == .Day || page == .Week) && !s.fell.contains(page) { s.fell.push(page); s.fall = true }
+    s.look()
+}
+
+pub fn State.color_of(s: State, sid: str) -> str {
+    for i in 0..s.calendars.len() { let c = s.calendars[i].clone(); if (c.sid ?? "") == sid { return if c.color.len() > 0 { c.color.clone() } else { COLORS[i % 8].clone() } } }
+    COLORS[0].clone()
+}
+
+priv fn item(z: link.Zone, start: i64, end: i64, all_day: bool) -> Item {
+    let later = if end > start { end - 1 } else { start }
+    let (first, last) = if all_day { (link.down(start, 86400), link.down(later, 86400)) } else { (z.day(start), z.day(later)) }
+    let to = z.minute(end)
+    Item { id: "", title: "", place: "", about: "", start, end, all_day, first, last, from: z.minute(start), to: if to == 0 && end > start { 1440 } else { to }, color: "", repeat: "" }
+}
+
+/// Makes the items of what the server said, without the calendars that are hidden.
+fn State.arrange(mut s: State) {
+    let out: Vec<Item> = []
+    let shown = !s.hidden.contains(INVITES)
+    let all = s.got.clone() ?? []
+    for o in all {
+        if o.event is .Some(e) {
+            if s.hidden.contains(e.calendar_sid) || e.status == .Cancelled { continue }
+            let i = item(s.zone, o.start_time.secs, o.end_time.secs, e.is_all_day)
+            i.id = "${e.sid ?? ""}@${i.start}"
+            i.title = e.title.clone()
+            i.place = e.place.clone()
+            i.about = e.description.clone()
+            i.repeat = e.repeat.clone()
+            i.color = s.color_of(e.calendar_sid)
+            i.event = .Some(e.clone())
+            out.push(i)
+        } else if o.invite is .Some(v) { if shown { out.push(invited(s.zone, v, o.start_time.secs, o.end_time.secs)) } }
+    }
+    // The server gives only those that were accepted. One that waits for an answer is shown too, as an outline.
+    if shown && s.got is .Some(_) {
+        for v in s.invites { if v.status == .Invited && v.end_time.secs > s.asked.0 && v.start_time.secs < s.asked.1 { out.push(invited(s.zone, v, v.start_time.secs, v.end_time.secs)) } }
+    }
+    out.sort_by({ a, b => if a.first != b.first { a.first.cmp(b.first) } else if a.is_wide() != b.is_wide() { if a.is_wide() { std.Ordering.Less } else { std.Ordering.Greater } } else if a.is_wide() && a.last != b.last { b.last.cmp(a.last) } else if a.start != b.start { a.start.cmp(b.start) } else { b.end.cmp(a.end) } })
+    s.items = out
+}
+
+priv fn invited(z: link.Zone, v: comm_client.calendar.Invite, start: i64, end: i64) -> Item {
+    let i = item(z, start, end, v.is_all_day)
+    i.id = "${v.sid ?? ""}@$start"
+    i.title = v.title.clone()
+    i.place = v.place.clone()
+    i.about = v.description.clone()
+    i.repeat = v.repeat.clone()
+    i.color = INVITE_COLOR
+    i.invite = .Some(v.clone())
+    i
+}
+
+pub fn State.item(s: State, id: str) -> Option<Item> {
+    for i in s.items { if i.id == id { return .Some(i.clone()) } }
+    .None
+}
+
+/// What the list shows: from its first day on, and of a search only what fits.
+pub fn State.listed(s: State) -> Vec<Item> {
+    let (day, n) = s.days()
+    let words: Vec<str> = if s.page == .Search { [std.text.lower(w) for w in s.search.split(" ") if w.len() > 0] } else { [] }
+    let out: Vec<Item> = []
+    for i in s.items {
+        if i.last < day || i.first >= day + n { continue }
+        if words.len() > 0 {
+            let guests = if i.event is .Some(e) { std.text.join([a.name.clone() for a in e.attendees], " ") } else { s.organizer(i) }
+            let all = std.text.lower("${i.title} ${i.place} ${i.about} $guests")
+            if !words.all({ w => all.contains(w) }) { continue }
+        }
+        out.push(i.clone())
+    }
+    out
+}
+
+pub fn State.organizer(s: State, i: Item) -> str {
+    let .Some(v) = i.invite else { return "" }
+    for c in s.people.contacts { if c.router_key == v.router_key { return c.display_name.clone() } }
+    "Hero ${v.router_key[0..std.num.min(8, v.router_key.len())]}"
+}
+
+fn State.say(mut s: State, text: str, back: Option<Back>) { s.snack = .Some(link.Snack<Back> { text: text.clone(), back: back.clone() }) }
+
+/// Ends the bar at the bottom in its time.
+pub fn State.snack_over(mut s: State, now: u64) -> bool {
+    let .Some(was) = s.snack else { return false }
+    let sn = was.clone()
+    if sn.over(now) { s.snack = .None; return true }
+    s.snack = .Some(sn)
+    false
+}
+
+/// Takes in what the server said.
+pub fn State.take(mut s: State, got: link.Got) {
+    match got {
+        .Online => { s.online = true; s.why = "" },
+        .Offline(why) => { s.online = false; s.why = why.clone() },
+        .Changed => s.refresh(),
+        .Zone(z) => { s.zone = z.clone(); s.start() },
+        .Clock { now, offset } => { s.now = link.Now { secs: now, offset }; s.start() },
+        .People { profile, contacts, requests } => s.people.take(profile, contacts, requests),
+        .Calendars { all, invites } => {
+            s.calendars = all.clone()
+            s.invites = invites.clone()
+            s.arrange()
+        },
+        .Agenda { from, to, all } => if (from, to) == s.asked { s.got = .Some(all.clone()); s.arrange(); if s.open.len() > 0 && s.item(s.open) is .None { s.open = "" } },
+        .EventSaved { form, event } => {
+            if s.form is .Some(f) && f.no == form { let fresh = f.is_new(); s.form = .None; s.say(if fresh { "Event saved" } else { "Event changed" }, .None) }
+        },
+        .Trouble { text, compose } => {
+            if compose > 0 && s.form is .Some(f) && f.no == compose { let g = f.clone(); g.saving = false; g.error = text.clone(); s.form = .Some(g) }
+            else { s.say(text, .None) }
+        },
+        _ => (),
+    }
+}
+
+/// The first time that the clock and the zone are known: today.
+fn State.start(mut s: State) {
+    if s.day != 0 || s.zone.steps.len() == 0 || s.now.secs == 0 { return }
+    let (page, day) = (s.page, s.today())
+    s.go(page, day)
+}
+
+fn State.next(mut s: State) -> u64 { s.count += 1; s.count }
+
+fn State.new_form(mut s: State, day: i64, from: i64, to: i64, all_day: bool) {
+    let calendar = ""
+    for c in s.calendars { if c.is_default || calendar.len() == 0 { calendar = (c.sid ?? "").clone() } }
+    let no = s.next()
+    let event = comm_client.calendar.Event { title: "", start_time: rpcbin.Time { secs: 0 }, end_time: rpcbin.Time { secs: 0 }, status: .Published }
+    s.form = .Some(Form { no, event, first: day, last: day + link.down(to, 1440), from: link.clock(from), to: link.clock(to), all_day, free: all_day, calendar, about: hero.TextAreaState.new("") })
+    // At midnight ends the day itself, when it is a whole day.
+    if all_day && s.form is .Some(f) { let g = f.clone(); g.last = day; g.from = "09:00"; g.to = "10:00"; s.form = .Some(g) }
+}
+
+fn State.edit_form(mut s: State, i: Item) {
+    let .Some(e) = i.event else { return }
+    let no = s.next()
+    let (rep, until) = rep_of(e.repeat, e.start_time.secs, if e.is_all_day { link.down(e.start_time.secs, 86400) } else { s.zone.day(e.start_time.secs) })
+    let last = if i.to == 1440 && !i.all_day { i.last + 1 } else { i.last }
+    s.form = .Some(Form {
+        no, event: e.clone(), opened: i.start, title: e.title.clone(), first: i.first, last, from: if i.all_day { "09:00" } else { link.clock(i.from) }, to: if i.all_day { "10:00" } else { link.clock(i.to) },
+        all_day: e.is_all_day, rep, until: if until is .Some(u) { .Some(if e.is_all_day { link.down(u, 86400) } else { s.zone.day(u) }) } else { .None },
+        guests: [Guest { sid: (a.contact_sid ?? "").clone(), name: a.name.clone(), on_hero: a.router_key.len() > 0 } for a in e.attendees],
+        place: e.place.clone(), calendar: e.calendar_sid.clone(), free: e.show_free, private: e.private, about: hero.TextAreaState.new(e.description.clone()),
+    })
+    s.open = ""
+}
+
+/// `change` on the form that is open.
+fn State.writes(mut s: State, change: |mut Form| -> ()) {
+    let .Some(now) = s.form else { return }
+    let f = now.clone()
+    f.error = ""
+    change(mut f)
+    s.form = .Some(f)
+}
+
+/// Minutes from the begin of the first day to the end, as it stands in the form.
+fn Form.length(f: Form) -> i64 { (f.last - f.first) * 1440 + (minute_of(f.to) ?? 0) - (minute_of(f.from) ?? 0) }
+
+/// Another begin, and the end goes along.
+fn Form.begin(mut f: Form, day: i64, from: str) {
+    let long = f.length()
+    let (span, typed) = (f.last - f.first, minute_of(from))
+    f.first = day
+    f.from = from.clone()
+    f.last = day + span
+    if typed is .Some(m) && !f.all_day && long > 0 { f.last = day + (m + long) / 1440; f.to = link.clock(m + long) }
+}
+
+/// Another end time. Before the begin it is that of the next day.
+fn Form.finish(mut f: Form, to: str) {
+    f.to = to.clone()
+    if minute_of(to) is .Some(m) && minute_of(f.from) is .Some(a) && f.last - f.first <= 1 { f.last = f.first + if m <= a { 1 } else { 0 } }
+}
+
+/// The event as the form says, or what is wrong.
+pub fn Form.made(f: Form, z: link.Zone) -> Result<comm_client.calendar.Event, str> {
+    if std.text.trim(f.title).len() == 0 { return .Err("Give it a title") }
+    let e = f.event.clone()
+    let (start, end) = if f.all_day { (f.first * 86400, (f.last + 1) * 86400) } else {
+        let .Some(a) = minute_of(f.from) else { return .Err("“${f.from}” is not a time: write 9:30") }
+        let .Some(b) = minute_of(f.to) else { return .Err("“${f.to}” is not a time: write 9:30") }
+        (z.secs(f.first, a), z.secs(f.last, b))
+    }
+    if end < start || (f.all_day && f.last < f.first) { return .Err("It ends before it begins") }
+    // Of a repeating event another day was opened: the first one moves as far as this one did.
+    let first = if f.event.repeat.len() > 0 && f.rep != .Once { e.start_time.secs + start - f.opened } else { start }
+    e.title = std.text.trim(f.title).clone()
+    e.start_time = rpcbin.Time { secs: first }
+    e.end_time = rpcbin.Time { secs: first + end - start }
+    e.is_all_day = f.all_day
+    e.place = std.text.trim(f.place).clone()
+    e.description = "${f.about.value()}"
+    e.calendar_sid = f.calendar.clone()
+    e.show_free = f.free
+    e.private = f.private
+    if f.until is .Some(u) && u < f.first && f.rep != .Once { return .Err("It ends to repeat before it begins") }
+    if f.rep != .Other {
+        let until: Option<i64> = if f.until is .Some(u) { .Some(if f.all_day { u * 86400 + 86399 } else { z.secs(u + 1, 0) - 1 }) } else { .None }
+        e.repeat = rule_of(f.rep, first, if f.all_day { link.down(first, 86400) } else { z.day(first) }, until)
+    }
+    .Ok(e)
+}
+
+fn State.save(mut s: State) {
+    let .Some(f) = s.form else { return }
+    if f.saving { return }
+    match f.made(s.zone) {
+        .Err(why) => s.writes { mut g => g.error = why.clone() },
+        .Ok(e) => {
+            let was: Vec<str> = [(a.contact_sid ?? "").clone() for a in f.event.attendees]
+            let is: Vec<str> = [g.sid.clone() for g in f.guests]
+            s.asks.push(.EventSave { form: f.no, event: e.clone(), add: [g.clone() for g in is if g.len() > 0 && !was.contains(g)], drop: [g.clone() for g in was if g.len() > 0 && !is.contains(g)] })
+            s.writes { mut g => g.saving = true }
+        },
+    }
+}
+
+/// An event was drawn to another time.
+fn State.moved(mut s: State, id: str, d: Drag) {
+    let .Some(i) = s.item(id) else { return }
+    let .Some(was) = i.event else { return }
+    let e = was.clone()
+    let by = if i.all_day { d.days * 86400 } else if d.end_only { d.minutes * 60 } else { s.zone.secs(i.first + d.days, i.from + d.minutes) - i.start }
+    if !d.end_only { e.start_time = rpcbin.Time { secs: e.start_time.secs + by } }
+    let end = e.end_time.secs + by
+    e.end_time = rpcbin.Time { secs: if end < e.start_time.secs + 900 { e.start_time.secs + 900 } else { end } }
+    s.asks.push(.EventSave { form: 0, event: e, add: [], drop: [] })
+    s.say(if was.repeat.len() > 0 { "All events of this series moved" } else { "Event moved" }, .Some(.Save { event: was.clone(), guests: [] }))
+}
+
+fn State.remove(mut s: State, all: bool) {
+    let .Some(i) = s.item(s.open) else { return }
+    let .Some(e) = i.event else { return }
+    s.open = ""
+    s.sure = false
+    if all || i.start <= e.start_time.secs {
+        s.asks.push(.EventRemove((e.sid ?? "").clone()))
+        // Taking it back makes it again, so the guests are asked again.
+        let again = e.clone()
+        again.sid = .None
+        s.say("Event deleted", .Some(.Save { event: again, guests: [(a.contact_sid ?? "").clone() for a in e.attendees if (a.contact_sid ?? "").len() > 0] }))
+    } else {
+        let less = e.clone()
+        less.repeat = with_end(e.repeat, i.start - 1)
+        s.asks.push(.EventSave { form: 0, event: less, add: [], drop: [] })
+        s.say("This and all after it deleted", .Some(.Save { event: e.clone(), guests: [] }))
+    }
+}
+
+/// The contacts that fit what is typed for a guest, and are none yet.
+pub fn State.guests_like(s: State, f: Form) -> Vec<comm_client.contacts.Contact> {
+    let t = std.text.lower(std.text.trim(f.guest))
+    if t.len() == 0 { return [] }
+    [c.clone() for c in s.people.contacts if std.text.lower(c.display_name).contains(t) && !f.guests.any({ g => g.sid == (c.sid ?? "") })]
+}
+
+priv fn quarter(m: f32) -> i64 { (std.f32.round(m / 15.0) * 15.0).to_i64() }
+
+pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Page(to) => { let day = s.day; if to != .Search { s.search = "" }; s.go(to, day) },
+        .Turn(on) => {
+            let way: i64 = if on { 1 } else { -1 }
+            let day = match s.page { .Day => s.day + way, .Week => s.day + 7 * way, .Month => link.month_start(s.day, way), _ => s.day + 30 * way }
+            let page = s.page
+            if page != .Search { s.go(page, day) }
+        },
+        .Today => { let (page, day) = (if s.page == .Search { Page.Week } else { s.page }, s.today()); s.search = ""; s.go(page, day) },
+        .Day(day) => { let page = if s.page == .Search { Page.Day } else { s.page }; s.go(page, day) },
+        .DayPage(day) => s.go(.Day, day),
+        .MiniTurn(on) => s.mini = link.month_start(s.mini, if on { 1 } else { -1 }),
+        .Search(text) => { s.search = text.clone(); if text.len() == 0 && s.page == .Search { let day = s.day; s.go(.Week, day) } },
+        .SearchGo => if std.text.trim(s.search).len() > 0 { let day = s.day; s.go(.Search, day) },
+        .Hide(sid) => { if s.hidden.contains(sid) { s.hidden = [x.clone() for x in s.hidden if x != sid] } else { s.hidden.push(sid.clone()) }; s.arrange() },
+        .Slot { day, kind, a, b } => {
+            let (from, to) = if a < b { (a, b) } else { (b, a) }
+            let still = to - from < 8.0
+            let first = if still { (std.f32.floor(from / 30.0) * 30.0).to_i64() } else { (std.f32.floor(from / 15.0) * 15.0).to_i64() }
+            let last = if still { first + 60 } else { quarter(to + 7.0) }
+            let (first, last) = (std.num.clamp(first, 0, 1425), std.num.clamp(last, 15, 1440))
+            match kind {
+                .Start | .Move => s.ghost = .Some((day, first, last)),
+                .Cancel => s.ghost = .None,
+                .End => { s.ghost = .None; s.new_form(day, first, last, false); cmds.focus(title_field()) },
+            }
+        },
+        .Chip { id, kind, end_only, days, minutes, still } => match kind {
+            .Start => (),
+            .Move => s.drag = if still { .None } else { .Some(Drag { id: id.clone(), end_only, days, minutes }) },
+            .Cancel => s.drag = .None,
+            .End => { s.drag = .None; if still { s.open = id.clone(); s.sure = false } else if days != 0 || minutes != 0 { s.moved(id, Drag { id: id.clone(), end_only, days, minutes }) } },
+        },
+        .Open(id) => { s.open = id.clone(); s.sure = false },
+        .Shut => { s.open = ""; s.sure = false },
+        .New => {
+            // The next half hour of today, or nine o'clock of the day that is looked at.
+            let (day, n) = s.days()
+            let here = s.today() >= day && s.today() < day + n
+            let from = if here { (s.zone.minute(s.now.secs) / 30 + 1) * 30 } else { 540 }
+            s.new_form((if here { s.today() } else { s.day }) + from / 1440, from % 1440, from % 1440 + 60, false)
+            cmds.focus(title_field())
+        },
+        .NewDay(day) => { s.new_form(day, 0, 1440, true); cmds.focus(title_field()) },
+        .Edit => if s.item(s.open) is .Some(i) { s.edit_form(i); cmds.focus(title_field()) },
+        .Delete => if s.item(s.open) is .Some(i) { if i.repeat.len() > 0 { s.sure = true } else { s.remove(true) } },
+        .DeleteSome(all) => s.remove(all),
+        .Answer { sid, status } => {
+            let was = s.invites.find({ v => (v.sid ?? "") == sid })
+            s.asks.push(.InviteAnswer(comm_client.calendar.InviteAnswerReq { invite_sid: sid.clone(), status, note: "" }))
+            let back: Option<Back> = if was is .Some(v) { .Some(.Answer(comm_client.calendar.InviteAnswerReq { invite_sid: sid.clone(), status: v.status, note: v.note.clone() })) } else { .None }
+            s.say(match status { .Accepted => "You are going", .Tentative => "You may be going", .Declined => "You are not going", .Invited => "Not answered" }, back)
+            s.open = ""
+        },
+        .FormClose => s.form = .None,
+        .Title(text) => s.writes { mut f => f.title = text.clone() },
+        .AllDay => s.writes { mut f => f.all_day = !f.all_day; f.menu = .None; if f.is_new() { f.free = f.all_day }; if f.all_day && f.last > f.first && (minute_of(f.to) ?? 1) == 0 { f.last -= 1 } else if !f.all_day && f.length() <= 0 { f.last = f.first + 1 } },
+        .Menu(menu) => s.writes { mut f =>
+            f.menu = if f.menu == menu { .None } else { menu }
+            f.month = link.month_start(match menu { .Last => f.last, .Until => f.until ?? f.first, _ => f.first }, 0)
+        },
+        .FormTurn(on) => s.writes { mut f => f.month = link.month_start(f.month, if on { 1 } else { -1 }) },
+        .PickDay(day) => s.writes { mut f =>
+            match f.menu {
+                .Last => { f.last = day; if day < f.first { f.first = day } },
+                .Until => f.until = .Some(day),
+                _ => { let from = f.from.clone(); f.begin(day, from) },
+            }
+            f.menu = .None
+        },
+        .From(text) => s.writes { mut f => let day = f.first; f.begin(day, text) },
+        .To(text) => s.writes { mut f => f.finish(text) },
+        .FromStep(by) => s.writes { mut f => if minute_of(f.from) is .Some(m) { let to = m + by; f.begin(f.first + link.down(to, 1440), link.clock(to)) } },
+        .ToStep(by) => s.writes { mut f => if minute_of(f.to) is .Some(m) { f.finish(link.clock(m + by)) } },
+        .Repeat(rep) => s.writes { mut f => f.rep = rep; f.menu = .None; if rep == .Once { f.until = .None } },
+        .Forever => s.writes { mut f => f.until = .None; f.menu = .None },
+        .Guest(text) => s.writes { mut f => f.guest = text.clone() },
+        .GuestEnter => if s.form is .Some(f) { let found = s.guests_like(f); if found.len() > 0 { s.on(.GuestPut((found[0].sid ?? "").clone()), mut cmds) } },
+        .GuestPut(sid) => {
+            let who = s.people.contacts.find({ c => (c.sid ?? "") == sid })
+            if who is .Some(c) { s.writes { mut f => f.guests.push(Guest { sid: sid.clone(), name: c.display_name.clone(), on_hero: c.router_key.len() > 0 }); f.guest = "" } }
+            cmds.focus(guest_field())
+        },
+        .GuestDrop(at) => s.writes { mut f => f.guests = [f.guests[i].clone() for i in 0..f.guests.len() if i != at] },
+        .Place(text) => s.writes { mut f => f.place = text.clone() },
+        .InCalendar(sid) => s.writes { mut f => f.calendar = sid.clone(); f.menu = .None },
+        .Free => s.writes { mut f => f.free = !f.free },
+        .Private => s.writes { mut f => f.private = !f.private },
+        .About(change) => s.writes { mut f => let _ = f.about.apply(change) },
+        .Save => s.save(),
+        .CalendarNew => { s.calendar_form = .Some(CalendarForm { calendar: comm_client.calendar.Calendar { name: "", color: COLORS[s.calendars.len() % 8].clone() } }); cmds.focus(calendar_field()) },
+        .CalendarEdit(sid) => if s.calendars.find({ c => (c.sid ?? "") == sid }) is .Some(c) { let d = c.clone(); d.color = s.color_of(sid); s.calendar_form = .Some(CalendarForm { calendar: d }) },
+        .CalendarClose => s.calendar_form = .None,
+        .CalendarName(text) => if s.calendar_form is .Some(f) { let g = f.clone(); g.calendar.name = text.clone(); s.calendar_form = .Some(g) },
+        .CalendarColor(color) => if s.calendar_form is .Some(f) { let g = f.clone(); g.calendar.color = color.clone(); s.calendar_form = .Some(g) },
+        .CalendarDefault => if s.calendar_form is .Some(f) { let g = f.clone(); g.calendar.is_default = !g.calendar.is_default; s.calendar_form = .Some(g) },
+        .CalendarSave => if s.calendar_form is .Some(f) && std.text.trim(f.calendar.name).len() > 0 { s.asks.push(.CalendarSave(f.calendar.clone())); s.calendar_form = .None },
+        // The server refuses it while there are events in it, and then says so.
+        .CalendarDelete => if s.calendar_form is .Some(f) { s.asks.push(.CalendarDelete((f.calendar.sid ?? "").clone())); s.calendar_form = .None },
+        .Undo => {
+            if s.snack is .Some(sn) && sn.back is .Some(b) {
+                match b { .Save { event, guests } => s.asks.push(.EventSave { form: 0, event: event.clone(), add: guests.clone(), drop: [] }), .Answer(req) => s.asks.push(.InviteAnswer(req.clone())) }
+            }
+            s.snack = .None
+        },
+        .SnackEnd => s.snack = .None,
+        .People(m) => if s.people.on(m) is .Some(ask) { s.asks.push(ask) },
+        .Dark => s.t = if s.t.is_dark() { hero.theme.Theme.light() } else { hero.theme.Theme.dark() },
+        .Nothing => (),
+    }
+}
+
+/// A window on Wednesday 6 January 2027, half past ten, an hour ahead of UTC.
+priv fn there() -> State {
+    let s = State.new(false)
+    s.take(.Zone(link.Zone { steps: [(1790000000, 3600)] }))
+    s.take(.Clock { now: 20824 * 86400 + 9 * 3600 + 1800, offset: 3600 })
+    s.calendars = [comm_client.calendar.Calendar { name: "Mine", is_default: true, sid: .Some("c1") }]
+    s
+}
+
+test "it opens on this week, and asks for it with a day on each side" {
+    let s = there()
+    assert s.today() == 20824 && s.days() == (20822, 7) && s.asked == (20821 * 86400, 20830 * 86400)
+    let cmds = ui.Cmds.new<Msg>()
+    s.on(.Page(.Month), mut cmds)
+    assert s.days() == (20815, 42)
+    s.on(.Turn(true), mut cmds)
+    assert s.day == 20850
+}
+
+test "a click on an hour makes an event of an hour, and it is saved at that time" {
+    let s = there()
+    let cmds = ui.Cmds.new<Msg>()
+    s.on(.Slot { day: 20823, kind: .End, a: 850.0, b: 851.0 }, mut cmds)
+    s.on(.Save, mut cmds)
+    assert s.form is .Some(f) && f.error == "Give it a title"
+    s.on(.Title("Lunch"), mut cmds)
+    s.on(.From("12"), mut cmds)
+    assert s.form is .Some(g) && g.to == "13:00"
+    s.asks = []
+    s.on(.Save, mut cmds)
+    let ok: bool = if s.asks[0] is .EventSave { event, .. } { event.start_time.secs == 20823 * 86400 + 11 * 3600 && event.end_time.secs - event.start_time.secs == 3600 && event.calendar_sid == "c1" } else { false }
+    assert ok
+}

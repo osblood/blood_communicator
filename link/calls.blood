@@ -37,6 +37,25 @@ pub enum Ask {
     Edit { req: comm_client.messages.MessageEditReq }
     Unsay { sid: str }
     Find { text: str }
+    // calendar
+    Agenda { from: i64, to: i64 }
+    Calendars
+    /// The guests to ask and to take away are contacts.
+    EventSave { form: u64, event: comm_client.calendar.Event, add: Vec<str>, drop: Vec<str> }
+    EventRemove { sid: str }
+    InviteAnswer { req: comm_client.calendar.InviteAnswerReq }
+    CalendarSave { calendar: comm_client.calendar.Calendar }
+    CalendarDelete { sid: str }
+    // contacts
+    Book
+    /// `groups`: all that the contact is in from now on.
+    ContactSave { form: u64, contact: comm_client.contacts.Contact, groups: Vec<str> }
+    ContactTrash { sids: Vec<str>, on: bool }
+    ContactErase { sids: Vec<str> }
+    ContactTrust { req: comm_client.contacts.ContactTrustReq }
+    GroupSave { group: comm_client.contacts.Group }
+    GroupDelete { sid: str }
+    GroupPut { group: str, contacts: Vec<str>, on: bool }
 }
 
 pub enum Got {
@@ -44,7 +63,7 @@ pub enum Got {
     Offline { why: str }
     /// Something is different on the server: ask again for what is shown.
     Changed
-    /// What was asked cannot be. `compose`: of which mail that is being written, or 0.
+    /// What was asked cannot be. `compose`: of which mail or form that is being written, or 0.
     Trouble { text: str, compose: u64 }
     Clock { now: i64, offset: i64 }
     People { profile: comm_client.contacts.Profile, contacts: Vec<comm_client.contacts.Contact>, requests: Vec<comm_client.contacts.ContactRequest> }
@@ -58,6 +77,12 @@ pub enum Got {
     Chat { conversation: comm_client.messages.Conversation }
     Talk { sid: str, messages: Vec<comm_client.messages.Message> }
     Found { text: str, messages: Vec<comm_client.messages.Message> }
+    Zone { zone: Zone }
+    Agenda { from: i64, to: i64, all: Vec<comm_client.calendar.Occurrence> }
+    Calendars { all: Vec<comm_client.calendar.Calendar>, invites: Vec<comm_client.calendar.Invite> }
+    EventSaved { form: u64, event: comm_client.calendar.Event }
+    Book { contacts: Vec<comm_client.contacts.Contact>, groups: Vec<comm_client.contacts.Group> }
+    ContactSaved { form: u64, sid: str }
 }
 
 pub const SERVICE: str = "blood_communicator"
@@ -77,6 +102,7 @@ priv fn connect(w: Way) -> rpcbin.Peer needs { std.sys.Net } fails { rpcbin.Faul
 pub fn work(w: Way, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Got>) needs { std.sys.Net, std.sys.Clock } {
     let peer: Option<rpcbin.Peer> = .None
     let (seen, told, clock): (u64, bool, i64) = (0, false, 0)
+    let _ = out.send(.Zone(zone_now()))
     while true {
         let ask: Option<Ask> = match asks.recv_timeout(LOOK) { .Ok(a) => .Some(a.clone()), .Err(.Timeout) => .None, .Err(_) => return }
         if peer is .None {
@@ -94,7 +120,7 @@ pub fn work(w: Way, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Got>) nee
         let now = std.sys.Clock.wall()
         if now.ns / 60000000000 != clock { clock = now.ns / 60000000000; let _ = out.send(clock_now()) }
         if ask is .Some(a) {
-            let compose: u64 = match a { .DraftSave { compose, .. } | .DraftSend { compose, .. } => compose, _ => 0 }
+            let compose: u64 = match a { .DraftSave { compose, .. } | .DraftSend { compose, .. } => compose, .EventSave { form, .. } | .ContactSave { form, .. } => form, _ => 0 }
             try { for g in answers(p, a)? { let _ = out.send(g.clone()) } } catch { rpcbin.Fault { text, .. } => { let _ = out.send(.Trouble { text, compose }) } }
         }
         try {
@@ -114,11 +140,32 @@ priv fn clock_now() -> Got needs { std.sys.Clock } {
     .Clock { now, offset }
 }
 
+/// Two years back and five ahead, looked at once a week: between two weeks that differ the hour is searched.
+priv fn zone_now() -> Zone needs { std.sys.Clock } {
+    let week: i64 = 604800
+    let from = std.sys.Clock.wall().ns / 1000000000 - 104 * week
+    let last = offset_at(from)
+    let z = Zone { steps: [(from, last)] }
+    for i in 1..365i64 {
+        let (a, b) = (from + (i - 1) * week, from + i * week)
+        let there = offset_at(b)
+        if there == last { continue }
+        while b - a > 1 { let mid = (a + b) / 2; if offset_at(mid) == last { a = mid } else { b = mid } }
+        z.steps.push((b, there))
+        last = there
+    }
+    z
+}
+
+priv fn offset_at(t: i64) -> i64 needs { std.sys.Clock } { try { std.sys.Clock.zone_offset(std.time.Timestamp { ns: t * 1000000000 })? } catch { std.sys.IoError { .. } => 0 } }
+
 priv fn answers(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net, std.sys.Clock } fails { rpcbin.Fault } {
     match ask {
         .Clock => [clock_now()],
         .People | .PersonAdd(_) | .RequestAnswer { .. } | .NameSave(_) => people(p, ask)?,
         .Chats | .ChatOpen(_) | .ChatRead(_) | .ChatErase(_) | .ChatFlags(_) | .GroupNew(_) | .GroupEdit(_) | .GroupLeave(_) | .Talk { .. } | .Say(_) | .Edit(_) | .Unsay(_) | .Find(_) => chat(p, ask)?,
+        .Agenda { .. } | .Calendars | .EventSave { .. } | .EventRemove(_) | .InviteAnswer(_) | .CalendarSave(_) | .CalendarDelete(_) => calendar(p, ask)?,
+        .Book | .ContactSave { .. } | .ContactTrash { .. } | .ContactErase(_) | .ContactTrust(_) | .GroupSave(_) | .GroupDelete(_) | .GroupPut { .. } => book(p, ask)?,
         _ => mail(p, ask)?,
     }
 }
@@ -187,4 +234,67 @@ priv fn chat(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net } fails {
         }
         []
     }
+}
+
+priv fn calendar(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net } fails { rpcbin.Fault } {
+    provide { comm_client.calendar.CalendarApi.Remote(p), comm_client.calendar.CalendarRows.Remote(p) } {
+        match ask {
+            .Agenda { from, to } => {
+                let range = comm_client.calendar.Range { start_time: rpcbin.Time { secs: from }, end_time: rpcbin.Time { secs: to } }
+                return [.Agenda { from, to, all: comm_client.calendar.CalendarApi.occurrence_list(range)? }]
+            },
+            .Calendars => return [.Calendars { all: comm_client.calendar.CalendarRows.calendar_list_full()?, invites: comm_client.calendar.CalendarApi.invite_box()? }],
+            .EventSave { form, event, add, drop } => {
+                let saved = comm_client.calendar.CalendarApi.event_save(event)?
+                let sid = (saved.sid ?? "").clone()
+                let out: Vec<Got> = []
+                // The event is there now, also when a guest cannot be asked: saving it again would make a second one.
+                try {
+                    for c in add { saved = comm_client.calendar.CalendarApi.event_invite(comm_client.calendar.EventInviteReq { event_sid: sid.clone(), contact_sid: c.clone(), required: true })? }
+                    for c in drop { saved = comm_client.calendar.CalendarApi.event_uninvite(comm_client.calendar.EventGuestReq { event_sid: sid.clone(), contact_sid: c.clone() })? }
+                } catch { rpcbin.Fault { text, .. } => out.push(.Trouble { text: "The event is saved, but not all guests: $text", compose: 0 }) }
+                out.insert(0, .EventSaved { form, event: saved }) ?? ()
+                return out
+            },
+            .EventRemove(sid) => { let _ = comm_client.calendar.CalendarApi.event_remove(sid)? },
+            .InviteAnswer(req) => { let _ = comm_client.calendar.CalendarApi.invite_answer(req)? },
+            .CalendarSave(c) => { let _ = comm_client.calendar.CalendarRows.calendar_set(c)? },
+            .CalendarDelete(sid) => { let _ = comm_client.calendar.CalendarRows.calendar_delete(sid)? },
+            _ => (),
+        }
+        []
+    }
+}
+
+priv fn book(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net } fails { rpcbin.Fault } {
+    provide { comm_client.contacts.ContactsApi.Remote(p), comm_client.contacts.ContactsRows.Remote(p) } {
+        match ask {
+            .Book => return [.Book { contacts: comm_client.contacts.ContactsRows.contact_list_full()?, groups: comm_client.contacts.ContactsRows.group_list_full()? }],
+            .ContactSave { form, contact, groups } => {
+                let sid = comm_client.contacts.ContactsRows.contact_set(contact)?
+                let out: Vec<Got> = [.ContactSaved { form, sid: sid.clone() }]
+                try {
+                    for g in comm_client.contacts.ContactsRows.group_list_full()? {
+                        let g_sid = (g.sid ?? "").clone()
+                        let (is, should) = (g.member_sids.contains(sid), groups.contains(g_sid))
+                        if is != should { group_put(g_sid, sid, should)? }
+                    }
+                } catch { rpcbin.Fault { text, .. } => out.push(.Trouble { text: "The contact is saved, but not all labels: $text", compose: 0 }) }
+                return out
+            },
+            .ContactTrash { sids, on } => for sid in sids { let _ = if on { comm_client.contacts.ContactsApi.contact_trash(sid)? } else { comm_client.contacts.ContactsApi.contact_restore(sid)? } },
+            .ContactErase(sids) => for sid in sids { let _ = comm_client.contacts.ContactsRows.contact_delete(sid)? },
+            .ContactTrust(req) => { let _ = comm_client.contacts.ContactsApi.contact_trust_set(req)? },
+            .GroupSave(g) => { let _ = comm_client.contacts.ContactsRows.group_set(g)? },
+            .GroupDelete(sid) => { let _ = comm_client.contacts.ContactsRows.group_delete(sid)? },
+            .GroupPut { group, contacts, on } => for c in contacts { group_put(group, c, on)? },
+            _ => (),
+        }
+        []
+    }
+}
+
+priv fn group_put(group: str, contact: str, on: bool) needs { comm_client.contacts.ContactsApi } fails { rpcbin.Fault } {
+    let req = comm_client.contacts.GroupMemberReq { group_sid: group.clone(), contact_sid: contact.clone() }
+    let _ = if on { comm_client.contacts.ContactsApi.group_member_add(req)? } else { comm_client.contacts.ContactsApi.group_member_remove(req)? }
 }

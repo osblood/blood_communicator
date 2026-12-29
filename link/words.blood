@@ -9,10 +9,10 @@ priv const DAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Frid
 pub struct Now { pub secs: i64 = 0, pub offset: i64 = 0 }
 
 /// Divided, downwards also below zero, and what is left.
-priv fn down(a: i64, b: i64) -> i64 { let q = a / b; if a % b < 0 { q - 1 } else { q } }
-priv fn rest(a: i64, b: i64) -> i64 { a - down(a, b) * b }
+pub fn down(a: i64, b: i64) -> i64 { let q = a / b; if a % b < 0 { q - 1 } else { q } }
+pub fn rest(a: i64, b: i64) -> i64 { a - down(a, b) * b }
 
-priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 pub fn Now.day(n: Now, t: i64) -> i64 { down(t + n.offset, 86400) }
 
@@ -44,6 +44,63 @@ pub fn Now.long(n: Now, t: i64) -> str {
     "${DAYS[rest(n.day(t) + 3, 7).to_u64()][0..3]} ${d.day.to_i64()} ${MONTHS[d.month.to_u64() - 1]} ${d.year}, ${n.hour(t)}"
 }
 
+/// The local time over the years: from which second on it is how far ahead. In summer that is not what it is in winter.
+pub struct Zone { pub steps: Vec<(i64, i64)> = [] }
+
+pub fn Zone.offset(z: Zone, t: i64) -> i64 {
+    let out: i64 = if z.steps.len() > 0 { z.steps[0].1 } else { 0 }
+    for s in z.steps { if s.0 <= t { out = s.1 } }
+    out
+}
+
+/// The day here, counted from 1 January 1970, and the minute of it.
+pub fn Zone.day(z: Zone, t: i64) -> i64 { down(t + z.offset(t), 86400) }
+pub fn Zone.minute(z: Zone, t: i64) -> i64 { rest(t + z.offset(t), 86400) / 60 }
+
+/// The second in which it is `minute` on `day` here.
+pub fn Zone.secs(z: Zone, day: i64, minute: i64) -> i64 {
+    let local = day * 86400 + minute * 60
+    local - z.offset(local - z.offset(local))
+}
+
+pub fn date_of(day: i64) -> std.time.Date { std.time.civil_from_days(std.num.clamp(day, std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY)) }
+
+/// 0 is Monday.
+pub fn weekday(day: i64) -> i64 { rest(day + 3, 7) }
+pub fn weekday_name(day: i64) -> str { DAYS[weekday(day).to_u64()].clone() }
+
+/// The first day of the month that `day` is in, `n` months on.
+pub fn month_start(day: i64, n: i64) -> i64 {
+    let d = date_of(day)
+    std.time.days_from_civil(std.time.add_months(std.time.Date { year: d.year, month: d.month, day: 1 }, n))
+}
+
+/// `Mon 4 Jan`, and the year when it is not that of `today`.
+pub fn day_short(day: i64, today: i64) -> str {
+    let d = date_of(day)
+    let out = "${DAYS[weekday(day).to_u64()][0..3]} ${d.day.to_i64()} ${MONTHS[d.month.to_u64() - 1]}"
+    if d.year == date_of(today).year { out } else { "$out ${d.year}" }
+}
+
+/// `09:05`
+pub fn clock(minute: i64) -> str { let m = rest(minute, 1440); "${two(m / 60)}:${two(m % 60)}" }
+
+/// A part of a color as it is written, 0 to 255, as light: that is how the toolkit counts.
+priv fn light(n: u64) -> f32 { let c = n.to_f32() / 255.0; if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+
+/// `#1a73e8` as a color; what is not one is grey.
+pub fn hex(text: str) -> hero.core.RgbaColor {
+    let grey = hero.core.RgbaColor { r: 0.12, g: 0.12, b: 0.12, a: 1.0 }
+    if text.len() != 7 || text.byte(0) != 35 { return grey }
+    let n = [0u64, 0, 0]
+    for i in 0..3u64 { for j in 0..2u64 {
+        let b = text.byte(1 + 2 * i + j).to_u64()
+        let digit = if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { return grey }
+        n[i] = n[i] * 16 + digit
+    } }
+    hero.core.RgbaColor { r: light(n[0]), g: light(n[1]), b: light(n[2]), a: 1.0 }
+}
+
 /// `text` on one line, cut with `…` where `width` ends.
 pub fn fit<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
     let line = text.replace("\n", " ")
@@ -71,4 +128,20 @@ test "times are short, and in the local zone" {
     assert n.hour(t) == "00:30" && n.short(t) == "00:30" && n.day_name(t) == "Today"
     assert n.short(t - 7200) == "31/12/26" && n.day_name(t - 7200) == "Yesterday"
     assert n.long(t) == "Fri 1 Jan 2027, 00:30"
+}
+
+test "a day in summer and one in winter have their own offset" {
+    // Brussels: from 28 March 2027, 01:00 in UTC, two hours ahead.
+    let z = Zone { steps: [(1790000000, 3600), (1806195600, 7200)] }
+    let (winter, summer) = (z.secs(20822, 540), z.secs(20999, 540))
+    assert winter == 20822 * 86400 + 8 * 3600 && summer == 20999 * 86400 + 7 * 3600
+    assert z.day(summer) == 20999 && z.minute(summer) == 540 && z.minute(winter) == 540
+    assert z.day(z.secs(20822, 10)) == 20822
+}
+
+test "days and months have their names" {
+    // 4 January 2027 is a Monday.
+    assert weekday(20822) == 0 && weekday_name(20822) == "Monday" && day_short(20822, 20822) == "Mon 4 Jan" && day_short(20822, 20800) == "Mon 4 Jan 2027"
+    assert month_start(20822, 0) == 20819 && month_start(20822, -1) == 20788 && month_start(20822, 1) == 20850
+    assert clock(545) == "09:05" && clock(1440) == "00:00"
 }

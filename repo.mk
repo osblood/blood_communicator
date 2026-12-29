@@ -1,8 +1,9 @@
-# blood_communicator: a contract of its own, and two programs with a window beside the server
+# blood_communicator: a contract of its own, and four programs with a window beside the server
 NAME     = blood_communicator
-WINDOWS  = blood_mail blood_chat
+# The names are those of skill blood_apps.
+WINDOWS  = hmail hchat hcal hcontacts
 
-.PHONY: client windows install-windows test-windows
+.PHONY: client windows install-windows test-windows test-two-heroes
 
 # The windows know the contract as a client: client/gen comes from server/gen.
 gen-check lint test build release windows: client
@@ -10,11 +11,20 @@ client: gen
 	@scripts/client.sh
 
 ##@ Windows
-windows: ## Build blood_mail and blood_chat (once before: make setup in ../blood_lib)
-	@for w in mail chat; do ../blood_lib/scripts/build_window.py $${w}_app.main target/blood_$$w || exit 1; done
+windows: ## Build hmail, hchat, hcal and hcontacts (on Linux once before: make setup in ../blood_lib)
+	@../blood_lib/scripts/build_window.py mail_app.main target/hmail
+	@../blood_lib/scripts/build_window.py chat_app.main target/hchat
+	@../blood_lib/scripts/build_window.py calendar_app.main target/hcal
+	@../blood_lib/scripts/build_window.py contacts_app.main target/hcontacts
 
 install-windows: windows ## Build them and put them in ~/hero/bin
-	@for w in $(WINDOWS); do install -D target/$$w $(BIN)/$$w; done
+	@for w in $(WINDOWS); do mkdir -p $(BIN) && cp target/$$w $(BIN)/$$w.new && mv -f $(BIN)/$$w.new $(BIN)/$$w || exit 1; done
 
-test-windows: ## Two people on two Heroes use them: this account, and root of this machine
+# `make install` is the server and the windows.
+install: install-windows
+
+test-windows: windows ## hcal and hcontacts are used, against the service that runs here (PICTURES=folder)
+	@ui_test/test_hcal.py $(PICTURES) & a=$$!; ui_test/test_hcontacts.py $(PICTURES); b=$$?; wait $$a && exit $$b
+
+test-two-heroes: windows ## Two people on two Heroes use hmail and hchat: this account, and root of this machine
 	@ui_test/two_heroes.py $(PICTURES)

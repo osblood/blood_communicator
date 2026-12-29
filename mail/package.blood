@@ -1,4 +1,4 @@
-/// `blood_mail`: the mail of this Hero in a window.
+/// `hmail`: the mail of this Hero in a window.
 Package {
     name: "mail_app"
     entry: "mail_app.main"
