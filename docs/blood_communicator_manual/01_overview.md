@@ -21,7 +21,7 @@ hchat            # opens a window; --dark for a dark one
 | Chapters | |
 |---|---|
 | 2 to 6 | what works today. Each ends with what is missing |
-| 7 | groups that reach everyone for sure: **built, but for files and opening the router** |
+| 7 | groups that reach everyone for sure: **built, but for files** |
 | 8 | **a proposal**: signals, and a place for agents |
 | 9 | the whole list of features, with what was tested |
 

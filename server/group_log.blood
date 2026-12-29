@@ -26,6 +26,8 @@ pub const MEMBER: str = "group.member"
 pub const OUT: str = "group.out"
 pub const LEAVE: str = "group.leave"
 pub const ADMIN: str = "group.admin"
+/// A member that is always on, and only keeps copies.
+pub const KEEPER: str = "group.keeper"
 pub const KEY: str = "group.key"
 pub const NAME_IT: str = "group.name"
 pub const TEXT: str = "chat.text"
@@ -109,7 +111,7 @@ pub fn sign_key_of(seed: [u8; 32]) -> str { std.text.to_hex(std.crypto.ed25519_p
 
 /// Somebody in a group. `rank`: 0 is no administrator, and a lower number was one earlier.
 @derive(std.Eq)
-pub struct Member { pub key: str, pub name: str, pub rank: u64, pub since: i64 }
+pub struct Member { pub key: str, pub name: str, pub rank: u64, pub since: i64, pub keeper: bool = false }
 
 /// Of `who` only the entries up to `until` count, but for those with a clock of `ends` or more: then they were let in again.
 @derive(std.Eq)
@@ -188,7 +190,14 @@ priv fn replay(sorted: Vec<comm.groups.Entry>, cuts: Vec<Cut>) -> Fold {
             f.members = [m.clone() for m in f.members if m.key != e.author]
             f.cuts.push(Cut { who: e.author.clone(), until: e.number, ends: std.u64.MAX })
             // A group always has an administrator: when the last one leaves, it is who is in it longest.
-            if f.members.len() > 0 && f.members.all({ m => m.rank == 0 }) { f.members[0].rank = next; next += 1 }
+            // Not one that only keeps copies, when there is anybody else.
+            if f.members.len() > 0 && f.members.all({ m => m.rank == 0 }) {
+                let heir: u64 = 0
+                for i in 0..f.members.len() { if !f.members[i].keeper { heir = i; break } }
+                f.members[heir].rank = next
+                f.members[heir].keeper = false
+                next += 1
+            }
             continue
         }
         if by.rank == 0 { continue }
@@ -206,9 +215,12 @@ priv fn replay(sorted: Vec<comm.groups.Entry>, cuts: Vec<Cut>) -> Fold {
         if e.kind == ADMIN && there is .Some(m) {
             for i in 0..f.members.len() {
                 if f.members[i].key != s.who { continue }
-                if s.on && m.rank == 0 { f.members[i].rank = next; next += 1 }
+                if s.on && m.rank == 0 && !m.keeper { f.members[i].rank = next; next += 1 }
                 if !s.on && m.rank > by.rank { f.members[i].rank = 0 }
             }
+        }
+        if e.kind == KEEPER && there is .Some(m) && m.rank == 0 {
+            for i in 0..f.members.len() { if f.members[i].key == s.who { f.members[i].keeper = s.on } }
         }
         if e.kind == KEY && there is .Some(_) { f.keys.push((s.who.clone(), s.sign_key.clone())) }
         if e.kind == NAME_IT && title_ok(s.title) { f.title = s.title.clone() }
@@ -277,6 +289,23 @@ test "only administrators change a group, and nobody takes out one who was it ea
     back.push(change(A, 6, 9, MEMBER, Said { who: C, name: "Carl" }))
     let g = fold(back)
     assert g.is_in(C) && g.counts(C, 2, 4) && !g.counts(C, 3, 6) && g.counts(C, 4, 9) && g.limit(C) == std.u64.MAX
+}
+
+test "one that only keeps copies becomes no administrator" {
+    let all: Vec<comm.groups.Entry> = [
+        change(A, 1, 1, MADE, Said { title: "Club", name: "Ann" }), change(A, 2, 2, MEMBER, Said { who: B, name: "Box" }), change(A, 3, 3, MEMBER, Said { who: C, name: "Carl" }),
+        change(C, 1, 4, KEEPER, Said { who: C, on: true }), change(A, 4, 4, KEEPER, Said { who: B, on: true }), change(A, 5, 5, ADMIN, Said { who: B, on: true }),
+        change(A, 6, 6, KEEPER, Said { who: A, on: true }),
+    ]
+    let f = fold(all)
+    assert [m.keeper for m in f.members] == [false, true, false] && f.rank(B) == 0
+    // Box is in it longest, and still it is Carl who comes after Ann.
+    all.push(change(A, 7, 7, LEAVE, Said {}))
+    assert fold(all).rank(C) > 0 && fold(all).rank(B) == 0
+    // With nobody else left it is one, for a group can always be changed.
+    all.push(change(C, 2, 8, LEAVE, Said {}))
+    let g = fold(all)
+    assert g.rank(B) > 0 && g.members.all({ m => !m.keeper })
 }
 
 test "an entry is of who signed it, and nothing in it can be changed" {

@@ -423,9 +423,14 @@ pub fn whom(s: comm.groups.GroupState, f: Fold, me: str, off: Vec<str>, dice: u6
     let all: Vec<str> = if f.members.len() > 0 { [m.key.clone() for m in f.members if m.key != me && !off.contains(m.key)] } else { [k.clone() for k in s.ask if k != me && !off.contains(k)] }
     if all.len() == 0 { return .None }
     let lacking: Vec<str> = [k.clone() for k in all if !is_level(s, f, k)]
+    // One that is always on first: then the message is there for whoever comes later.
+    if s.news > 0 { for k in lacking { if f.member(k) is .Some(m) && m.keeper { return .Some(k.clone()) } } }
     if s.news > 0 && lacking.len() > 0 { return .Some(lacking[dice % lacking.len()].clone()) }
     .Some(all[dice % all.len()].clone())
 }
+
+/// Whether no other Hero ever answered about this group: then there is nobody to tell that we left it.
+priv fn nobody_knows(s: comm.groups.GroupState, me: str) -> bool { s.keys.len() == 0 && s.has.all({ h => h.member == me }) }
 
 /// How a meeting went. `Nobody`: there was nobody left to ask.
 @derive(Copy, std.Eq)
@@ -439,7 +444,13 @@ pub fn plan_next(group_key: str, last: Meeting) needs { sql.Db, store.Place, std
     if last == .Held && s.news > 0 { s.news -= 1 }
     // We are out: once some of the others know it, there is nothing left to do but to wait for a new hello.
     if s.out || (f.members.len() > 0 && !f.is_in(me)) {
-        if s.out || s.news == 0 { if is_erased(group_key)? { return forget_group(group_key)? } }
+        let alone = nobody_knows(s, me)
+        if (s.out || s.news == 0 || alone) && is_erased(group_key)? {
+            forget_group(group_key)?
+            // The row stays so that nobody brings the group back. Here there is nobody who could.
+            if alone && group_with(group_key)? is .Some(c) { let _ = store.delete<comm.messages.Conversation>(c.sid ?? "")? }
+            return ()
+        }
         s.next_at = at(now() + if s.out || s.news == 0 { DAY } else { EAGER })
         let _ = store.set(s)?
         return ()
@@ -466,10 +477,13 @@ pub fn dice() -> u64 needs { std.sys.Random } {
 priv const OFF_FOR: i64 = 60
 
 /// One meeting in each group where it is time. `off`: who did not answer, and until when they are left alone.
-priv fn meet_all(mut off: Vec<(str, i64)>) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, Router, Pulse, Disk } fails { rpcbin.Fault } {
+priv fn meet_all(mut off: Vec<(str, i64)>, mut look_at: i64) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Router, Pulse, Disk } fails { rpcbin.Fault } {
     let time = now()
     off = [x.clone() for x in off if x.1 > time]
-    for s in groups_due()? {
+    let due = groups_due()?
+    // A router that does not do it now is asked again. Who can be met already is met meanwhile.
+    look_at = try { tend_doors(due, look_at)? } catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("doors: $text"); time + OFF_FOR } }
+    for s in due {
         let dice = dice()
         let resting: Vec<str> = [x.0.clone() for x in off]
         let .Some(hero) = whom(s, fold_of(s.group_key)?, our_key()?, resting, dice) else { plan_next(s.group_key, .Nobody)?; continue }
@@ -494,8 +508,9 @@ pub fn keep_meeting() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random
     scope {
         let until = std.tasks.scope_token()
         let off: Vec<(str, i64)> = []
+        let look_at: i64 = 0
         while !until.wait_timeout(1000000000) {
-            try { meet_all(mut off)? } catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("groups: $text") }
+            try { meet_all(mut off, mut look_at)? } catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("groups: $text") }
         }
     }
 }

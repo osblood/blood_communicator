@@ -1,0 +1,167 @@
+/// Our router, and the members of our groups. It must know where a member is, and let that member call the domain
+/// `guest` here, and nothing else. Without this each owner would have to set that by hand for each other member.
+///
+/// What the owner set stays as it is: we add a rule only for who may not call yet, and take away only that rule. The
+/// row that says where a Hero is stays: it lets nobody in, and another service may use it by then.
+namespace comm
+
+priv const DOOR_NOTE: str = "blood_communicator: in a group with us"
+/// How often the doors are looked over.
+priv const LOOK_OVER: i64 = 600
+
+/// A Hero in a group with us, as the doors see it.
+@derive(std.Eq)
+pub struct Near {
+    pub key: str,
+    pub name: str,
+    /// May it call us? Not before a signed entry says that it is a member.
+    pub inside: bool,
+}
+
+/// Who is near in this group: the members, or whom the hello named while we have nothing yet. Never one we blocked.
+pub fn near_in(s: comm.groups.GroupState, f: Fold, me: str) -> Vec<Near> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let out: Vec<Near> = []
+    if s.out || (f.members.len() > 0 && !f.is_in(me)) { return out }
+    for m in f.members { if m.key != me && !blocked(m.key)? { out.push(Near { key: m.key.clone(), name: m.name.clone(), inside: true }) } }
+    if f.members.len() == 0 { for k in s.ask { if k != me && !blocked(k)? { out.push(Near { key: k.clone(), name: "", inside: false }) } } }
+    out
+}
+priv fn blocked(key: str) -> bool needs { sql.Db, store.Place } fails { rpcbin.Fault } { if contact_with(key, "")? is .Some(c) { c.trust == .Blocked } else { false } }
+
+/// Who is not a member any more, but must still be able to hear that: taken out of a group that we are in, or in one
+/// that we left while the others do not know it yet.
+priv fn leaving_in(s: comm.groups.GroupState, f: Fold, me: str) -> Vec<str> {
+    if s.out { return [] }
+    if f.is_in(me) { return [c.who.clone() for c in f.cuts if c.ends == std.u64.MAX && c.who != me] }
+    if s.news > 0 { [m.key.clone() for m in f.members if m.key != me] } else { [] }
+}
+
+pub fn door_of(key: str) -> Option<comm.groups.Door> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let there = store.having<comm.groups.Door>([store.word_cell("router_key", key)])?
+    if there.len() > 0 { .Some(there[0].clone()) } else { .None }
+}
+
+/// Of these, for whom there is something to do at the router. When we opened nothing for a Hero, because it could call
+/// already, that is looked at again each day. What we opened and the owner closed stays closed.
+priv fn to_open(all: Vec<Near>) -> Vec<Near> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let time = now()
+    let out: Vec<Near> = []
+    for n in all {
+        let there = door_of(n.key)?
+        let good = if there is .Some(d) { d.idle_since.secs == 0 && (!n.inside || d.opened || time - d.checked_at.secs < DAY) } else { false }
+        if !good { out.push(n.clone()) }
+    }
+    out
+}
+
+/// A name for the router: small letters and digits of theirs, and both ends of their key, so nobody can easily take the name of another.
+priv fn router_name(n: Near) -> str {
+    let word = ""
+    let name = std.text.lower(n.name)
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if ((b >= 48 && b <= 57) || (b >= 97 && b <= 122)) && word.len() < 15 { word.push(name[i..i + 1]) }
+    }
+    "${if word.len() == 0 { "hero" } else { word }}-${n.key[0..6]}${n.key[58..64]}"
+}
+
+priv fn our_rule(name: str) -> comm.router.AccessRule { comm.router.AccessRule { r#service: name.clone(), domain: "guest", method: "*" } }
+
+/// Lets our router know these, and lets them in to `name`, which is what we are called here. Doing it twice changes
+/// nothing. One that the router refuses does not stop the others.
+pub fn open_doors(all: Vec<Near>, name: str) needs { sql.Db, store.Place, std.sys.Clock, comm.router.Remoting } fails { rpcbin.Fault } {
+    if all.len() == 0 { return () }
+    let known = [r.pubkey.clone() for r in comm.router.Remoting.remote_router_list_full()?]
+    let wrong: Option<rpcbin.Fault> = .None
+    for n in all { try { open_door(n, known.contains(n.key), name)? } catch { rpcbin.Fault { status, code, text, data } => wrong = .Some(rpcbin.Fault { status, code, text: "${router_name(n)}: $text", data }) } }
+    if wrong is .Some(f) { fail f }
+}
+priv fn open_door(n: Near, known: bool, name: str) needs { sql.Db, store.Place, std.sys.Clock, comm.router.Remoting } fails { rpcbin.Fault } {
+    if !known {
+        let label: Option<str> = if store.is_blank(n.name) { .None } else { .Some(preview(n.name)) }
+        let _ = comm.router.Remoting.remote_router_set(comm.router.RemoteRouter { pubkey: n.key.clone(), name: router_name(n), label, description: .Some(DOOR_NOTE) })?
+    }
+    let d = door_of(n.key)? ?? comm.groups.Door { router_key: n.key.clone(), opened: false, checked_at: at(0), idle_since: at(0) }
+    d.idle_since = at(0)
+    if n.inside && !d.opened {
+        if !may_guest(n.key, name)? {
+            let g = grant_for(n.key)? ?? comm.router.AccessGrant { subject: n.key.clone(), note: .Some(DOOR_NOTE) }
+            g.access.push(our_rule(name))
+            let _ = comm.router.Remoting.access_grant_set(g)?
+            d.opened = true
+        }
+        d.checked_at = at(now())
+    }
+    let _ = store.set(d)?
+}
+priv fn may_guest(key: str, name: str) -> bool needs { comm.router.Remoting } fails { rpcbin.Fault } {
+    comm.router.Remoting.access_check(comm.router.AccessCheck { pubkey: key.clone(), r#service: name.clone(), domain: "guest", method: .Some("group_sync") })?.allowed
+}
+/// The grant of this key itself, not the one for every key.
+priv fn grant_for(key: str) -> Option<comm.router.AccessGrant> needs { comm.router.Remoting } fails { rpcbin.Fault } {
+    for g in comm.router.Remoting.access_grant_list_full()? { if g.subject == key { return .Some(g.clone()) } }
+    .None
+}
+
+/// Takes our rule away again. What else that Hero may do stays.
+priv fn close_door(d: comm.groups.Door, name: str) needs { sql.Db, store.Place, comm.router.Remoting } fails { rpcbin.Fault } {
+    if d.opened && grant_for(d.router_key)? is .Some(g) {
+        let ours = our_rule(name)
+        let left = [r.clone() for r in g.access if r != ours]
+        if left.len() < g.access.len() {
+            if left.len() == 0 && !g.admin && (g.note ?? "") == DOOR_NOTE { let _ = comm.router.Remoting.access_grant_delete(g.sid ?? "")? } else {
+                let x = g.clone()
+                x.access = left
+                let _ = comm.router.Remoting.access_grant_set(x)?
+            }
+        }
+    }
+    let _ = store.delete<comm.groups.Door>(d.sid ?? "")?
+}
+
+/// Closes the doors of who is in no group with us any more. Who was taken out can still ask for a month, to hear it.
+pub fn close_doors(name: str) needs { sql.Db, store.Place, std.sys.Clock, comm.router.Remoting } fails { rpcbin.Fault } {
+    let doors = store.all<comm.groups.Door>()?
+    if doors.len() == 0 { return () }
+    let me = our_key()?
+    let near: Vec<str> = []
+    let leaving: Vec<str> = []
+    for s in store.all<comm.groups.GroupState>()? {
+        let f = fold_of(s.group_key)?
+        for n in near_in(s, f, me)? { near.push(n.key.clone()) }
+        for k in leaving_in(s, f, me) { leaving.push(k.clone()) }
+    }
+    let time = now()
+    for d in doors {
+        if near.contains(d.router_key) { continue }
+        if !leaving.contains(d.router_key) || (d.idle_since.secs > 0 && time - d.idle_since.secs > AWAY) { close_door(d, name)?; continue }
+        if d.idle_since.secs == 0 { let x = d.clone(); x.idle_since = at(time); let _ = store.set(x)? }
+    }
+}
+
+/// Opens what these groups need, and now and then closes what nobody needs. Gives when to look over all next.
+pub fn tend_doors(due: Vec<comm.groups.GroupState>, look_at: i64) -> i64 needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.tasks.Tasks, Router } fails { rpcbin.Fault } {
+    let need: Vec<Near> = []
+    if due.len() > 0 {
+        let me = our_key()?
+        for s in due { for n in to_open(near_in(s, fold_of(s.group_key)?, me)?)? { if !need.any({ x => x.key == n.key }) { need.push(n.clone()) } } }
+    }
+    let look = now() >= look_at
+    if need.len() == 0 && !look { return look_at }
+    try { with_timeout(std.time.millis(3 * PATIENCE_MS)) {
+        let peer = open_here("hero_router")?
+        defer { close_at(peer) }
+        provide { comm.router.Remoting.Remote(peer) } { if look { close_doors(Router.own())? }; open_doors(need, Router.own())? }
+    } } catch { std.tasks.Timeout => fail rpcbin.Fault { status: 9, code: -32603, text: "hero_router did not answer in time" }, rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+    if look { now() + LOOK_OVER } else { look_at }
+}
+
+test "what is asked of the router is what its schema says" {
+    let all = comm.router.Remoting.Rpc.methods("hero_router")
+    // From `oschema ids` on the schemas of hero_router.
+    let want: Vec<(str, str)> = [
+        ("remote_router_list_full", "e6de6bf08e106111"), ("remote_router_set", "f34dd0a390222800"), ("access_grant_list_full", "5f7a18b7708f055a"), ("access_grant_set", "44f21041dd060564"),
+        ("access_grant_delete", "88cd72891ca2e10b"), ("access_check", "aa19077a73d9a4b3"),
+    ]
+    for w in want { assert all.any({ m => m.full.ends_with("/${w.0}") && std.text.to_hex(m.id) == w.1 }) }
+}

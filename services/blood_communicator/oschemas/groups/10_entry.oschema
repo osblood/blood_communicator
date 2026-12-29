@@ -8,7 +8,7 @@ Entry = {
   before:     str    # fingerprint of number-1; ""=the first
   clock:      u64    # of the member list: a change is one more than all it knew of
   at:         otime  # clock of the author
-  kind:       str    # chat.text, chat.edit, chat.delete, group.made, group.member, group.out, group.leave, group.admin, group.key, group.name
+  kind:       str    # chat.text, chat.edit, chat.delete, group.made, group.member, group.out, group.leave, group.admin, group.keeper, group.key, group.name
   about:      str    # <author>/<number> that it answers, changes or deletes; ""=none
   body_print: str    # fingerprint of body
   body:       str    # JSON; ""=deleted

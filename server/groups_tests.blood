@@ -44,7 +44,7 @@ priv fn change_at(i: u64, group: str, req: comm.messages.GroupEditReq) needs { s
     r.conversation_sid = (talk_at(i, group)?.sid ?? "").clone()
     provide { store.Place.Is(CONTRACT, i) } { provide { comm.messages.MessagesApi.Live } { let _ = comm.messages.MessagesApi.group_edit(r)? } }
 }
-priv fn no_change() -> comm.messages.GroupEditReq { comm.messages.GroupEditReq { conversation_sid: "", title: "", add_contact_sids: [], remove_keys: [], add_admins: [], drop_admins: [] } }
+priv fn no_change() -> comm.messages.GroupEditReq { comm.messages.GroupEditReq { conversation_sid: "", title: "", add_contact_sids: [], remove_keys: [], add_admins: [], drop_admins: [], add_keepers: [], drop_keepers: [] } }
 
 /// Hero `i` meets Hero `j`, as `keep_meeting` does. False when that did not work.
 priv fn visits(i: u64, group: str, j: u64) -> bool needs { sql.Db, std.sys.Clock } {
@@ -224,6 +224,64 @@ test "a month away: nobody waits for that member, who still gets everything" {
         assert states[2].away && states[2].lacks > 0 && !states[1].away && states[1].lacks == 0
         assert visits(3, g, 2) && sees(3, g)?.len() == 60 && talk_at(3, g)?.unread == 60
         assert sees(3, g)? == sees(1, g)? || sees(3, g)?.len() == sees(1, g)?.len()
+    }
+}
+
+test "a group that is erased before anybody heard of it is gone at once" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(3)?
+        let a = group_of_all(3)?
+        let b = group_of_all(3)?
+        // Of the second one 2 has heard.
+        assert visits(1, b, 2)
+        for g in [a.clone(), b.clone()] {
+            let sid = (talk_at(1, g)?.sid ?? "").clone()
+            provide { store.Place.Is(CONTRACT, 1) } { provide { comm.messages.MessagesApi.Live } { let _ = comm.messages.MessagesApi.conversation_erase(sid)? }; plan_next(g, .Failed)? }
+        }
+        provide { store.Place.Is(CONTRACT, 1) } {
+            assert state_of(a)? is .None && state_of(b)? is .Some(_)
+            let waits = store.all<comm.outbox.Sending>()?
+            assert group_with(a)? is .None && group_with(b)? is .Some(_)
+            let of_b = (talk_at(1, b)?.sid ?? "").clone()
+            assert waits.all({ s => s.item_sid == of_b })
+        }
+    }
+}
+
+test "one that only keeps copies: it counts as a copy, nobody waits for it, and it does not write" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(5)?
+        let g = group_of_all(5)?
+        for j in 2..6 { joins(j, g) }
+        let four = no_change()
+        four.add_keepers = [key_of_hero(4)]
+        assert is_refused(try { change_at(2, g, four)?; true })
+        change_at(1, g, four)?
+        assert visits(1, g, 4) && talk_at(4, g)?.keepers == [key_of_hero(4)]
+        assert is_refused(try { let _ = says(4, g, "I")?; true })
+        let both = no_change()
+        both.add_admins = [key_of_hero(4)]
+        assert is_refused(try { change_at(1, g, both)?; true })
+        // It is met first, and with one more there are three copies.
+        std.sys.Clock.Test.advance(std.time.seconds(100))
+        let sid = says(1, g, "hello")?
+        for d in 0..8 { provide { store.Place.Is(CONTRACT, 1) } { let s = state_of(g)? ?? { fail missing("group") }; assert whom(s, fold_of(g)?, key_of_hero(1), [], d) == .Some(key_of_hero(4)) } }
+        assert visits(1, g, 4) && state_at(1, sid)? == .Waiting && talk_at(4, g)?.unread == 0
+        assert visits(1, g, 2) && state_at(1, sid)? == .Safe
+        // A later message, which the keeper lacks: all people have it, so it is everywhere.
+        let two = says(1, g, "bye")?
+        assert visits(1, g, 2) && visits(1, g, 3) && state_at(1, two)? != .Delivered
+        assert visits(1, g, 5) && state_at(1, two)? == .Delivered
+        // 5 gets all of it from the keeper alone.
+        let _ = says(2, g, "from 2")?
+        assert visits(2, g, 4) && visits(5, g, 4) && sees(5, g)?.contains("H2: from 2")
+        let back = no_change()
+        back.drop_keepers = [key_of_hero(4)]
+        change_at(1, g, back)?
+        assert visits(1, g, 4) && talk_at(4, g)?.keepers.len() == 0
+        let _ = says(4, g, "I may again")?
     }
 }
 

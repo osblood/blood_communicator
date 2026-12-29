@@ -6,3 +6,4 @@ namespace comm.groups
 
 impl store.Rules for GroupState {}
 impl store.Rules for StoredEntry {}
+impl store.Rules for Door {}

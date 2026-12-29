@@ -88,14 +88,14 @@ def session_of(router_key):
     return got[at + 1:at + 17]
 
 
-def own(method, **params):
+def own(method, service=NAME, **params):
     """As the owner: JSON through hero_router."""
     domain, name = method.split("/")
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(20)
         s.connect(str(SOCKETS / "local/hero_router/rpc.sock"))
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": name, "params": params}).encode()
-        s.sendall(f"POST /local/{NAME}/api/{domain}/rpc HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+        s.sendall(f"POST /local/{service}/api/{domain}/rpc HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
         head, _, rest = s.makefile("rb").read().partition(b"\r\n\r\n")
     if b"chunked" in head.lower():
         out = b""
@@ -115,6 +115,25 @@ def own(method, **params):
 def must(true, why):
     if not true:
         raise RuntimeError(why)
+
+
+def router(method, **params):
+    return own("remoting/" + method, service="hero_router", **params)
+
+
+def grant_of(key):
+    """What the router lets this key call at the service of this test."""
+    return [f"{r['service']}/{r['domain']}/{r['method']}" for g in router("access_grant_list_full") if g["subject"] == key for r in g["access"]]
+
+
+def forget_at_router():
+    """The Heroes of this test are nobody's: a row and a grant of theirs can only come from here."""
+    for g in router("access_grant_list_full"):
+        if g["subject"] in (ANN, EVE):
+            router("access_grant_delete", sid=g["sid"])
+    for r in router("remote_router_list_full"):
+        if r["pubkey"] in (ANN, EVE):
+            router("remote_router_delete", sid=r["sid"])
 
 
 def answers():
@@ -205,9 +224,21 @@ def steps():
     states = own("groups/member_states", conversation_sid=group["sid"])
     must([(m["admin"], m["heard"]) for m in states] == [(True, True), (False, False)], f"members: {states}")
     must(refused("groups/stored_entry_set", data={}), "stored_entry_set is open")
+    must(refused("groups/door_set", data={}), "door_set is open")
     must(any(s["kind"] == "group_hello" for s in own("outbox/sending_open")), "no hello waits for the new member")
 
-    print("7. it stops by itself, and its rows are there after it")
+    print("7. the router knows the member now, and lets it in to guest, and to nothing else")
+    for _ in range(200):
+        if grant_of(ANN):
+            break
+        time.sleep(0.05)
+    must(grant_of(ANN) == [f"{NAME}/guest/*"], f"grant of the member: {grant_of(ANN)}")
+    must([r["name"] for r in router("remote_router_list_full") if r["pubkey"] == ANN] == ["ann-aaaaaaaaaaaa"], "the router does not know the member")
+    must(grant_of(EVE) == [], "a stranger was let in")
+    may = lambda domain, method: router("access_check", req={"pubkey": ANN, "service": NAME, "domain": domain, "method": method})["allowed"]
+    must(may("guest", "group_sync") and not may("messages", "conversation_inbox"), "the router lets the member in to the wrong things")
+
+    print("8. it stops by itself, and its rows are there after it")
     proc("service", "stop", NAME)
     for _ in range(300):
         if not OURS.exists():
@@ -227,6 +258,7 @@ def steps():
 
 
 def clean():
+    forget_at_router()
     proc("service", "stop", NAME, check=False)
     proc("service", "remove", NAME, check=False)
     shutil.rmtree(DATA, ignore_errors=True)

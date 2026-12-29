@@ -6,8 +6,15 @@ namespace comm
 pub const PATIENCE_MS: i64 = 8000
 
 /// The router. A worker may not ask the environment itself where it is.
-pub shareable service Router { fn peer() -> rpcbin.Peer }
-pub layer Router.At(router: rpcbin.Peer): Router { fn peer() -> rpcbin.Peer { router.clone() } }
+pub shareable service Router {
+    fn peer() -> rpcbin.Peer
+    /// The name this service runs under here: others are let in to that one.
+    fn own() -> str
+}
+pub layer Router.At(router: rpcbin.Peer, name: str): Router {
+    fn peer() -> rpcbin.Peer { router.clone() }
+    fn own() -> str { name.clone() }
+}
 
 /// Where the router puts a service of another Hero: `<sockets>/<first 16 digits of its key>/<service>/rpc_bin.sock`.
 priv fn place_of(router: str, hero: str) -> str { router.replace("/local/hero_router/", "/${hero[0..16]}/$NAME/") }

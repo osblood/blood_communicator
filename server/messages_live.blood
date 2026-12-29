@@ -72,7 +72,7 @@ pub layer MessagesApi.Live: MessagesApi needs { sql.Db, store.Place, std.sys.Clo
         let me = comm.our_key()?
         if c.group_key.len() == 0 { fail store.refused("this is no group") }
         if comm.state_of(c.group_key)? is .Some(_) { return edit_signed(c, req)? }
-        if req.add_admins.len() > 0 || req.drop_admins.len() > 0 { fail store.refused("an old group has only one administrator: make a new one") }
+        if req.add_admins.len() > 0 || req.drop_admins.len() > 0 || req.add_keepers.len() > 0 || req.drop_keepers.len() > 0 { fail store.refused("an old group has one administrator, and nobody who only keeps copies: make a new one") }
         if c.admin_key != me { fail store.refused("only who made the group can change it") }
         // Who goes out must hear that too, so they are asked before.
         let hear = comm.hearers(c)?
@@ -112,6 +112,7 @@ pub layer MessagesApi.Live: MessagesApi needs { sql.Db, store.Place, std.sys.Clo
         let c = if req.conversation_sid.len() > 0 { store.get<Conversation>(req.conversation_sid)? } else { let _ = comm.hero_of(req.contact_sid)?; comm.conversation_with(req.contact_sid)? }
         if c.left { fail store.refused("you are not in this group any more") }
         let signed = comm.state_of(c.group_key)? is .Some(_)
+        if signed && c.keepers.contains(comm.our_key()?) { fail store.refused("this Hero only keeps copies of the group: it does not write in it") }
         let hear: Vec<str> = if signed { [] } else { comm.hearers(c)? }
         let sid = (c.sid ?? "").clone()
         if req.reply_to_sid is .Some(r) && store.get<Message>(r)?.conversation_sid != sid { fail store.refused("reply_to_sid: a message of another conversation") }
@@ -216,8 +217,15 @@ priv fn edit_signed(c: Conversation, req: GroupEditReq) -> Conversation needs { 
         put(key, comm.MEMBER, comm.Said { who: members[i].router_key.clone(), name: members[i].name.clone() })?
         comm.queue(members[i].router_key, .GroupHello, c.sid ?? "")?
     }
+    for k in req.drop_keepers { if comm.fold_of(key)?.member(k) is .Some(m) && m.keeper { put(key, comm.KEEPER, comm.Said { who: k.clone(), on: false })? } }
+    for k in req.add_keepers {
+        let .Some(m) = comm.fold_of(key)?.member(k) else { fail store.refused("add_keepers: not a member") }
+        if m.rank > 0 { fail store.refused("an administrator cannot be one that only keeps copies") }
+        if !m.keeper { put(key, comm.KEEPER, comm.Said { who: k.clone(), on: true })? }
+    }
     for k in req.add_admins {
-        if !members.any({ m => m.router_key == k }) { fail store.refused("add_admins: not a member") }
+        let .Some(m) = comm.fold_of(key)?.member(k) else { fail store.refused("add_admins: not a member") }
+        if m.keeper { fail store.refused("one that only keeps copies cannot be administrator") }
         if comm.fold_of(key)?.rank(k) == 0 { put(key, comm.ADMIN, comm.Said { who: k.clone(), on: true })? }
     }
     for k in req.drop_admins {

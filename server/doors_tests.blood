@@ -1,0 +1,150 @@
+/// The doors at our router, with a router that is two tables here. It has the rules of the real one that count for us:
+/// a key has one grant, and the grant for `*` counts for every key beside its own.
+namespace comm
+
+priv fn make_router() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE r_rows (key TEXT PRIMARY KEY, name TEXT UNIQUE)".exec()?
+    let _ = sql"CREATE TABLE r_grants (subject TEXT PRIMARY KEY, rules TEXT, note TEXT)".exec()?
+}
+priv fn rule_text(r: comm.router.AccessRule) -> str { "${r.r#service}/${r.domain}/${r.method}" }
+priv fn rules_in(text: str) -> Vec<comm.router.AccessRule> {
+    let out: Vec<comm.router.AccessRule> = []
+    for x in text.split(";") { let p = x.split("/"); if p.len() == 3 { out.push(comm.router.AccessRule { r#service: p[0].clone(), domain: p[1].clone(), method: p[2].clone() }) } }
+    out
+}
+/// The rules of a key at the router, or "none".
+priv fn rules_at(key: str) -> str needs { sql.Db } fails { sql.Error } { sql"SELECT coalesce((SELECT rules FROM r_grants WHERE subject = $key), 'none')".scalar<str>()? }
+priv fn rows_at() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM r_rows".scalar<i64>()? }
+
+@derive(sql.Row)
+priv struct RouterRow { key: str, name: str }
+@derive(sql.Row)
+priv struct RouterGrant { subject: str, rules: str, note: str }
+
+priv layer comm.router.Remoting.Tables: comm.router.Remoting needs { sql.Db } {
+    fn info_get() -> comm.router.RouterInfo fails { rpcbin.Fault } { fail missing("info") }
+    fn remote_router_list_full() -> Vec<comm.router.RemoteRouter> fails { rpcbin.Fault } {
+        let all = sql"SELECT key, name FROM r_rows".query_as<RouterRow>() catch { e => fail store.broken(e) }
+        [comm.router.RemoteRouter { pubkey: r.key.clone(), name: r.name.clone() } for r in all]
+    }
+    fn remote_router_set(data: comm.router.RemoteRouter) -> str fails { rpcbin.Fault } {
+        let _ = sql"INSERT INTO r_rows VALUES (${data.pubkey}, ${data.name})".exec() catch { e => fail store.broken(e) }
+        data.pubkey.clone()
+    }
+    fn access_grant_list_full() -> Vec<comm.router.AccessGrant> fails { rpcbin.Fault } {
+        let all = sql"SELECT subject, rules, note FROM r_grants".query_as<RouterGrant>() catch { e => fail store.broken(e) }
+        [comm.router.AccessGrant { subject: g.subject.clone(), access: rules_in(g.rules), note: .Some(g.note.clone()), sid: .Some(g.subject.clone()) } for g in all]
+    }
+    fn access_grant_set(data: comm.router.AccessGrant) -> str fails { rpcbin.Fault } {
+        let rules = ""
+        for r in data.access { if rules.len() > 0 { rules.push(";") }; rules.push(rule_text(r)) }
+        // A key has one grant: a second one without the sid of the first is refused.
+        if data.sid is .Some(_) { let _ = sql"DELETE FROM r_grants WHERE subject = ${data.subject}".exec() catch { e => fail store.broken(e) } }
+        let _ = sql"INSERT INTO r_grants VALUES (${data.subject}, $rules, ${data.note ?? ""})".exec() catch { e => fail store.broken(e) }
+        data.subject.clone()
+    }
+    fn access_grant_delete(sid: str) -> bool fails { rpcbin.Fault } { let _ = sql"DELETE FROM r_grants WHERE subject = $sid".exec() catch { e => fail store.broken(e) }; true }
+    fn access_check(req: comm.router.AccessCheck) -> comm.router.AccessVerdict fails { rpcbin.Fault } {
+        let all = sql"SELECT subject, rules, note FROM r_grants".query_as<RouterGrant>() catch { e => fail store.broken(e) }
+        let method = req.method ?? ""
+        let allowed = all.any({ g => (g.subject == "*" || g.subject == req.pubkey) && rules_in(g.rules).any({ r => r.r#service == req.r#service && r.domain == req.domain && (r.method == "*" || r.method == method) }) })
+        comm.router.AccessVerdict { allowed, reason: "" }
+    }
+}
+
+/// What `keep_meeting` does for the doors of Hero `i` in this group, and then looks all over.
+priv fn doors_at(i: u64, g: str) needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    provide { store.Place.Is(CONTRACT, i), comm.router.Remoting.Tables } {
+        if state_of(g)? is .Some(s) { open_doors(to_open(near_in(s, fold_of(g)?, our_key()?)?)?, NAME)? }
+        close_doors(NAME)?
+    }
+}
+
+test "the members of a group may call guest and nothing else, and what the owner set stays" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(5)?
+        make_router()?
+        let ours = "$NAME/guest/*"
+        // The owner knows 3 already, and let it use a shop. 5 is no member.
+        let three = key_of_hero(3)
+        let _ = sql"INSERT INTO r_rows VALUES ($three, 'bob')".exec()?
+        let _ = sql"INSERT INTO r_grants VALUES ($three, 'shop/orders/list', 'mine')".exec()?
+        let who: Vec<str> = [sid_at(1, 2)?, sid_at(1, 3)?, sid_at(1, 4)?]
+        let g = provide { store.Place.Is(CONTRACT, 1) } { provide { comm.messages.MessagesApi.Live } { comm.messages.MessagesApi.group_new(comm.messages.GroupNewReq { title: "Club", contact_sids: who })?.group_key.clone() } }
+        doors_at(1, g)?
+        assert rows_at()? == 3 && rules_at(key_of_hero(2))? == ours && rules_at(three)? == "shop/orders/list;$ours" && rules_at(key_of_hero(5))? == "none"
+        // Again, and also a day later: nothing is there twice.
+        doors_at(1, g)?
+        std.sys.Clock.Test.advance(std.time.seconds(2 * 86400))
+        doors_at(1, g)?
+        assert rows_at()? == 3 && rules_at(three)? == "shop/orders/list;$ours"
+        // What the owner closed stays closed.
+        let four = key_of_hero(4)
+        let _ = sql"DELETE FROM r_grants WHERE subject = $four".exec()?
+        std.sys.Clock.Test.advance(std.time.seconds(2 * 86400))
+        doors_at(1, g)?
+        assert rules_at(four)? == "none"
+        // Taken out, 3 can still ask for a month, and hears that it is out. Then only what the owner gave is left.
+        let out = no_change()
+        out.remove_keys = [three.clone()]
+        change_at(1, g, out)?
+        doors_at(1, g)?
+        assert rules_at(three)? == "shop/orders/list;$ours"
+        std.sys.Clock.Test.advance(std.time.seconds(31 * 86400))
+        doors_at(1, g)?
+        assert rules_at(three)? == "shop/orders/list" && rules_at(key_of_hero(2))? == ours
+        // 1 leaves. While it tells that, the doors are open; after it they are closed.
+        let sid = (talk_at(1, g)?.sid ?? "").clone()
+        provide { store.Place.Is(CONTRACT, 1) } { provide { comm.messages.MessagesApi.Live } { let _ = comm.messages.MessagesApi.group_leave(sid)? } }
+        doors_at(1, g)?
+        assert rules_at(key_of_hero(2))? == ours
+        for _ in 0..3 { assert visits(1, g, 2); provide { store.Place.Is(CONTRACT, 1) } { plan_next(g, .Held)? } }
+        doors_at(1, g)?
+        assert rules_at(key_of_hero(2))? == "none" && rules_at(three)? == "shop/orders/list"
+    }
+}
+
+test "one that the router refuses does not stop the others" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(3)?
+        make_router()?
+        let g = group_of_all(3)?
+        // The name that 2 would get is taken.
+        let _ = sql"INSERT INTO r_rows VALUES ('x', 'h2-000000000002')".exec()?
+        assert is_refused(try { doors_at(1, g)?; true })
+        assert rules_at(key_of_hero(2))? == "none" && rules_at(key_of_hero(3))? == "$NAME/guest/*"
+        let _ = sql"DELETE FROM r_rows WHERE key = 'x'".exec()?
+        doors_at(1, g)?
+        assert rules_at(key_of_hero(2))? == "$NAME/guest/*"
+    }
+}
+
+test "a hello alone lets nobody in, and a grant for every key is enough" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(3)?
+        make_router()?
+        let g = group_of_all(3)?
+        // 2 heard only the hello: it may look for the others, and they not yet for it.
+        provide { rpcbin.Caller.Is(caller(1)), store.Place.Is(CONTRACT, 2) } { provide { comm.guest.GuestApi.Live } { provide { store.Place.Is(CONTRACT, 1) } { say_hello(g, key_of_hero(2))? } } }
+        doors_at(2, g)?
+        assert rows_at()? == 2 && rules_at(key_of_hero(1))? == "none"
+        // Every key may call already: there is nothing to open.
+        let all = "$NAME/guest/group_hello;$NAME/guest/group_sync"
+        let _ = sql"INSERT INTO r_grants VALUES ('*', $all, 'owner')".exec()?
+        assert visits(2, g, 1)
+        doors_at(2, g)?
+        assert rules_at(key_of_hero(1))? == "none"
+        // The owner took that away: a day later the members get their own.
+        let _ = sql"DELETE FROM r_grants".exec()?
+        std.sys.Clock.Test.advance(std.time.seconds(2 * 86400))
+        doors_at(2, g)?
+        assert rules_at(key_of_hero(1))? == "$NAME/guest/*" && rules_at(key_of_hero(3))? == "$NAME/guest/*"
+        // One we block gets nothing.
+        provide { store.Place.Is(CONTRACT, 2) } { let c = let_in(key_of_hero(1), "", "H1")?; c.trust = .Blocked; let _ = store.set(c)? }
+        doors_at(2, g)?
+        assert rules_at(key_of_hero(1))? == "none"
+    }
+}

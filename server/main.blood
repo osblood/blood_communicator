@@ -17,7 +17,7 @@ priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.Abou
 
 /// Rows that only the methods of this service write: a write past them would not reach the other Hero, or would let a
 /// row say what another Hero never said. The generated methods that write them are closed.
-priv const CLOSED: [str; 10] = ["group_state", "stored_entry", "event", "invite", "conversation", "message", "sending", "contact_request", "profile", "mail"]
+priv const CLOSED: [str; 11] = ["door", "group_state", "stored_entry", "event", "invite", "conversation", "message", "sending", "contact_request", "profile", "mail"]
 
 /// Who may call. The domain `guest` is for everybody and looks itself at who it is; all the rest is only for this
 /// Hero and its admins. So a new domain, or a new stored type, is closed until somebody opens it here.
@@ -136,7 +136,7 @@ priv fn serve_as(name: str, file: str, about: command_line.About) -> u8
     let begin = (std.sys.Clock.wall().ns / 1000000).to_u64()
     let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(name), carried: about.carried.clone() }
     try {
-        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), Router.At(rpcbin.router()), Pulse.On(std.sync.Atomic.new<u64>(begin)) } {
+        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), Router.At(rpcbin.router(), name), Pulse.On(std.sync.Atomic.new<u64>(begin)) } {
             store.make_tables()?
             open_all()?
             provide { Disk.Real } { run(server)? }

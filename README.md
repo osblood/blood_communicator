@@ -61,8 +61,9 @@ grant_set {"subject_kind": "group", "subject_sid": "<Clients>", "right": "calend
 
 ## Two Heroes
 
-hero_router has a gate of its own before ours, and it is closed. **This program does not open it: that is for the owner
-of the Hero.** On each of the two:
+hero_router has a gate of its own before ours, and it is closed. **For the members of a group this program
+does all of this by itself** (`server/doors.blood`): it adds what is missing for a member, on `guest` and nothing else, and
+takes that away again. For two people who are in no group together it is for the owner of each Hero:
 
 1. **To call:** the other Hero is a remote of our router (`remoting.remote_router_set`). Else the outbox says *this router
    knows no Hero ...*.

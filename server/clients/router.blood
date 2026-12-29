@@ -19,8 +19,40 @@ pub struct RouterInfo {
     pub admins: std.Vec<str> = [],
 }
 
+/// Another Hero that the router can call.
+@derive(rpcbin.Wire)
+pub struct RemoteRouter {
+    pub pubkey: str = "", pub note: std.Option<str> = .None, pub name: str = "", pub label: std.Option<str> = .None, pub description: std.Option<str> = .None,
+    pub services: std.Option<std.Vec<str>> = .None, pub ui_source_local: bool = true,
+    pub sid: std.Option<str> = .None, pub created_at: std.Option<str> = .None, pub updated_at: std.Option<str> = .None,
+}
+
+@derive(rpcbin.Wire, std.Eq)
+pub struct AccessRule { pub r#service: str = "", pub domain: str = "", pub method: str = "" }
+
+/// What another Hero may call here. A key has one.
+@derive(rpcbin.Wire)
+pub struct AccessGrant {
+    pub subject: str = "", pub admin: bool = false, pub access: std.Vec<AccessRule> = [], pub invite_sid: std.Option<str> = .None, pub device: std.Option<str> = .None,
+    pub granted_by: std.Option<str> = .None, pub expires_at: std.Option<rpcbin.Time> = .None, pub note: std.Option<str> = .None,
+    pub sid: std.Option<str> = .None, pub created_at: std.Option<str> = .None, pub updated_at: std.Option<str> = .None,
+}
+
+/// A question: may this key use this.
+@derive(rpcbin.Wire)
+pub struct AccessCheck { pub pubkey: str = "", pub r#service: str = "", pub domain: str = "", pub method: std.Option<str> = .None }
+
+@derive(rpcbin.Wire)
+pub struct AccessVerdict { pub allowed: bool = false, pub reason: str = "" }
+
 @derive(rpcbin.Api)
 @rpcbin.Api(domain: "remoting")
-pub shareable service Remoting {
+pub service Remoting {
     fn info_get() -> RouterInfo fails { rpcbin.Fault }
+    fn remote_router_list_full() -> std.Vec<RemoteRouter> fails { rpcbin.Fault }
+    fn remote_router_set(data: RemoteRouter) -> str fails { rpcbin.Fault }
+    fn access_grant_list_full() -> std.Vec<AccessGrant> fails { rpcbin.Fault }
+    fn access_grant_set(data: AccessGrant) -> str fails { rpcbin.Fault }
+    fn access_grant_delete(sid: str) -> bool fails { rpcbin.Fault }
+    fn access_check(req: AccessCheck) -> AccessVerdict fails { rpcbin.Fault }
 }
