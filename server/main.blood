@@ -8,8 +8,13 @@ priv const ABOUT: str = "Contacts, calendar and messages, and what other Heroes 
 /// The rows have this name in the database.
 pub const CONTRACT: str = NAME
 
+/// Where the rows of this Hero itself are in Foundry. Every other vault says where it has them: see `foundry_rows`.
+priv const CATEGORY: str = "communicator"
+priv const REPO: str = "hero_communicator"
+
 priv const OWN: str = "
-  --server NAME FILE   run the server here under another name, with another database: for tests
+  --server NAME FILE [REPO]   run the server here under another name, with another database: for tests. It keeps
+                              its rows in Foundry only when you name a repository
 "
 
 /// `COMMIT` is in `stamp.blood`, which `make` writes.
@@ -50,9 +55,12 @@ test "others only get to the domain guest, and nobody writes past the methods" {
 }
 
 /// What runs for each call. A call that writes is one transaction: all of it, or nothing.
-priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, Router, Pulse, Disk, std.sys.Fs, std.sys.Stdio } {
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, Router, Pulse, Disk, std.sys.Stdio, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms, std.sys.Fs } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         may_call(methods[index].full, who)?
+        // What comes from another Hero would have to find the vault of its conversation first.
+        if who.vid != 0 { fail store.refused("vault ${who.vid}: messages, contacts and the calendar are only in the vault of this Hero itself") }
+        foundry_rows.enter(0, methods[index].reads)?
         if methods[index].reads { return answer(index, who, params)? }
         defer { Pulse.beat() }
         if !in_transaction(methods[index]) { return answer(index, who, params)? }
@@ -100,8 +108,17 @@ priv fn open_all() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, s
     groups_begin()?
 }
 
+/// Rows that came from Foundry: a screen that is open asks again.
+priv layer Told: foundry_rows.Told needs { Pulse, sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } {
+    fn changed(vid: u64, domains: Vec<str>) {
+        // Rows of groups from there can be older than what the others had from us.
+        if domains.contains("groups") { groups_begin() catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("groups: $text") } }
+        Pulse.beat()
+    }
+}
+
 priv fn serve(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
-    needs { sql.Db, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { sql.Db, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms }
 {
     let bus = rpcbin.Bus.new()
     defer rpcbin.Bus.close(move bus)
@@ -110,17 +127,19 @@ priv fn serve(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
 
 /// The server, with the tasks that bring its rows to the disk, and to other Heroes.
 priv fn run(server: rpcbin.Server) -> u8
-    needs { sql.Db, sql.sqlite.Sqlite, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { sql.Db, sql.sqlite.Sqlite, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms }
     fails { std.sys.IoError }
 {
     let watch = rpcbin.stop_signals()?
     let code: u8 = scope {
         let disk = fork { store.keep_on_disk() }
+        let rows = fork { provide { Told } { foundry_rows.keep() } }
         let post = fork { keep_telling() }
         let groups = fork { keep_meeting() }
         let code = serve(server, watch)
         std.tasks.Task.cancel(move groups)
         std.tasks.Task.cancel(move post)
+        std.tasks.Task.cancel(move rows)
         std.tasks.Task.cancel(move disk)
         code
     }
@@ -129,16 +148,20 @@ priv fn run(server: rpcbin.Server) -> u8
 }
 
 /// `--server`: opens the rows and serves until it is told to stop.
-priv fn serve_as(name: str, file: str, about: command_line.About) -> u8
+priv fn serve_as(name: str, file: str, repo: str, about: command_line.About) -> u8
     needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
     // Another number than before a restart, so a screen that was open asks again.
     let begin = (std.sys.Clock.wall().ns / 1000000).to_u64()
     let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(name), carried: about.carried.clone() }
     try {
-        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), Router.At(rpcbin.router(), name), Pulse.On(std.sync.Atomic.new<u64>(begin)) } {
+        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), Forms.All, foundry_rows.Main.At(repo, "_osis/$CATEGORY/system"), foundry_rows.Turn.On(std.sync.Atomic.new<bool>(false)), foundry_rows.Shelf.Live(rpcbin.router(), name), foundry_rows.Vaults.Live(rpcbin.router(), name, CATEGORY), Router.At(rpcbin.router(), name), Pulse.On(std.sync.Atomic.new<u64>(begin)) } {
             store.make_tables()?
             open_all()?
+            foundry_rows.prepare()?
+            // First what Foundry has: the tasks write rows of their own, and a group from there can be behind too.
+            foundry_rows.enter(0, true) catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("foundry: $text") }
+            groups_begin()?
             provide { Disk.Real } { run(server)? }
         }
     } catch {
@@ -162,10 +185,10 @@ pub fn main() -> u8 {
         let about = about(provide { Inside } { carried() })
         // First the standard commands: none of them makes a file.
         if command_line.standard(about, args) is .Some(code) { return code }
-        if args[0] != "--server" || args.len() == 2 || args.len() > 3 { return command_line.wrong_command(NAME) }
+        if args[0] != "--server" || args.len() == 2 || args.len() > 4 { return command_line.wrong_command(NAME) }
         provide { Allocator } { keep_little() }
         provide { std.sys.Signals.Live } {
-            if args.len() == 3 { serve_as(args[1], args[2], about) } else { serve_as(NAME, usual_file(), about) }
+            if args.len() > 2 { serve_as(args[1], args[2], if args.len() == 4 { args[3].clone() } else { "" }, about) } else { serve_as(NAME, usual_file(), REPO, about) }
         }
     }
 }
