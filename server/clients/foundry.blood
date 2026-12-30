@@ -1,0 +1,38 @@
+/// blood_foundry: only what we ask it to sync group repository access lists.
+namespace comm.foundry
+
+@derive(rpcbin.Wire)
+pub struct UserEntry {
+    pub pubkey: str = "",
+    pub name: str = "",
+    pub fingerprint: str = "",
+    pub certificate: str = "",
+}
+
+@derive(rpcbin.Wire)
+pub struct RepoUsersInfo {
+    pub repo_name: str = "",
+    pub configured: bool = false,
+    pub admins: std.Vec<UserEntry> = [],
+    pub writers: std.Vec<UserEntry> = [],
+    pub readers: std.Vec<UserEntry> = [],
+    pub listable: std.Option<bool> = .None,
+    pub public_read: std.Option<bool> = .None,
+    pub write_groups: std.Option<std.Vec<str>> = .None,
+    pub admin_groups: std.Option<std.Vec<str>> = .None,
+}
+
+@derive(rpcbin.Wire)
+pub struct SetUsersInput {
+    pub repo_name: str = "",
+    pub admins: std.Vec<UserEntry> = [],
+    pub writers: std.Vec<UserEntry> = [],
+    pub readers: std.Vec<UserEntry> = [],
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "repo")
+pub service Repo {
+    @rpcbin.Op(errors: "error -32002 #0{\"error\"?:#1{\"message\":str,},}\nerror -32001 #0{\"error\"?:#1{\"message\":str,},}\nerror -32000 #0{\"error\"?:#1{\"message\":str,},}\n")
+    fn repo_set_users(req: SetUsersInput) -> RepoUsersInfo fails { rpcbin.Fault }
+}

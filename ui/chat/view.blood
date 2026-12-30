@@ -364,7 +364,15 @@ priv fn State.member_panel(s: State, mut v: ui.View<Msg>) {
             if owner {
                 hero.input(mut v, "res_label_in", "Resource label", s.res_label, t, hero.Input { secondary: true }) { move x => .ResLabel(move x) }
                 hero.input(mut v, "res_uri_in", "Foundry repo or URI", s.res_uri, t, hero.Input { secondary: true }) { move x => .ResUri(move x) }
-                hero.button(mut v, "res_add", "Link resource", t, hero.Button { size: .Sm, disabled: std.text.trim(s.res_uri).len() == 0 }, .ResAdd)
+                v.row("res_btns", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    hero.button(mut v, "res_add", "Link resource", t, hero.Button { size: .Sm, disabled: std.text.trim(s.res_uri).len() == 0 }, .ResAdd)
+                    if c.resources.len() > 0 {
+                        hero.button(mut v, "res_sync", "Sync ACL", t, hero.Button { variant: .Secondary, size: .Sm }, .ResSync)
+                    }
+                }
+                if s.res_sync_note.len() > 0 {
+                    hero.text(mut v, "res_sync_note", s.res_sync_note, t, hero.Text { size: 12.0, muted: true })
+                }
             }
         }
     }

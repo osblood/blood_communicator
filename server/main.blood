@@ -32,8 +32,8 @@ priv fn may_call(full: str, who: rpcbin.SessionInfo) fails { rpcbin.Fault } {
 /// Whether `<service>/<domain>/<method>` is of this domain, whatever name the service runs under.
 priv fn is_in(full: str, domain: str) -> bool { let parts = full.split("/"); parts.len() == 3 && parts[1] == domain }
 
-/// Whether a call may keep a transaction open. Not while it asks another Hero: nobody could write until that answers.
-priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !is_in(m.full, "people") }
+/// Whether a call may keep a transaction open. Not while it asks another Hero or local service: nobody could write until that answers.
+priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !is_in(m.full, "people") && !m.full.ends_with("/groups/resource_sync") }
 
 priv fn gets_in(who: rpcbin.SessionInfo, method: str) -> bool { try { may_call("$NAME/$method", who)?; true } catch { rpcbin.Fault { .. } => false } }
 

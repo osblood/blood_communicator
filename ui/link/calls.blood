@@ -31,6 +31,7 @@ pub enum Ask {
     ChatFlags { flags: comm_client.messages.ConversationFlags }
     GroupNew { req: comm_client.messages.GroupNewReq }
     GroupEdit { req: comm_client.messages.GroupEditReq }
+    GroupSyncResources { sid: str }
     GroupLeave { sid: str }
     Talk { sid: str, limit: u32 }
     Say { req: comm_client.messages.MessageSendReq }
@@ -75,6 +76,7 @@ pub enum Got {
     Unsent { mail: comm_client.mail.Mail }
     Chats { all: Vec<comm_client.messages.Conversation> }
     Chat { conversation: comm_client.messages.Conversation }
+    ResourcesSynced { results: Vec<comm_client.groups.ResourceSyncResult> }
     Talk { sid: str, messages: Vec<comm_client.messages.Message> }
     Found { text: str, messages: Vec<comm_client.messages.Message> }
     Zone { zone: Zone }
@@ -163,7 +165,7 @@ priv fn answers(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net, std.s
     match ask {
         .Clock => [clock_now()],
         .People | .PersonAdd(_) | .RequestAnswer { .. } | .NameSave(_) => people(p, ask)?,
-        .Chats | .ChatOpen(_) | .ChatRead(_) | .ChatErase(_) | .ChatFlags(_) | .GroupNew(_) | .GroupEdit(_) | .GroupLeave(_) | .Talk { .. } | .Say(_) | .Edit(_) | .Unsay(_) | .Find(_) => chat(p, ask)?,
+        .Chats | .ChatOpen(_) | .ChatRead(_) | .ChatErase(_) | .ChatFlags(_) | .GroupNew(_) | .GroupEdit(_) | .GroupSyncResources(_) | .GroupLeave(_) | .Talk { .. } | .Say(_) | .Edit(_) | .Unsay(_) | .Find(_) => chat(p, ask)?,
         .Agenda { .. } | .Calendars | .EventSave { .. } | .EventRemove(_) | .InviteAnswer(_) | .CalendarSave(_) | .CalendarDelete(_) => calendar(p, ask)?,
         .Book | .ContactSave { .. } | .ContactTrash { .. } | .ContactErase(_) | .ContactTrust(_) | .GroupSave(_) | .GroupDelete(_) | .GroupPut { .. } => book(p, ask)?,
         _ => mail(p, ask)?,
@@ -215,7 +217,7 @@ priv fn mail(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net } fails {
 }
 
 priv fn chat(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net } fails { rpcbin.Fault } {
-    provide { comm_client.messages.MessagesApi.Remote(p) } {
+    provide { comm_client.messages.MessagesApi.Remote(p), comm_client.groups.GroupsApi.Remote(p) } {
         match ask {
             .Chats => return [.Chats(comm_client.messages.MessagesApi.conversation_inbox()?)],
             .ChatOpen(sid) => return [.Chat(comm_client.messages.MessagesApi.conversation_open(sid)?)],
@@ -226,6 +228,7 @@ priv fn chat(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net } fails {
             .ChatErase(sid) => { let _ = comm_client.messages.MessagesApi.conversation_erase(sid)? },
             .ChatFlags(flags) => { let _ = comm_client.messages.MessagesApi.conversation_flags_set(flags)? },
             .GroupEdit(req) => { let _ = comm_client.messages.MessagesApi.group_edit(req)? },
+            .GroupSyncResources(sid) => return [.ResourcesSynced { results: comm_client.groups.GroupsApi.resource_sync(sid)? }],
             .GroupLeave(sid) => { let _ = comm_client.messages.MessagesApi.group_leave(sid)? },
             .Say(req) => { let _ = comm_client.messages.MessagesApi.message_send(req)? },
             .Edit(req) => { let _ = comm_client.messages.MessagesApi.message_edit(req)? },

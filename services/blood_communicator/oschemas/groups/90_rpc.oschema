@@ -12,9 +12,22 @@ MemberState = {
   read_at:    otime
 }
 
+# Result of syncing one linked group resource (for example foundry://<repo>) to its local backing service
+ResourceSyncResult = {
+  kind:    str    # resource kind, e.g. "foundry_repo" or "foundry"
+  uri:     str    # resource URI, e.g. "foundry://my_repo"
+  target:  str    # resolved local target name, e.g. "my_repo"
+  ok:      bool
+  admins:  u32
+  writers: u32
+  readers: u32
+  detail:  str    # summary or error reason
+}
+
 service GroupsService {
   version:     "0.1.0"
   description: "How a group reaches all its members. What people do with groups is in messages."
 
   member_states(conversation_sid: str) -> [MemberState] @readonly  # who has everything, and who does not yet
+  resource_sync(conversation_sid: str) -> [ResourceSyncResult]     # push group membership ACLs to linked local resources (e.g. blood_foundry)
 }

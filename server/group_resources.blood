@@ -1,0 +1,144 @@
+/// Sync a signed group's membership to linked local Foundry repositories (`blood_foundry`).
+namespace comm
+
+pub const FOUNDRY_SERVICE: str = "blood_foundry"
+
+/// Extracts a local Foundry repository name from a linked group resource.
+/// Accepts `foundry://<repo>` (with optional trailing `/`) or a plain repo name when kind is `foundry` or `foundry_repo`.
+pub fn foundry_repo_name(r: comm.messages.GroupResource) -> Option<str> {
+    let uri = std.text.trim(r.uri)
+    if uri.len() == 0 { return .None }
+    let raw: str = if uri.starts_with("foundry://") {
+        uri[10..uri.len()].clone()
+    } else if (r.kind == "foundry" || r.kind == "foundry_repo") && !uri.contains("://") {
+        uri.clone()
+    } else {
+        return .None
+    }
+    let clean = std.text.trim(raw).clone()
+    while clean.starts_with("/") { clean = clean[1..clean.len()].clone() }
+    while clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
+    if clean.len() == 0 || clean.contains(" ") || clean.contains("/") { return .None }
+    .Some(clean)
+}
+
+priv fn is_valid_foundry_key(raw: str) -> Option<str> {
+    let key = std.text.lower(std.text.trim(raw))
+    if key.len() != 64 && key.len() != 40 { return .None }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+        if !ok { return .None }
+    }
+    .Some(key)
+}
+
+/// Maps a group's members into Foundry repo ACL roles:
+/// admins -> admins, keepers (non-admin) -> readers, regular members -> writers.
+pub fn build_foundry_users(c: comm.messages.Conversation, repo_name: str) -> comm.foundry.SetUsersInput {
+    let admins: Vec<comm.foundry.UserEntry> = []
+    let writers: Vec<comm.foundry.UserEntry> = []
+    let readers: Vec<comm.foundry.UserEntry> = []
+    let seen: Vec<str> = []
+
+    for m in c.members {
+        let .Some(key) = is_valid_foundry_key(m.router_key) else { continue }
+        if seen.contains(key) { continue }
+        seen.push(key.clone())
+        let entry = comm.foundry.UserEntry { pubkey: key.clone(), name: m.name.clone() }
+        let is_admin = c.admin_keys.contains(m.router_key) || m.router_key == c.admin_key
+        let is_keeper = c.keepers.contains(m.router_key)
+        if is_admin {
+            admins.push(entry)
+        } else if is_keeper {
+            readers.push(entry)
+        } else {
+            writers.push(entry)
+        }
+    }
+    for raw in c.admin_keys {
+        let .Some(key) = is_valid_foundry_key(raw) else { continue }
+        if seen.contains(key) { continue }
+        seen.push(key.clone())
+        admins.push(comm.foundry.UserEntry { pubkey: key })
+    }
+    comm.foundry.SetUsersInput { repo_name: repo_name.clone(), admins, writers, readers }
+}
+
+/// Push group membership ACLs to every linked local Foundry repo on this Hero.
+pub fn sync_group_resources(conversation_sid: str) -> Vec<comm.groups.ResourceSyncResult>
+    needs { sql.Db, store.Place, std.sys.Net, std.tasks.Tasks, Router } fails { rpcbin.Fault }
+{
+    let c = store.get<comm.messages.Conversation>(conversation_sid)?
+    if c.group_key.len() == 0 { fail store.refused("this is no group") }
+    if c.left { fail store.refused("you are not in this group any more") }
+
+    let out: Vec<comm.groups.ResourceSyncResult> = []
+    for r in c.resources {
+        let .Some(repo_name) = foundry_repo_name(r) else {
+            out.push(comm.groups.ResourceSyncResult {
+                kind: r.kind.clone(), uri: r.uri.clone(), target: "",
+                ok: true, admins: 0, writers: 0, readers: 0,
+                detail: "no local ACL sync needed for kind '${r.kind}'",
+            })
+            continue
+        }
+        let req = build_foundry_users(c, repo_name)
+        let n_admins = req.admins.len().to_u32()
+        let n_writers = req.writers.len().to_u32()
+        let n_readers = req.readers.len().to_u32()
+        let synced: std.Result<comm.foundry.RepoUsersInfo, str> = try {
+            with_timeout(std.time.millis(PATIENCE_MS)) {
+                let p = open_here(FOUNDRY_SERVICE)?
+                defer { close_at(p) }
+                .Ok(provide { comm.foundry.Repo.Remote(p) } { comm.foundry.Repo.repo_set_users(req)? })
+            }
+        } catch {
+            std.tasks.Timeout => .Err("blood_foundry did not answer in time"),
+            rpcbin.Fault { text, .. } => .Err(text),
+        }
+        match synced {
+            .Ok(_) => out.push(comm.groups.ResourceSyncResult {
+                kind: r.kind.clone(), uri: r.uri.clone(), target: repo_name,
+                ok: true, admins: n_admins, writers: n_writers, readers: n_readers,
+                detail: "synced ${n_admins} admin(s), ${n_writers} writer(s), ${n_readers} reader(s)",
+            }),
+            .Err(err) => out.push(comm.groups.ResourceSyncResult {
+                kind: r.kind.clone(), uri: r.uri.clone(), target: repo_name,
+                ok: false, admins: n_admins, writers: n_writers, readers: n_readers,
+                detail: err,
+            }),
+        }
+    }
+    out
+}
+
+test "foundry_repo_name parses foundry URIs and plain repo names" {
+    assert foundry_repo_name(comm.messages.GroupResource { kind: "foundry_repo", uri: "foundry://team_docs", label: "Docs" }) == .Some("team_docs")
+    assert foundry_repo_name(comm.messages.GroupResource { kind: "foundry", uri: "foundry://team_docs/", label: "Docs" }) == .Some("team_docs")
+    assert foundry_repo_name(comm.messages.GroupResource { kind: "foundry_repo", uri: "team_docs", label: "Docs" }) == .Some("team_docs")
+    assert foundry_repo_name(comm.messages.GroupResource { kind: "url", uri: "https://example.com/repo", label: "Web" }) == .None
+    assert foundry_repo_name(comm.messages.GroupResource { kind: "foundry_repo", uri: "foundry://bad/path", label: "Bad" }) == .None
+}
+
+test "build_foundry_users maps admins, writers, and keepers cleanly" {
+    let k_admin = "aa".repeat(32)
+    let k_writer = "bb".repeat(32)
+    let k_keeper = "cc".repeat(32)
+    let c = comm.messages.Conversation {
+        group_key: "g1", title: "Core", admin_key: k_admin.clone(),
+        admin_keys: [k_admin.clone()], keepers: [k_keeper.clone()],
+        members: [
+            comm.messages.ChatMember { router_key: k_admin.clone(), name: "Alice" },
+            comm.messages.ChatMember { router_key: k_writer.clone(), name: "Bob" },
+            comm.messages.ChatMember { router_key: k_keeper.clone(), name: "KeeperBox" },
+            comm.messages.ChatMember { router_key: "not-a-hex-key", name: "Invalid" },
+        ],
+        last_at: at(0), read_at: at(0), their_read_at: at(0),
+    }
+    let u = build_foundry_users(c, "core_repo")
+    assert u.repo_name == "core_repo"
+    assert u.admins.len() == 1 && u.admins[0].pubkey == k_admin && u.admins[0].name == "Alice"
+    assert u.writers.len() == 1 && u.writers[0].pubkey == k_writer && u.writers[0].name == "Bob"
+    assert u.readers.len() == 1 && u.readers[0].pubkey == k_keeper && u.readers[0].name == "KeeperBox"
+}
