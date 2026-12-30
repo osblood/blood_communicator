@@ -405,7 +405,7 @@ test "an administrator links and removes a shared repo, and everybody in the gro
         let denied = false
         let bad = no_change()
         bad.add_resources = [comm.messages.GroupResource { kind: "foundry_repo", uri: "foundry://blood_code/other", label: "Other" }]
-        let _ = change_at(2, g, bad) catch { _ => { denied = true } }
+        try { change_at(2, g, bad)? } catch { rpcbin.Fault { .. } => { denied = true } }
         assert denied
         // The administrator unlinks it and the member sees it removed.
         let drop = no_change()

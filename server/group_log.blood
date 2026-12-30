@@ -243,14 +243,12 @@ priv fn replay(sorted: Vec<comm.groups.Entry>, cuts: Vec<Cut>) -> Fold {
                 let kind = if store.is_blank(s.kind) { "foundry_repo" } else if s.kind.len() <= 40 { std.text.trim(s.kind).clone() } else { "foundry_repo" }
                 let label = if store.is_blank(s.label) { std.text.trim(s.uri).clone() } else if s.label.len() <= 200 { std.text.trim(s.label).clone() } else { std.text.trim(s.uri).clone() }
                 let uri = std.text.trim(s.uri).clone()
-                let updated = false
-                for i in 0..f.resources.len() {
+                let updated = for i in 0..f.resources.len() {
                     if f.resources[i].uri == uri {
                         f.resources[i] = Resource { kind: kind.clone(), uri: uri.clone(), label: label.clone() }
-                        updated = true
-                        break
+                        break true
                     }
-                }
+                } else { false }
                 if !updated && f.resources.len() < MOST_RESOURCES { f.resources.push(Resource { kind, uri, label }) }
             } else {
                 let uri = std.text.trim(s.uri).clone()

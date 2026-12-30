@@ -43,7 +43,7 @@ pub fn chat_scene_for(scene: str, dark: bool) -> State {
             let cmds: ui.Cmds<Msg> = ui.Cmds.new()
             s.on(.Open("conv_elena"), mut cmds)
             provide { link.CommIo.Preview(.Populated) } {
-                let got = link.CommIo.fetch_initial("chat", link.Way { router: rpcbin.Peer { service: "", path: "", session: [] }, path: "" }) catch { _ => [] }
+                let got = link.CommIo.fetch_initial("chat", link.Way { router: rpcbin.Peer { service: "", path: "", session: [] }, path: "" }) catch { rpcbin.Fault { .. } => [] }
                 for g in got { s.take(g) }
             }
             s.fall = false

@@ -44,7 +44,7 @@ pub fn mail_scene_for(scene: str, dark: bool) -> State {
             let cmds: ui.Cmds<Msg> = ui.Cmds.new()
             s.on(.Open("thr_release_01"), mut cmds)
             provide { link.CommIo.Preview(.Populated) } {
-                let got = link.CommIo.fetch_initial("mail", link.Way { router: rpcbin.Peer { service: "", path: "", session: [] }, path: "" }) catch { _ => [] }
+                let got = link.CommIo.fetch_initial("mail", link.Way { router: rpcbin.Peer { service: "", path: "", session: [] }, path: "" }) catch { rpcbin.Fault { .. } => [] }
                 for g in got { s.take(g) }
             }
         }
