@@ -1,0 +1,71 @@
+# Ann invites Bob, he comes; she moves it, so he is asked again; then it is off.
+flow blood_communicator_e2e_calendar "Invitations"
+
+who = blood_communicator_e2e_who()
+day = blood_communicator_e2e_week()
+noon = day.midnight + 43200
+whole = validate {start_time=day.midnight, end_time=day.midnight + 86400} as blood_communicator/calendar/Range
+first = validate {start_time=noon, end_time=noon + 3600} as blood_communicator/calendar/Range
+later = validate {start_time=noon + 3600, end_time=noon + 7200} as blood_communicator/calendar/Range
+
+lunch = blood_communicator.calendar.event_save(event={title='test_ lunch', place='The bakery', status='published', start_time=first.start_time, end_time=first.end_time})
+    label "Ann plans a lunch"
+    node test_e2e_ann
+    no retry
+invited = blood_communicator.calendar.event_invite(req={event_sid=lunch.?sid.orValue('0000'), contact_sid=who.bob_at_ann, required=true})
+    label "Ann invites Bob"
+    node test_e2e_ann
+    expect size(invited.?attendees.orValue([])) == 1
+    no retry
+asked = blood_communicator.calendar.invite_box()
+    label "Bob is asked"
+    node test_e2e_bob
+    after invited
+    retry 20 every 1s
+    expect asked.exists(i, i.?title.orValue('') == 'test_ lunch' && i.status == 'invited' && i.start_time == noon && i.router_key == who.ann)
+invites = asked.filter(i, has(i.sid) && i.?title.orValue('') == 'test_ lunch').map(i, i.sid)
+invite = size(invites) > 0 ? invites[0] : '0000'
+
+yes = blood_communicator.calendar.invite_answer(req={invite_sid=invite, status='accepted', note='gladly'})
+    label "Bob comes"
+    node test_e2e_bob
+    no retry
+heard = blood_communicator.calendar.event_get(sid=lunch.?sid.orValue('0000'))
+    label "Ann hears it"
+    node test_e2e_ann
+    after yes
+    retry 20 every 1s
+    expect heard.?attendees.orValue([]).exists(a, a.status == 'accepted' && a.?note.orValue('') == 'gladly')
+busy = blood_communicator.calendar.busy_list(range=whole)
+    label "Bob is busy then"
+    node test_e2e_bob
+    after yes
+    expect busy.exists(b, b.start_time == noon)
+
+moved = blood_communicator.calendar.event_save(event=heard.merge({start_time=later.start_time, end_time=later.end_time}))
+    label "Ann moves it an hour"
+    node test_e2e_ann
+    after busy
+    no retry
+again = blood_communicator.calendar.invite_get(sid=invite)
+    label "Bob is asked again, for the new time"
+    node test_e2e_bob
+    after moved
+    retry 20 every 1s
+    expect again.start_time == noon + 3600 && again.status == 'invited'
+
+off = blood_communicator.calendar.event_remove(event_sid=lunch.?sid.orValue('0000'))
+    label "Ann takes it off"
+    node test_e2e_ann
+    after again
+    expect off
+    no retry
+empty = blood_communicator.calendar.invite_box()
+    label "Bob is asked no more"
+    node test_e2e_bob
+    after off
+    retry 20 every 1s
+    expect !empty.exists(i, i.?sid.orValue('0000') == invite)
+
+output moved_to = again.start_time
+output left = size(empty)

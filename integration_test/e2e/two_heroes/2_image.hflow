@@ -1,0 +1,64 @@
+# The machine of the boxes: Ubuntu, as this one, with a few tools and a user `hero`. It is made when it is not there. The
+# Hero programs are not in it: 3_boxes gives each box those that are installed here, so the test is of what runs now.
+flow blood_communicator_e2e_image "The image of the boxes exists"
+node root
+
+# Name of the image, with its tag.
+input image: string
+# Its name without the tag.
+input image_repo: string
+# Its tag.
+input image_tag: string
+
+road = blood_communicator_e2e_road(hero='root', services=['hero_system_sal'])
+engine = hero_system_sal.container.engine_info(target={})
+    label "Root has a container engine"
+    after road
+
+have = hero_system_sal.container.image_list(req={reference=image})
+    label "Look for the image"
+    after engine
+
+missing = size(have) == 0
+
+pulled = hero_system_sal.container.image_pull(req={image='docker.io/library/ubuntu:24.04'})
+    label "Get Ubuntu"
+    guard missing
+    no retry
+
+here = hero_system_sal.op.op_wait(req={op_id=pulled.op_id, timeout_ms=300000u})
+    label "Wait for it"
+    timeout 310s
+    expect here.state == 'succeeded'
+    no retry
+
+made = hero_system_sal.container.container_run(req={wait=true, spec={name='test_e2e_make', image='ubuntu:24.04', labels={'test': 'blood_communicator_e2e'}, cmd=['sh', '-c', 'apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends ca-certificates curl git jq iproute2 procps screen && rm -rf /var/lib/apt/lists/* && useradd -m -s /bin/bash hero']}})
+    label "Put the tools in"
+    after here
+    guard missing
+    no retry
+
+ended = hero_system_sal.op.op_wait(req={op_id=made.op_id, timeout_ms=300000u})
+    label "Wait until they are in"
+    timeout 310s
+    no retry
+
+result = hero_system_sal.container.container_run_result(op_id=made.op_id)
+    label "Did it work"
+    after ended
+    expect result.?exit_code.orValue(-1) == 0
+    no retry
+
+kept = hero_system_sal.container.container_commit(req={id='test_e2e_make', repo=image_repo, tag=image_tag})
+    label "Keep it as the image"
+    after result
+    guard missing
+    no retry
+
+finally
+gone = hero_system_sal.container.container_remove(req={id='test_e2e_make', force=true, volumes=true})
+    label "Take the maker away"
+    guard missing
+    no retry
+
+output built_now = missing

@@ -1,0 +1,16 @@
+# Run one program in a box and give what came of it, also when it failed.
+flow blood_communicator_e2e_exec_try "Try a program in a box"
+node root
+input box: string
+input cmd: [string]
+started = hero_system_sal.container.container_exec(req={id=box, cmd=cmd, user='hero', timeout_ms=30000u})
+    no retry
+ended = hero_system_sal.op.op_wait(req={op_id=started.op_id, timeout_ms=35000u})
+    timeout 40s
+    no retry
+r = hero_system_sal.container.container_exec_result(op_id=started.op_id)
+    after ended
+    no retry
+output code = r.?exit_code.orValue(-1)
+output stdout = r.?stdout.orValue('')
+output stderr = r.?stderr.orValue('')

@@ -8,7 +8,7 @@ WINDOWS  = hmail hchat hcal hcontacts
 # A group of twelve Heroes in memory takes its time in the build for tests, on a machine that does more.
 export BLOOD_TEST_TIMEOUT_MS = 120000
 
-.PHONY: client windows install-windows test-windows test-two-heroes
+.PHONY: client windows install-windows test-windows test-two-heroes test-e2e
 
 # The windows know the contract as a client: client/gen comes from server/gen.
 gen-check lint test build release windows: client
@@ -33,3 +33,6 @@ test-windows: windows ## hcal, hcontacts and hchat are used, against the service
 
 test-two-heroes: windows ## Two people on two Heroes use hmail and hchat: this account, and root of this machine
 	@ui_test/two_heroes.py $(PICTURES)
+
+test-e2e: ## Two whole Heroes in containers, all features (once before: integration_test/e2e/setup_root.sh)
+	@lab test --hflow --scenario two_heroes

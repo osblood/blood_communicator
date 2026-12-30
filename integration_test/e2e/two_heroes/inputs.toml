@@ -1,0 +1,5 @@
+image = "test_hero_e2e:1"
+image_repo = "test_hero_e2e"
+image_tag = "1"
+# Where root keeps the programs of the boxes: its system SAL only takes files from its own folders.
+programs = "/root/hero/var/test_communicator_e2e/bin"

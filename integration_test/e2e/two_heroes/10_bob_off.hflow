@@ -1,0 +1,47 @@
+# The communicator of Bob is off when Ann writes. blood_lab stops it and starts it again; the message comes by itself.
+flow blood_communicator_e2e_bob_off "Bob was off"
+
+who = blood_communicator_e2e_who()
+before = blood_communicator.messages.message_list_full()
+    node test_e2e_bob
+stopped = blood_lab.services.service_stop(name='hcommunicator')
+    label "blood_lab stops the communicator of Bob"
+    node test_e2e_bob
+    after before, who
+    no retry
+down = blood_lab.services.service_status(name='hcommunicator')
+    label "It is off"
+    node test_e2e_bob
+    after stopped
+    retry 10 every 500ms
+    expect down.?state.orValue('') != 'running'
+
+wrote = blood_communicator.messages.message_send(req={contact_sid=who.bob_at_ann, conversation_sid='', text='test_ are you there?'})
+    label "Ann writes"
+    node test_e2e_ann
+    after down
+    expect wrote.state == 'waiting'
+    no retry
+
+started = blood_lab.services.service_start(name='hcommunicator')
+    label "blood_lab starts it"
+    node test_e2e_bob
+    after wrote
+    no retry
+came = blood_communicator.messages.message_list_full()
+    label "The message comes, and nothing from before is lost"
+    node test_e2e_bob
+    after started
+    retry 20 every 3s
+    timeout 15s
+    expect came.exists(m, m.?text.orValue('') == 'test_ are you there?') && size(came) == size(before) + 1
+arrived = blood_communicator.messages.message_list_full()
+    label "Ann sees that it arrived"
+    node test_e2e_ann
+    after came
+    retry 20 every 1s
+    expect arrived.exists(m, m.?sid.orValue('0000') == wrote.?sid.orValue('0000') && m.state == 'delivered')
+
+output messages_before = size(before)
+output messages_after = size(came)
+output arrived = size(arrived)

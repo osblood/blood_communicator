@@ -1,0 +1,84 @@
+# Ann writes, Bob answers, reads, and sees what she changes and deletes.
+flow blood_communicator_e2e_chat "Chat"
+
+who = blood_communicator_e2e_who()
+
+hello = blood_communicator.messages.message_send(req={contact_sid=who.bob_at_ann, conversation_sid='', text='test_ hello Bob'})
+    label "Ann writes"
+    node test_e2e_ann
+    no retry
+at_bob = blood_communicator.messages.message_list_full()
+    label "Bob has it"
+    node test_e2e_bob
+    after hello
+    retry 20 every 1s
+    expect at_bob.exists(m, m.?text.orValue('') == 'test_ hello Bob' && !m.?mine.orValue(false) && m.state == 'received')
+theirs = at_bob.filter(m, has(m.sid) && m.?text.orValue('') == 'test_ hello Bob')
+talk = size(theirs) > 0 ? theirs[size(theirs) - 1].conversation_sid : '0000'
+sid = size(theirs) > 0 ? theirs[size(theirs) - 1].?sid.orValue('0000') : '0000'
+
+inbox = blood_communicator.messages.conversation_inbox()
+    label "It is not read yet"
+    node test_e2e_bob
+    after at_bob
+    expect inbox.exists(c, c.?sid.orValue('0000') == talk && c.?unread.orValue(0u) >= 1u && c.?last_preview.orValue('') == 'test_ hello Bob')
+
+told = blood_communicator.messages.message_list_full()
+    label "Ann sees that it arrived"
+    node test_e2e_ann
+    after at_bob
+    retry 20 every 1s
+    expect told.exists(m, m.?sid.orValue('0000') == hello.?sid.orValue('0000') && m.state == 'delivered')
+
+read = blood_communicator.messages.conversation_mark_read(conversation_sid=talk)
+    label "Bob reads it"
+    node test_e2e_bob
+    after inbox
+    expect read.?unread.orValue(0u) == 0u
+    no retry
+seen = blood_communicator.messages.conversation_inbox()
+    label "Ann sees that he read it"
+    node test_e2e_ann
+    after read
+    retry 20 every 1s
+    expect seen.exists(c, c.?sid.orValue('0000') == hello.conversation_sid && c.their_read_at >= hello.sent_at)
+
+answer = blood_communicator.messages.message_send(req={contact_sid='', conversation_sid=talk, text='test_ hello Ann', reply_to_sid=sid})
+    label "Bob answers on it"
+    node test_e2e_bob
+    after read
+    no retry
+at_ann = blood_communicator.messages.message_list_full()
+    label "Ann has the answer, on her message"
+    node test_e2e_ann
+    after answer
+    retry 20 every 1s
+    expect at_ann.exists(m, m.?text.orValue('') == 'test_ hello Ann' && m.?reply_to_sid.orValue('') == hello.?sid.orValue('0000') && m.conversation_sid == hello.conversation_sid)
+
+edited = blood_communicator.messages.message_edit(req={message_sid=hello.?sid.orValue('0000'), text='test_ hello, dear Bob'})
+    label "Ann changes hers"
+    node test_e2e_ann
+    after at_ann
+    no retry
+changed = blood_communicator.messages.message_search(text='dear Bob')
+    label "Bob finds the new text"
+    node test_e2e_bob
+    after edited
+    retry 20 every 1s
+    expect changed.exists(m, m.?sid.orValue('0000') == sid && m.?edited_at.orValue(0) > 0)
+
+removed = blood_communicator.messages.message_remove(message_sid=hello.?sid.orValue('0000'))
+    label "Ann deletes it"
+    node test_e2e_ann
+    after changed
+    no retry
+gone = blood_communicator.messages.message_thread(req={conversation_sid=talk, limit=0u})
+    label "It is gone at Bob, his answer is not"
+    node test_e2e_bob
+    after removed
+    retry 20 every 1s
+    expect gone.exists(m, m.?sid.orValue('0000') == sid && m.?deleted.orValue(false) && m.?text.orValue('') == '') && gone.exists(m, m.?text.orValue('') == 'test_ hello Ann')
+
+output arrived = size(told) > 0
+output read = size(seen) > 0
+output thread = size(gone)

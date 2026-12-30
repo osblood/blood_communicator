@@ -1,0 +1,67 @@
+# A group of two: both write, everybody has everything, the title changes, and Bob leaves.
+flow blood_communicator_e2e_group "A group"
+
+who = blood_communicator_e2e_who()
+
+made = blood_communicator.messages.group_new(req={title='test_ lunch', contact_sids=[who.bob_at_ann]})
+    label "Ann makes it"
+    node test_e2e_ann
+    no retry
+one = blood_communicator.messages.message_send(req={contact_sid='', conversation_sid=made.?sid.orValue('0000'), text='test_ who comes?'})
+    label "Ann writes in it"
+    node test_e2e_ann
+    no retry
+at_bob = blood_communicator.messages.message_list_full()
+    label "Bob hears of the group and has the message"
+    node test_e2e_bob
+    after one
+    retry 20 every 2s
+    expect at_bob.exists(m, m.?text.orValue('') == 'test_ who comes?')
+talks = at_bob.filter(m, m.?text.orValue('') == 'test_ who comes?').map(m, m.conversation_sid)
+talk = size(talks) > 0 ? talks[size(talks) - 1] : '0000'
+
+two = blood_communicator.messages.message_send(req={contact_sid='', conversation_sid=talk, text='test_ I do'})
+    label "Bob writes in it"
+    node test_e2e_bob
+    no retry
+at_ann = blood_communicator.messages.message_list_full()
+    label "Ann has it"
+    node test_e2e_ann
+    after two
+    retry 20 every 2s
+    expect at_ann.exists(m, m.?text.orValue('') == 'test_ I do' && m.conversation_sid == made.?sid.orValue('0000'))
+
+states = blood_communicator.groups.member_states(conversation_sid=made.?sid.orValue('0000'))
+    label "Both have everything"
+    node test_e2e_ann
+    after at_ann
+    retry 20 every 2s
+    expect size(states) == 2 && states.all(s, s.?lacks.orValue(0u) == 0u)
+
+named = blood_communicator.messages.group_edit(req={conversation_sid=made.?sid.orValue('0000'), title='test_ dinner'})
+    label "Ann gives it another name"
+    node test_e2e_ann
+    after states
+    no retry
+name_at_bob = blood_communicator.messages.conversation_inbox()
+    label "Bob sees the name"
+    node test_e2e_bob
+    after named
+    retry 20 every 2s
+    expect name_at_bob.exists(c, c.?sid.orValue('0000') == talk && c.?title.orValue('') == 'test_ dinner')
+
+left = blood_communicator.messages.group_leave(conversation_sid=talk)
+    label "Bob leaves"
+    node test_e2e_bob
+    after name_at_bob
+    expect left.?left.orValue(false)
+    no retry
+alone = blood_communicator.messages.conversation_inbox()
+    label "Ann sees that he left"
+    node test_e2e_ann
+    after left
+    retry 20 every 2s
+    expect alone.exists(c, c.?sid.orValue('0000') == made.?sid.orValue('0000') && !c.?members.orValue([]).exists(m, m.router_key == who.bob))
+
+output both_had_all = size(states)
+output members_left = size(alone)

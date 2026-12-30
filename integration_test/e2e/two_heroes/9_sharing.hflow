@@ -1,0 +1,119 @@
+# What Bob shows and gives to Ann, and only that: when he is busy, what he does, times to book, and the cards of a label.
+flow blood_communicator_e2e_sharing "Rights, bookings and shared cards"
+
+who = blood_communicator_e2e_who()
+day = blood_communicator_e2e_week()
+nine = day.midnight + 32400
+whole = validate {start_time=day.midnight, end_time=day.midnight + 86400} as blood_communicator/calendar/Range
+first = validate {start_time=nine, end_time=nine + 3600} as blood_communicator/calendar/Range
+second = validate {start_time=nine + 3600, end_time=nine + 7200} as blood_communicator/calendar/Range
+third = validate {start_time=nine + 7200, end_time=nine + 10800} as blood_communicator/calendar/Range
+
+# Without a right she sees nothing.
+closed = blood_communicator.people.person_busy(req={contact_sid=who.bob_at_ann, range=whole})
+    label "Ann may not look yet"
+    node test_e2e_ann
+    no retry
+outcome = join closed
+    ok: 'Ann saw the calendar of Bob without a right'
+    failed: 'ok'
+refused = validate outcome as 'ok'
+
+baking = blood_communicator.calendar.event_save(event={title='test_ baking', status='published', start_time=first.start_time, end_time=first.end_time})
+    node test_e2e_bob
+    after refused
+    no retry
+doctor = blood_communicator.calendar.event_save(event={title='test_ doctor', private=true, status='published', start_time=second.start_time, end_time=second.end_time})
+    label "Bob has two appointments, one of them private"
+    node test_e2e_bob
+    after baking
+    no retry
+calendar = baking.?calendar_sid.orValue('')
+rule = blood_communicator.calendar.booking_rule_set(data={calendar_sid=calendar, title='test_ talk', minutes=60u, utc_offset=0, notice_minutes=0u, days_ahead=30u, enabled=true, hours=[{weekday=1, start_minute=540u, end_minute=720u}, {weekday=2, start_minute=540u, end_minute=720u}, {weekday=3, start_minute=540u, end_minute=720u}, {weekday=4, start_minute=540u, end_minute=720u}, {weekday=5, start_minute=540u, end_minute=720u}, {weekday=6, start_minute=540u, end_minute=720u}, {weekday=7, start_minute=540u, end_minute=720u}]})
+    label "Others may book nine to noon"
+    node test_e2e_bob
+    after doctor
+    no retry
+may_read = blood_communicator.access.grant_set(data={subject_kind='contact', subject_sid=who.ann_at_bob, right='calendar_read', item_sid=calendar})
+    node test_e2e_bob
+    after rule
+    no retry
+may_book = blood_communicator.access.grant_set(data={subject_kind='contact', subject_sid=who.ann_at_bob, right='calendar_book', item_sid=calendar})
+    label "Ann may read and book"
+    node test_e2e_bob
+    after may_read
+    no retry
+
+calendars = blood_communicator.people.person_calendars(contact_sid=who.bob_at_ann)
+    label "Ann sees the calendar"
+    node test_e2e_ann
+    after may_book
+    expect calendars.exists(c, c.calendar_sid == calendar && c.?readable.orValue(false) && c.?bookable.orValue(false))
+busy = blood_communicator.people.person_busy(req={contact_sid=who.bob_at_ann, range=whole})
+    label "Both appointments make him busy"
+    node test_e2e_ann
+    after may_book
+    expect busy.exists(b, b.start_time <= nine && b.end_time >= nine + 7200)
+events = blood_communicator.people.person_events(req={contact_sid=who.bob_at_ann, range=whole})
+    label "She reads the one, never the private one"
+    node test_e2e_ann
+    after may_book
+    expect events.exists(e, e.?title.orValue('') == 'test_ baking') && !events.exists(e, e.?title.orValue('') == 'test_ doctor')
+slots = blood_communicator.people.person_slots(req={contact_sid=who.bob_at_ann, question={calendar_sid=calendar, range=whole}})
+    label "Only eleven is free"
+    node test_e2e_ann
+    after may_book
+    expect size(slots) == 1 && slots[0].start_time == nine + 7200
+
+booking = blood_communicator.people.person_book(req={contact_sid=who.bob_at_ann, book={calendar_sid=calendar, start_time=third.start_time, name='Ann', note='test_ about bread'}})
+    label "Ann books it"
+    node test_e2e_ann
+    after slots, busy, events, calendars
+    no retry
+at_bob = blood_communicator.calendar.event_get(sid=booking.event_sid)
+    label "It is in the calendar of Bob"
+    node test_e2e_bob
+    expect at_bob.?attendees.orValue([]).exists(a, a.?booked.orValue(false) && a.?router_key.orValue('') == who.ann)
+at_ann = blood_communicator.calendar.invite_box()
+    label "And in that of Ann"
+    node test_e2e_ann
+    after booking
+    retry 20 every 1s
+    expect at_ann.exists(i, i.event_sid == booking.event_sid && i.status == 'accepted')
+full = blood_communicator.people.person_slots(req={contact_sid=who.bob_at_ann, question={calendar_sid=calendar, range=whole}})
+    label "Nothing is free now"
+    node test_e2e_ann
+    after at_ann
+    expect size(full) == 0
+cancelled = blood_communicator.people.person_booking_cancel(req={contact_sid=who.bob_at_ann, event_sid=booking.event_sid})
+    label "Ann cancels"
+    node test_e2e_ann
+    after full, at_bob
+    expect cancelled
+    no retry
+free = blood_communicator.people.person_slots(req={contact_sid=who.bob_at_ann, question={calendar_sid=calendar, range=whole}})
+    label "Eleven is free again"
+    node test_e2e_ann
+    after cancelled
+    expect size(free) == 1
+
+carol = blood_communicator.contacts.contact_set(data={first_name='Carol', last_name='Test', display_name='', trust='unknown', notes='test_ pays late'})
+    label "Bob shows the cards of a label"
+    node test_e2e_bob
+    after free
+    no retry
+team = blood_communicator.contacts.group_set(data={name='test_ team', member_sids=[carol]})
+    node test_e2e_bob
+    no retry
+may_see = blood_communicator.access.grant_set(data={subject_kind='contact', subject_sid=who.ann_at_bob, right='contacts_read', item_sid=team})
+    node test_e2e_bob
+    no retry
+cards = blood_communicator.people.person_contacts(contact_sid=who.bob_at_ann)
+    label "Ann sees Carol, and nobody else"
+    node test_e2e_ann
+    after may_see
+    expect size(cards) == 1 && cards[0].?name.orValue('') == 'Carol Test'
+
+output verdict = refused
+output free = size(free)
+output cards = size(cards)

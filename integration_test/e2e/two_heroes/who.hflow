@@ -1,0 +1,25 @@
+# The keys of Ann and Bob, and the contact that each is for the other.
+flow blood_communicator_e2e_who "Who is who"
+
+a = blood_communicator.contacts.profile_mine()
+    node test_e2e_ann
+b = blood_communicator.contacts.profile_mine()
+    node test_e2e_bob
+at_ann = blood_communicator.contacts.contact_search(req={query='', favorites_only=false})
+    node test_e2e_ann
+at_bob = blood_communicator.contacts.contact_search(req={query='', favorites_only=false})
+    node test_e2e_bob
+
+ann = a.?router_key.orValue('')
+bob = b.?router_key.orValue('')
+bobs = at_ann.filter(c, has(c.sid) && c.?router_key.orValue('') == bob).map(c, c.sid)
+anns = at_bob.filter(c, has(c.sid) && c.?router_key.orValue('') == ann).map(c, c.sid)
+met = validate (size(bobs) == 1 && size(anns) == 1 ? 'ok' : 'they are not contacts of each other') as 'ok'
+
+output ann
+output bob
+# Bob, in the address book of Ann.
+output bob_at_ann = size(bobs) > 0 ? bobs[0] : ''
+# Ann, in the address book of Bob.
+output ann_at_bob = size(anns) > 0 ? anns[0] : ''
+output verdict = met

@@ -1,0 +1,95 @@
+# A mail, its answer in the same thread, one taken back before it left, a label, a star and the archive.
+flow blood_communicator_e2e_mail "Mail"
+
+who = blood_communicator_e2e_who()
+
+draft = blood_communicator.mail.mail_draft_save(req={to=[{name='Bob', router_key=who.bob}], subject='test_ bread', text='Two loaves, please.'})
+    label "Ann writes a draft"
+    node test_e2e_ann
+    expect draft.?draft.orValue(false)
+    no retry
+sent = blood_communicator.mail.mail_send(draft_sid=draft.?sid.orValue('0000'))
+    label "Ann sends it"
+    node test_e2e_ann
+    no retry
+box = blood_communicator.mail.mail_box(req={box='inbox', label_sid=''})
+    label "It is in the inbox of Bob, not read"
+    node test_e2e_bob
+    after sent
+    retry 20 every 1s
+    expect box.?lines.orValue([]).exists(l, l.thread_key == draft.thread_key && l.?unread.orValue(false) && l.?subject.orValue('') == 'test_ bread')
+thread = blood_communicator.mail.mail_thread(thread_key=draft.thread_key)
+    label "Bob opens it"
+    node test_e2e_bob
+    after box
+    expect size(thread) >= 1 && thread[0].?text.orValue('') == 'Two loaves, please.' && thread[0].author.router_key == who.ann
+arrived = blood_communicator.mail.mail_thread(thread_key=draft.thread_key)
+    label "Ann sees that it arrived"
+    node test_e2e_ann
+    after box
+    retry 20 every 1s
+    expect arrived.exists(m, m.?deliveries.orValue([]).exists(d, d.router_key == who.bob && d.state == 'delivered'))
+
+first = size(thread) > 0 ? thread[0].?sid.orValue('0000') : '0000'
+answer_draft = blood_communicator.mail.mail_draft_save(req={answer_to_sid=first, to=[{name='Ann', router_key=who.ann}], subject='Re: test_ bread', text='They are ready at nine.'})
+    label "Bob answers"
+    node test_e2e_bob
+    after arrived
+    expect answer_draft.thread_key == draft.thread_key
+    no retry
+answered = blood_communicator.mail.mail_send(draft_sid=answer_draft.?sid.orValue('0000'))
+    node test_e2e_bob
+    no retry
+back = blood_communicator.mail.mail_thread(thread_key=draft.thread_key)
+    label "Ann has the answer in the same thread"
+    node test_e2e_ann
+    after answered
+    retry 20 every 1s
+    expect size(back) == 2 && back[1].?text.orValue('') == 'They are ready at nine.'
+
+# A mail waits five seconds before it leaves, so that it can be taken back.
+oops = blood_communicator.mail.mail_draft_save(req={to=[{name='Bob', router_key=who.bob}], subject='test_ oops', text='Not this.'})
+    node test_e2e_ann
+    after back
+    no retry
+going = blood_communicator.mail.mail_send(draft_sid=oops.?sid.orValue('0000'))
+    node test_e2e_ann
+    no retry
+undone = blood_communicator.mail.mail_unsend(mail_sid=going.?sid.orValue('0000'))
+    label "Ann takes one back in time"
+    node test_e2e_ann
+    expect undone.?draft.orValue(false)
+    no retry
+
+label = blood_communicator.mail.mail_label_set(data={name='test_ shop', color='#aa5500'})
+    label "Ann tidies up: a label, a star, the archive"
+    node test_e2e_ann
+    after undone
+    no retry
+labelled = blood_communicator.mail.mail_label(req={thread_keys=[draft.thread_key], label_sid=label, on=true})
+    node test_e2e_ann
+    no retry
+starred = blood_communicator.mail.mail_mark(req={thread_keys=[draft.thread_key], read=true, starred=true})
+    node test_e2e_ann
+    after labelled
+    no retry
+archived = blood_communicator.mail.mail_move(req={thread_keys=[draft.thread_key], place='archive'})
+    node test_e2e_ann
+    after starred
+    no retry
+found = blood_communicator.mail.mail_box(req={box='search', label_sid='', query='label:"test_ shop" is:starred'})
+    label "Search finds it by label and star"
+    node test_e2e_ann
+    after archived
+    expect found.?lines.orValue([]).exists(l, l.thread_key == draft.thread_key && !l.?in_inbox.orValue(true))
+
+never = blood_communicator.mail.mail_list_full()
+    label "What was taken back never came to Bob"
+    node test_e2e_bob
+    after found
+    expect !never.exists(m, m.?subject.orValue('') == 'test_ oops')
+
+output delivered = size(arrived)
+output thread = size(back)
+output found = found.?total.orValue(0u)
+output mails_of_bob = size(never)

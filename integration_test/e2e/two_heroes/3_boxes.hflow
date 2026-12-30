@@ -1,0 +1,42 @@
+# Two whole Heroes, each in a container: hero_proc, hero_router, blood_lab and the communicator. After this our router
+# knows them as test_e2e_ann and test_e2e_bob, and is their administrator, so all later steps are plain typed calls.
+flow blood_communicator_e2e_boxes "Start two Heroes"
+
+input image: string
+# Folder of root for the programs.
+input programs: string
+
+old = blood_communicator_e2e_down()
+    label "What an interrupted run left"
+
+me = hero_router.remoting.info_get()
+    label "Our key"
+here = hero_system_sal.system.system_info()
+    label "Where our programs are"
+
+bin = here.?home.orValue('') + '/hero/bin/'
+
+folder_made = hero_system_sal.cmd.cmd_exec(req={program='mkdir', args=['-p', programs], op={wait_ms=10000u}})
+    node root
+    after old
+    expect folder_made.state == 'succeeded'
+    no retry
+copied = hero_system_sal.cmd.cmd_exec(req={program='cp', args=['--update', '--remove-destination', '--preserve=timestamps', '--reflink=auto', bin + 'hero_proc', bin + 'hero_router', bin + 'hcommunicator', bin + 'hlab', programs + '/'], op={wait_ms=25000u}})
+    label "Give root the installed programs"
+    node root
+    after folder_made
+    no retry
+copy = hero_system_sal.cmd.cmd_exec_result(op_id=copied.op_id)
+    node root
+    expect copy.?exit_code.orValue(-1) == 0
+    no retry
+
+ann = blood_communicator_e2e_box_up(box='test_e2e_ann', image=image, programs=programs, admin=me.?pubkey.orValue(''))
+    after copy
+bob = blood_communicator_e2e_box_up(box='test_e2e_bob', image=image, programs=programs, admin=me.?pubkey.orValue(''))
+    after copy
+
+apart = validate (ann.key != bob.key ? 'ok' : 'two Heroes with one key') as 'ok'
+
+output keys = [ann.key, bob.key]
+output verdict = apart

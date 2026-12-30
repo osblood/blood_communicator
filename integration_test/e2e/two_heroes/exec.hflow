@@ -1,0 +1,8 @@
+# Run one program in a box, without a shell, and fail when it does.
+flow blood_communicator_e2e_exec "Run a program in a box"
+input box: string
+input cmd: [string]
+r = blood_communicator_e2e_exec_try(box=box, cmd=cmd)
+ok = validate (r.code == 0 ? 'ok' : cmd.join(' ') + ' in ' + box + ': exit ' + string(r.code) + ' ' + r.stderr) as 'ok'
+output stdout = r.stdout
+output verdict = ok

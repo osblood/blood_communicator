@@ -1,0 +1,9 @@
+# Midnight (UTC) of a day a week from now: hflow has no clock, so it comes from when the box of Ann started.
+flow blood_communicator_e2e_week "A day in a week"
+
+box = hero_system_sal.container.container_inspect(req={id='test_e2e_ann'})
+    node root
+    expect box.?started_at.orValue(0) > 1700000000
+midnight = (box.?started_at.orValue(0) / 86400 + 7) * 86400
+
+output midnight

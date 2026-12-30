@@ -1,0 +1,50 @@
+# What stays closed: the router of Bob lets Ann into `guest` only, and who is blocked gets nothing across.
+flow blood_communicator_e2e_doors "Closed doors"
+
+who = blood_communicator_e2e_who()
+
+guest = hero_router.remoting.access_check(req={pubkey=who.ann, service='blood_communicator', domain='guest', method='message_put'})
+    label "Ann may do what guests may"
+    node test_e2e_bob
+    expect guest.?allowed.orValue(false)
+own = hero_router.remoting.access_check(req={pubkey=who.ann, service='blood_communicator', domain='messages', method='message_list_full'})
+    label "She may not read the messages of Bob"
+    node test_e2e_bob
+    expect !own.?allowed.orValue(true)
+other = hero_router.remoting.access_check(req={pubkey=who.ann, service='blood_lab', domain='services', method='service_stop'})
+    label "Nor stop his services"
+    node test_e2e_bob
+    expect !other.?allowed.orValue(true)
+
+blocked = blood_communicator.contacts.contact_trust_set(req={contact_sid=who.ann_at_bob, trust='blocked'})
+    label "Bob blocks Ann"
+    node test_e2e_bob
+    after guest, own, other
+    no retry
+wrote = blood_communicator.messages.message_send(req={contact_sid=who.bob_at_ann, conversation_sid='', text='test_ why not?'})
+    label "Ann writes all the same"
+    node test_e2e_ann
+    after blocked
+    no retry
+stuck = blood_communicator.messages.message_list_full()
+    label "She sees that it does not arrive"
+    node test_e2e_ann
+    after wrote
+    retry 20 every 1s
+    expect stuck.exists(m, m.?sid.orValue('0000') == wrote.?sid.orValue('0000') && m.state in ['held', 'refused'])
+nothing = blood_communicator.messages.message_list_full()
+    label "Bob has nothing of it"
+    node test_e2e_bob
+    after stuck
+    expect !nothing.exists(m, m.?text.orValue('') == 'test_ why not?')
+forgiven = blood_communicator.contacts.contact_trust_set(req={contact_sid=who.ann_at_bob, trust='allowed'})
+    label "Bob lets her in again"
+    node test_e2e_bob
+    after nothing
+    expect forgiven.trust == 'allowed'
+    no retry
+
+output guest = guest.?allowed.orValue(false)
+output own = own.?allowed.orValue(true)
+output other = other.?allowed.orValue(true)
+output blocked_message_stayed = size(stuck) > 0

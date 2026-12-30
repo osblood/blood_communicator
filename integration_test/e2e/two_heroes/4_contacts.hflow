@@ -1,0 +1,84 @@
+# Ann asks to be let in, Bob accepts. Before that each router learns where the other is, and lets it call `guest`.
+flow blood_communicator_e2e_contacts "Ann and Bob become contacts"
+
+services_ann = blood_lab.services.service_list()
+    label "blood_lab sees the services of Ann"
+    node test_e2e_ann
+all_run = validate (['hero_router', 'hcommunicator', 'blood_lab'].all(n, services_ann.exists(s, s.?name.orValue('') == n && s.?state.orValue('') == 'running')) ? 'ok' : 'not all services run') as 'ok'
+
+pa = blood_communicator.contacts.profile_mine()
+    node test_e2e_ann
+pb = blood_communicator.contacts.profile_mine()
+    node test_e2e_bob
+ann = blood_communicator.contacts.profile_save(profile=pa.merge({first_name='Ann', org='test_ Ltd'}))
+    node test_e2e_ann
+bob = blood_communicator.contacts.profile_save(profile=pb.merge({first_name='Bob', description='test_ baker'}))
+    node test_e2e_bob
+ka = ann.?router_key.orValue('')
+kb = bob.?router_key.orValue('')
+
+row_a = hero_router.remoting.remote_router_set(data={pubkey=kb, name='bob', ui_source_local=true})
+    node test_e2e_ann
+    no retry
+row_b = hero_router.remoting.remote_router_set(data={pubkey=ka, name='ann', ui_source_local=true})
+    node test_e2e_bob
+    no retry
+door_a = hero_router.remoting.access_grant_set(data={subject=kb, admin=false, access=[{service='blood_communicator', domain='guest', method='*'}]})
+    node test_e2e_ann
+    after row_a
+    no retry
+door_b = hero_router.remoting.access_grant_set(data={subject=ka, admin=false, access=[{service='blood_communicator', domain='guest', method='*'}]})
+    node test_e2e_bob
+    after row_b, door_a
+    no retry
+
+# The first call between two new routers needs their route.
+reached = false
+loop
+    after door_a, door_b
+    max 30
+    delay 1s
+    timeout 90s
+seen = hero_router.remoting.access_refresh(pubkey=kb)
+    node test_e2e_ann
+    timeout 20s
+reached = seen.reachable
+until reached
+found = validate (reached ? 'ok' : 'the routers of Ann and Bob do not find each other') as 'ok'
+
+asked = blood_communicator.people.person_ask(req={router_key=kb, user_key='', name='Bob', note='test_ it is me'})
+    label "Ann asks"
+    node test_e2e_ann
+    after found
+    expect asked == 'pending'
+    no retry
+box = blood_communicator.contacts.request_box()
+    label "Bob sees who asks"
+    node test_e2e_bob
+    after asked
+    expect box.exists(r, r.router_key == ka && r.?note.orValue('') == 'test_ it is me')
+wanted = box.filter(r, has(r.sid) && r.router_key == ka).map(r, r.sid)
+accepted = blood_communicator.contacts.request_accept(request_sid=size(wanted) > 0 ? wanted[0] : '0000')
+    label "Bob accepts"
+    node test_e2e_bob
+    expect accepted.?router_key.orValue('') == ka && accepted.trust == 'allowed'
+    no retry
+
+who = blood_communicator_e2e_who()
+    after accepted
+rights = blood_communicator.people.person_rights(contact_sid=who.bob_at_ann)
+    label "Ann is let in at Bob"
+    node test_e2e_ann
+    expect rights.?accepted.orValue(false)
+card = blood_communicator.people.person_card(contact_sid=who.bob_at_ann)
+    label "Ann reads the card of Bob"
+    node test_e2e_ann
+    expect card.?name.orValue('') == 'Bob' && card.?description.orValue('') == 'test_ baker'
+card_b = blood_communicator.people.person_card(contact_sid=who.ann_at_bob)
+    label "Bob reads the card of Ann"
+    node test_e2e_bob
+    expect card_b.?name.orValue('') == 'Ann'
+
+output verdict = all_run
+output cards = [card.?name.orValue(''), card_b.?name.orValue('')]
+output let_in = rights.?accepted.orValue(false)

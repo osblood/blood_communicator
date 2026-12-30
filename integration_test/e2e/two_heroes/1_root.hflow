@@ -1,0 +1,28 @@
+# Our router knows the Hero of root as `root`, and may do everything there. When this fails: setup_root.sh, once.
+flow blood_communicator_e2e_root "We reach root"
+
+rows = hero_router.remoting.remote_router_list_full()
+    label "Who our router knows"
+
+named = rows.filter(r, r.?name.orValue('') == 'root').map(r, r.?pubkey.orValue(''))
+key = size(named) == 1 ? named[0] : ''
+known = validate (key != '' ? 'ok' : 'our router has no location `root`: run integration_test/e2e/setup_root.sh') as 'ok'
+
+state = hero_router.remoting.access_refresh(pubkey=key)
+    label "What root lets us do"
+    after known
+    timeout 60s
+
+admin = state.?granted.?role.orValue('stranger') == 'admin'
+free = validate (admin ? 'ok' : 'at root we are not an administrator: run integration_test/e2e/setup_root.sh') as 'ok'
+
+road = blood_communicator_e2e_road(hero='root', services=['hero_system_sal'])
+    after free
+engine = hero_system_sal.container.engine_info(target={})
+    label "Its hero_system_sal answers"
+    node root
+    after road
+
+output root_key = key
+output engine = engine.kind
+output verdict = free

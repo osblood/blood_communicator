@@ -1,0 +1,11 @@
+# The boxes go, and their names on our router. The image and the programs in root's folder stay for the next run.
+flow blood_communicator_e2e_teardown "Take all away"
+
+gone = blood_communicator_e2e_down()
+left = hero_system_sal.container.container_list(req={all=true, label='test=blood_communicator_e2e'})
+    node root
+    after gone
+clean = validate (size(left) == 0 ? 'ok' : 'boxes are left') as 'ok'
+
+output boxes = gone.boxes
+output verdict = clean

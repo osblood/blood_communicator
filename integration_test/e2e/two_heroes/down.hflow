@@ -1,0 +1,34 @@
+# Take away the boxes, and what our router knows of them. Only these two names.
+flow blood_communicator_e2e_down "Take the boxes away"
+
+road = blood_communicator_e2e_road(hero='root', services=['hero_system_sal'])
+there = hero_system_sal.container.container_list(req={all=true})
+    label "Which are there"
+    node root
+    after road
+ours = there.filter(c, c.?name.orValue('') in ['test_e2e_ann', 'test_e2e_bob'] && c.?labels.orValue({}).?test.orValue('') == 'blood_communicator_e2e').map(c, c.id)
+gone = each ours -> box_gone(id=item)
+    max 4
+
+rows = hero_router.remoting.remote_router_list_full()
+    label "What our router knows of them"
+    after gone
+names = rows.filter(r, has(r.sid) && r.?name.orValue('') in ['test_e2e_ann', 'test_e2e_bob']).map(r, r.sid)
+forgotten = each names -> name_gone(sid=item)
+    max 4
+
+output boxes = size(gone)
+output names = size(forgotten)
+
+# Remove one container, also while it runs.
+flow box_gone "Remove a box"
+input id: string
+gone = hero_system_sal.container.container_remove(req={id=id, force=true, volumes=true})
+    node root
+output gone
+
+# Our router forgets one location, and what it may do.
+flow name_gone "Forget a location"
+input sid: string
+gone = hero_router.remoting.remote_router_delete(sid=sid)
+output gone

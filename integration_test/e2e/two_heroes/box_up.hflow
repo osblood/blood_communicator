@@ -1,0 +1,64 @@
+# Start one Hero, name it on our router, and wait until its services answer through it. Programs are started in it with
+# container_exec, since nothing in it can be called before its router runs.
+flow blood_communicator_e2e_box_up "Start one Hero"
+
+# Name of the container, and of its location on our router.
+input box: string
+input image: string
+input programs: string
+# Router key that may do everything in the box: ours.
+input admin: string
+
+started = hero_system_sal.container.container_run(req={wait=false, spec={name=box, hostname=box, image=image, pull=false, init=true, user='hero', workdir='/home/hero', labels={'test': 'blood_communicator_e2e'}, env={'HOME': '/home/hero', 'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin'}, cmd=['hero_proc', '--server'], mounts=['hero_proc', 'hero_router', 'hcommunicator', 'hlab'].map(p, {source=programs + '/' + p, target='/opt/hero/bin/' + p, read_only=true})}})
+    label "Start the container"
+    node root
+    no retry
+running = hero_system_sal.op.op_wait(req={op_id=started.op_id, timeout_ms=60000u})
+    node root
+    timeout 70s
+    expect running.state == 'succeeded'
+    no retry
+
+supervisor = blood_communicator_e2e_exec_until(box=box, cmd=['hero_proc', 'system', 'ping'])
+    label "hero_proc answers"
+    after running
+added = blood_communicator_e2e_exec(box=box, cmd=['hero_proc', '-q', 'service', 'add', 'hero_router'])
+    after supervisor
+job = blood_communicator_e2e_exec(box=box, cmd=['hero_proc', '-q', 'service', 'add-job', 'hero_router', 'hero_router', '--exec', 'exec /opt/hero/bin/hero_router --server', '--env', 'ADMINS=' + admin, '--restart', 'always'])
+    after added
+go = blood_communicator_e2e_exec(box=box, cmd=['hero_proc', '-q', 'service', 'start', 'hero_router'])
+    after job
+info = blood_communicator_e2e_exec_until(box=box, cmd=['hero_router', 'info', '--json'])
+    label "Its router answers"
+    after go
+router = validate info.stdout as {pubkey: string, admins: [string]}
+ours = validate (router.admins.exists(a, a == admin) ? 'ok' : 'we are not an administrator of ' + box) as 'ok'
+
+lab = blood_communicator_e2e_exec(box=box, cmd=['hlab', '--start'])
+    label "Start blood_lab"
+    after ours
+communicator = blood_communicator_e2e_exec(box=box, cmd=['hcommunicator', '--start'])
+    label "Start the communicator"
+    after ours
+
+named = hero_router.remoting.remote_router_set(data={pubkey=router.pubkey, name=box, description='test_ box of blood_communicator/integration_test/e2e', ui_source_local=true})
+    label "Our router learns its name"
+    after lab, communicator
+    no retry
+has_lab = hero_router.catalog.catalog_service_wait(req={location=box, service='blood_lab', timeout_ms=60000u})
+    after named
+    timeout 70s
+    expect has_lab.?live.orValue(false)
+    no retry
+has_communicator = hero_router.catalog.catalog_service_wait(req={location=box, service='blood_communicator', timeout_ms=60000u})
+    after named
+    timeout 70s
+    expect has_communicator.?live.orValue(false)
+    no retry
+
+road = blood_communicator_e2e_road(hero=box, services=['hero_router', 'blood_lab', 'blood_communicator'])
+    after has_lab, has_communicator
+
+output key = router.pubkey
+output road = road.closed
+output live = has_lab.?live.orValue(false) && has_communicator.?live.orValue(false)

@@ -1,0 +1,17 @@
+# Run one program in a box again and again until it goes well, for half a minute.
+flow blood_communicator_e2e_exec_until "Until a program goes well"
+input box: string
+input cmd: [string]
+code = -1
+stdout = ''
+loop
+    max 40
+    delay 500ms
+    timeout 60s
+r = blood_communicator_e2e_exec_try(box=box, cmd=cmd)
+code = r.code
+stdout = r.stdout
+until code == 0
+ok = validate (code == 0 ? 'ok' : cmd.join(' ') + ' never went well in ' + box) as 'ok'
+output stdout
+output verdict = ok
