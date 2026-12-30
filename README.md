@@ -150,3 +150,7 @@ make test-two-heroes    # two people on two Heroes use hmail and hchat: this acc
   gone with them.
 - Other Heroes are told one after the other. One that does not answer holds up the rest for up to 8 seconds in a round.
 - `contact_delete` is refused while there is a conversation. Use `contact_trash`.
+
+## Licence
+
+Apache License 2.0, see [LICENSE](LICENSE). Copyright 2026 Incubaid NV, Belgium. What comes from others is in [NOTICE](NOTICE).
