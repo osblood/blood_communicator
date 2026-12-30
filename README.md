@@ -22,6 +22,8 @@ It has a contract of its own, so it does not take the place of `hero_communicato
 The manual: [docs/blood_communicator_manual](docs/blood_communicator_manual/01_overview.md). It also has the plan for groups that
 reach everyone, files, signals and agents.
 
+**Where the rows are:** in Foundry, in `hero_communicator/_osis/communicator/system`; SQLite is the working copy, and alone has the secret of the groups. Other vaults are refused for now.
+
 ## The domains
 
 | Domain | Who may call | What |
