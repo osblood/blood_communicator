@@ -6,6 +6,8 @@ pub struct RouterProfile {
     pub name: std.Option<str> = .None,
     pub description: std.Option<str> = .None,
     pub location: std.Option<str> = .None,
+    pub person: std.Option<str> = .None,
+    pub contact: std.Option<str> = .None,
     pub sid: std.Option<str> = .None,
     pub created_at: std.Option<str> = .None,
     pub updated_at: std.Option<str> = .None,
