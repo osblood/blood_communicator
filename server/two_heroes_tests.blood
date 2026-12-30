@@ -73,6 +73,12 @@ priv fn ann_writes() needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, comm.
         assert round()? == 1
         assert at_bob()?.len() == 1 && at_bob()?[0].deleted && at_bob()?[0].text == ""
         assert store.all<comm.outbox.Sending>()?.len() == 0
+
+        // Bob deletes the chat. That Ann has read it comes after that, and does not bring it back.
+        let chat = comm.messages.MessagesApi.conversation_inbox()?[0].clone()
+        let _ = comm.messages.MessagesApi.conversation_erase(chat.sid ?? "")?
+        assert !comm.guest.GuestApi.message_read(comm.guest.MessageRead { group_key: "", up_to: at(now()) })?
+        assert comm.messages.MessagesApi.conversation_inbox()?.len() == 0
     }
 }
 

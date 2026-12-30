@@ -49,7 +49,7 @@ def steps():
     w.sees("13:30")
     in_my_calendar()
     w.click("Add guests")
-    w.type(EVE[:12])
+    w.type(EVE[6:])     # with the number of this run: test_hchat.py makes an Eve too
     w.sees(f"Invite {EVE}")
     w.key("Enter")
     w.sees(f"Take {EVE} out")

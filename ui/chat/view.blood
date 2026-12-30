@@ -419,7 +419,8 @@ priv fn State.choose(s: State, mut v: ui.View<Msg>, from: Vec<comm_client.contac
 priv fn State.group_form(s: State, mut v: ui.View<Msg>) {
     let t = s.t
     hero.modal(mut v, "group", "New group", t, hero.Panel { width: 420.0 }, .GroupForm) { mut v =>
-        hero.input(mut v, "title", "Name of the group", s.group_title, t, hero.Input { secondary: true }) { move x => .GroupTitle(move x) }
+        // Not "title": the dialog calls its own first row that, and of two with one name the wrong one is moved.
+        hero.input(mut v, "name", "Name of the group", s.group_title, t, hero.Input { secondary: true }) { move x => .GroupTitle(move x) }
         let all = s.people.matching("")
         if all.len() == 0 { hero.text(mut v, "none", "You have no contacts yet: add somebody first.", t, hero.Text { muted: true }) } else { s.choose(mut v, all) }
         v.row("foot", ui.Box { gap: 8.0 }) { mut v =>

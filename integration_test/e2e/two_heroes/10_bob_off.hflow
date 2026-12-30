@@ -36,11 +36,19 @@ started = blood_lab.services.service_start(name='hcommunicator')
     node test_e2e_bob
     after tried
     no retry
+back = hero_router.catalog.catalog_service_wait(req={location='local', service='blood_communicator', timeout_ms=60000u})
+    label "The router of Bob sees it again"
+    node test_e2e_bob
+    after started
+    timeout 70s
+    expect back.?live.orValue(false)
+    no retry
+# A router that heard "not offered here" asks that Hero again only after 60 seconds, so this waits longer than that.
 came = blood_communicator.messages.message_list_full()
     label "The message comes, and nothing from before is lost"
     node test_e2e_bob
-    after started
-    retry 20 every 3s
+    after back
+    retry 20 every 5s
     timeout 15s
     expect came.exists(m, m.?text.orValue('') == 'test_ are you there?') && size(came) == size(before) + 1
 arrived = blood_communicator.messages.message_list_full()

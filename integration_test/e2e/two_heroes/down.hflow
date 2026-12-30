@@ -15,8 +15,17 @@ names = rows.filter(r, has(r.sid) && r.?name.orValue('') in ['test_e2e_ann', 'te
 forgotten = each names -> name_gone(sid=item)
     max 4
 
+# Our router keeps the list of services of a Hero that is gone. The next boxes have the same names, and would look ready
+# by the list of the last ones.
+known = hero_router.catalog.location_list()
+    after forgotten
+old_lists = known.map(l, l.?location.orValue('')).filter(l, l in ['test_e2e_ann', 'test_e2e_bob'])
+dropped = each old_lists -> list_gone(box=item)
+    max 4
+
 output boxes = size(gone)
 output names = size(forgotten)
+output lists = size(dropped)
 
 # Remove one container, also while it runs.
 flow box_gone "Remove a box"
@@ -29,4 +38,10 @@ output gone
 flow name_gone "Forget a location"
 input sid: string
 gone = hero_router.remoting.remote_router_delete(sid=sid)
+output gone
+
+# Our router forgets which services a location had.
+flow list_gone "Forget the services of a location"
+input box: string
+gone = hero_router.catalog.location_drop(loc={location=box})
 output gone

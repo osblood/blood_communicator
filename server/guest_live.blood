@@ -150,7 +150,13 @@ pub layer GuestApi.Live: GuestApi needs { sql.Db, store.Place, std.sys.Clock, rp
         true
     }
     fn message_read(read: MessageRead) -> bool fails { rpcbin.Fault } {
-        let c = comm.conversation_of_guest(comm.guest()?, read.group_key)?
+        let g = comm.guest()?
+        if read.group_key.len() == 0 {
+            // It may come after we deleted the chat, and does not bring it back.
+            let contact = g.must_be_accepted()?.sid ?? ""
+            if store.having<comm.messages.Conversation>([store.word_cell("contact_sid", contact)])?.len() == 0 { return false }
+        }
+        let c = comm.conversation_of_guest(g, read.group_key)?
         let up_to = read.up_to
         if up_to.secs <= c.their_read_at.secs { return false }
         c.their_read_at = if up_to.secs > comm.now() { comm.at(comm.now()) } else { up_to }

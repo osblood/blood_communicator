@@ -4,7 +4,7 @@ flow blood_communicator_e2e_contacts "Ann and Bob become contacts"
 services_ann = blood_lab.services.service_list()
     label "blood_lab sees the services of Ann"
     node test_e2e_ann
-all_run = validate (['hero_router', 'hcommunicator', 'blood_lab'].all(n, services_ann.exists(s, s.?name.orValue('') == n && s.?state.orValue('') == 'running')) ? 'ok' : 'not all services run') as 'ok'
+all_run = validate (['hero_router', 'hcommunicator', 'hlab'].all(n, services_ann.exists(s, s.?name.orValue('') == n && s.?state.orValue('') == 'running')) ? 'ok' : 'not all services run') as 'ok'
 
 pa = blood_communicator.contacts.profile_mine()
     node test_e2e_ann
