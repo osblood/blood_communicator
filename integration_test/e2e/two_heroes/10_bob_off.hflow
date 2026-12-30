@@ -23,10 +23,18 @@ wrote = blood_communicator.messages.message_send(req={contact_sid=who.bob_at_ann
     expect wrote.state == 'waiting'
     no retry
 
+# Without this the first try could come after Bob is back, and nothing would be shown.
+tried = blood_communicator.outbox.sending_list_full()
+    label "Her Hero tried, and could not reach him"
+    node test_e2e_ann
+    after wrote
+    retry 20 every 1s
+    expect tried.exists(t, t.kind == 'message' && t.item_sid == wrote.?sid.orValue('0000') && t.?attempts.orValue(0u) >= 1u && t.state == 'waiting')
+
 started = blood_lab.services.service_start(name='hcommunicator')
     label "blood_lab starts it"
     node test_e2e_bob
-    after wrote
+    after tried
     no retry
 came = blood_communicator.messages.message_list_full()
     label "The message comes, and nothing from before is lost"
@@ -42,6 +50,7 @@ arrived = blood_communicator.messages.message_list_full()
     retry 20 every 1s
     expect arrived.exists(m, m.?sid.orValue('0000') == wrote.?sid.orValue('0000') && m.state == 'delivered')
 
+output tries_that_failed = tried.map(t, t.?last_error.orValue(''))
 output messages_before = size(before)
 output messages_after = size(came)
 output arrived = size(arrived)

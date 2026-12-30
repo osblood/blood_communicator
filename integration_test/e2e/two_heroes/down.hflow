@@ -1,11 +1,9 @@
 # Take away the boxes, and what our router knows of them. Only these two names.
 flow blood_communicator_e2e_down "Take the boxes away"
 
-road = blood_communicator_e2e_road(hero='root', services=['hero_system_sal'])
 there = hero_system_sal.container.container_list(req={all=true})
     label "Which are there"
     node root
-    after road
 ours = there.filter(c, c.?name.orValue('') in ['test_e2e_ann', 'test_e2e_bob'] && c.?labels.orValue({}).?test.orValue('') == 'blood_communicator_e2e').map(c, c.id)
 gone = each ours -> box_gone(id=item)
     max 4

@@ -16,12 +16,10 @@ state = hero_router.remoting.access_refresh(pubkey=key)
 admin = state.?granted.?role.orValue('stranger') == 'admin'
 free = validate (admin ? 'ok' : 'at root we are not an administrator: run integration_test/e2e/setup_root.sh') as 'ok'
 
-road = blood_communicator_e2e_road(hero='root', services=['hero_system_sal'])
-    after free
 engine = hero_system_sal.container.engine_info(target={})
     label "Its hero_system_sal answers"
     node root
-    after road
+    after free
 
 output root_key = key
 output engine = engine.kind

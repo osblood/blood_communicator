@@ -10,10 +10,8 @@ input image_repo: string
 # Its tag.
 input image_tag: string
 
-road = blood_communicator_e2e_road(hero='root', services=['hero_system_sal'])
 engine = hero_system_sal.container.engine_info(target={})
     label "Root has a container engine"
-    after road
 
 have = hero_system_sal.container.image_list(req={reference=image})
     label "Look for the image"

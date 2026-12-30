@@ -56,9 +56,5 @@ has_communicator = hero_router.catalog.catalog_service_wait(req={location=box, s
     expect has_communicator.?live.orValue(false)
     no retry
 
-road = blood_communicator_e2e_road(hero=box, services=['hero_router', 'blood_lab', 'blood_communicator'])
-    after has_lab, has_communicator
-
 output key = router.pubkey
-output road = road.closed
 output live = has_lab.?live.orValue(false) && has_communicator.?live.orValue(false)
