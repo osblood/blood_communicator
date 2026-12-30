@@ -28,7 +28,7 @@ job = blood_communicator_e2e_exec(box=box, cmd=['hero_proc', '-q', 'service', 'a
     after added
 go = blood_communicator_e2e_exec(box=box, cmd=['hero_proc', '-q', 'service', 'start', 'hero_router'])
     after job
-info = blood_communicator_e2e_exec_until(box=box, cmd=['hero_router', 'info', '--json'])
+info = blood_communicator_e2e_exec_until(box=box, cmd=['hero_router', 'call', 'hero_router', 'remoting', 'info_get'])
     label "Its router answers"
     after go
 router = validate info.stdout as {pubkey: string, admins: [string]}
