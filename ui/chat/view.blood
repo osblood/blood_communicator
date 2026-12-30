@@ -73,6 +73,16 @@ priv fn State.left(s: State, mut v: ui.View<Msg>) {
                 v.row("found", ui.Box { h: .Fixed(30.0), align: .Center, pad: ui.Insets { left: 16.0 } }) { mut v => hero.text(mut v, "word", "Messages", t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, muted: true }) }
                 for i in 0..s.found.len() { if i < 30 { s.found_line(mut v, i, s.found[i]) } }
             }
+            if !s.loaded {
+                v.col("wait", ui.Box { align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets.all(28.0) }) { mut v =>
+                    if s.why.len() == 0 {
+                        hero.spinner(mut v, "spin", "Loading chats", t, .Accent, 24.0)
+                        hero.text(mut v, "word", "Loading chats...", t, hero.Text { size: 13.0, muted: true })
+                    } else {
+                        hero.text(mut v, "why", "Not connected", t, hero.Text { size: 13.0, color: .Some(t.warning) })
+                    }
+                }
+            }
             if s.loaded && shown.len() + others.len() + s.found.len() == 0 {
                 v.col("empty", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.all(28.0) }) { mut v =>
                     hero.text(mut v, "word", if s.search.len() > 0 { "Nothing was found" } else { "Nobody here yet" }, t, hero.Text { muted: true })

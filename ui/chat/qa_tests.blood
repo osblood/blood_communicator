@@ -1,0 +1,94 @@
+/// Stage 1 & Stage 2 effect-driven UI harness matrix for `chat_app` (`hchat`).
+namespace chat_app
+
+test "CommIo typed effect preview and fault layers run deterministically for chat_app" {
+    let s = State.new(true)
+
+    provide { link.CommIo.Preview(.Empty) } {
+        assert step_chat_with_effect(mut s)
+        assert s.online
+        assert s.loaded
+        assert s.chats.len() == 0
+    }
+
+    provide { link.CommIo.Preview(.Loading) } {
+        let s_load = State.new(false)
+        assert step_chat_with_effect(mut s_load)
+        assert s_load.online
+        assert !s_load.loaded
+    }
+
+    provide { link.CommIo.Preview(.Populated) } {
+        assert step_chat_with_effect(mut s)
+        assert s.online
+        assert s.loaded
+        assert s.chats.len() == 2
+        assert s.people.contacts.len() == 2
+    }
+
+    provide { link.CommIo.Fault(.Error401) } {
+        assert !step_chat_with_effect(mut s)
+        assert !s.online
+        assert s.why.contains("401")
+    }
+
+    provide { link.CommIo.Fault(.ErrorOffline) } {
+        assert !step_chat_with_effect(mut s)
+        assert !s.online
+        assert s.why.contains("does not answer")
+    }
+}
+
+test "chat_app 4-state x theme x size harness matrix with keyboard navigation and bounds checks" {
+    let themes = [false, true]
+    let sizes: Vec<(f32, f32)> = [(900.0, 700.0), (1160.0, 820.0)]
+
+    for dark in themes {
+        for (w, hh) in sizes {
+            // 1) Empty state
+            let m_empty = chat_scene_for("chat_empty", dark)
+            let h = hero.scene.Harness.open<State, Msg>(move m_empty, w, hh, dark)
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.t.is_dark() == dark
+            let empty_box = h.find("root/all/left/chats/empty")
+            assert empty_box is .Some(eb) && eb.w > 0.0 && eb.x + eb.w <= w + 1.0
+            assert h.speak("root/all/left/chats/empty/word").contains("Nobody here yet")
+            assert h.find("root/all/left/chats/empty/add").is_some()
+
+            // 2) Loading state (spinner runs on frames)
+            h.model = chat_scene_for("chat_loading", dark)
+            h.redraw()
+            let _ = h.frame(16_666_667)
+            assert !h.model.loaded
+            let wait_box = h.find("root/all/left/chats/wait")
+            assert wait_box is .Some(wb) && wb.w > 0.0 && wb.x + wb.w <= w + 1.0
+            assert h.speak("root/all/left/chats/wait/spin").contains("Loading chats")
+
+            // 3) Populated state + open chat + keyboard Escape
+            h.model = chat_scene_for("chat_populated", dark)
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.chats.len() == 2
+            assert h.model.sid == "conv_elena"
+            assert h.speak("root/all/chat/head/who/name").contains("Elena Vance")
+            let talk_box = h.find("root/all/chat/talk")
+            assert talk_box is .Some(tb) && tb.w > 0.0 && tb.x + tb.w <= w + 1.0
+
+            h.key(.Escape)
+            assert h.settle(480)
+            assert h.model.sid == ""
+            h.key(.Tab)
+            let _ = h.frame(16_666_667)
+
+            // 4) Error state via CommIo.Fault(.ErrorOffline)
+            provide { link.CommIo.Fault(.ErrorOffline) } {
+                assert !step_chat_with_effect(mut h.model)
+            }
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.why.contains("does not answer")
+            assert h.speak("root/all/chat/none/pill/word").contains("does not answer")
+        }
+    }
+}

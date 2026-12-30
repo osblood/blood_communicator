@@ -1,0 +1,101 @@
+/// Stage 1 & Stage 2 effect-driven UI harness matrix for `mail_app` (`hmail`).
+namespace mail_app
+
+test "CommIo typed effect preview and fault layers run deterministically for mail_app" {
+    let s = State.new(true)
+
+    provide { link.CommIo.Preview(.Empty) } {
+        assert step_mail_with_effect(mut s)
+        assert s.online
+        assert s.page is .Some(p) && p.lines.len() == 0
+    }
+
+    provide { link.CommIo.Preview(.Loading) } {
+        let s_load = State.new(false)
+        assert step_mail_with_effect(mut s_load)
+        assert s_load.online
+        assert s_load.page is .None
+    }
+
+    provide { link.CommIo.Preview(.Populated) } {
+        assert step_mail_with_effect(mut s)
+        assert s.online
+        assert s.page is .Some(p) && p.lines.len() == 2
+        assert s.labels.len() == 2
+    }
+
+    provide { link.CommIo.Fault(.Error401) } {
+        assert !step_mail_with_effect(mut s)
+        assert !s.online
+        assert s.why.contains("401")
+    }
+
+    provide { link.CommIo.Fault(.ErrorOffline) } {
+        assert !step_mail_with_effect(mut s)
+        assert !s.online
+        assert s.why.contains("does not answer")
+    }
+}
+
+test "mail_app 4-state x theme x size harness matrix with keyboard navigation and bounds checks" {
+    let themes = [false, true]
+    let sizes: Vec<(f32, f32)> = [(900.0, 700.0), (1280.0, 820.0)]
+
+    for dark in themes {
+        for (w, hh) in sizes {
+            // 1) Empty state
+            let m_empty = mail_scene_for("mail_empty", dark)
+            let h = hero.scene.Harness.open<State, Msg>(move m_empty, w, hh, dark)
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.t.is_dark() == dark
+            let empty_box = h.find("root/all/main/card/none")
+            assert empty_box is .Some(eb) && eb.w > 0.0 && eb.x + eb.w <= w + 1.0
+            assert h.speak("root/all/main/card/none/title").contains("Your inbox is empty")
+
+            // 2) Loading state (spinner runs on frames)
+            h.model = mail_scene_for("mail_loading", dark)
+            h.redraw()
+            let _ = h.frame(16_666_667)
+            assert h.model.page is .None
+            let wait_box = h.find("root/all/main/card/wait")
+            assert wait_box is .Some(wb) && wb.w > 0.0 && wb.x + wb.w <= w + 1.0
+            assert h.speak("root/all/main/card/wait/spin").contains("Loading")
+
+            // 3) Populated state + keyboard navigation (j/k, c compose, Escape close)
+            h.model = mail_scene_for("mail_populated", dark)
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.page is .Some(p) && p.lines.len() == 2
+            let row_box = h.find("root/all/main/card/lines/mail/#0")
+            assert row_box is .Some(rb) && rb.w > 0.0 && rb.x + rb.w <= w + 1.0
+            assert h.speak("root/all/main/card/lines/mail/#0").contains("Ubuntu 24.04")
+
+            h.input(.Key { key: .Char('j'), mods: ui.Mods {} })
+            assert h.settle(480)
+            assert h.model.cursor == 1
+            h.input(.Key { key: .Char('k'), mods: ui.Mods {} })
+            assert h.settle(480)
+            assert h.model.cursor == 0
+
+            h.input(.Key { key: .Char('c'), mods: ui.Mods {} })
+            assert h.settle(480)
+            assert h.model.draft.is_some()
+            h.key(.Escape)
+            assert h.settle(480)
+            assert h.model.draft.is_none()
+            h.key(.Tab)
+            let _ = h.frame(16_666_667)
+
+            // 4) Error state via CommIo.Fault(.ErrorOffline)
+            provide { link.CommIo.Fault(.ErrorOffline) } {
+                assert !step_mail_with_effect(mut h.model)
+            }
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.why.contains("does not answer")
+            assert h.speak("root/all/main/top/offline").contains("Not connected")
+            assert h.speak("root/all/main/card/wait/why").contains("does not answer")
+        }
+    }
+}

@@ -8,7 +8,8 @@ WINDOWS  = hmail hchat hcal hcontacts
 # A group of twelve Heroes in memory takes its time in the build for tests, on a machine that does more.
 export BLOOD_TEST_TIMEOUT_MS = 120000
 
-.PHONY: client windows install-windows test-windows test-two-heroes test-e2e
+UI_HOME ?= $(HOME)/.local/blood-ui
+.PHONY: client windows install-windows test-windows test-ui-harness ui-qa test-two-heroes test-e2e
 
 # The windows know the contract as a client: client/gen comes from server/gen.
 gen-check lint test build release windows: client
@@ -27,6 +28,40 @@ install-windows: windows ## Build them and put them in ~/hero/bin
 
 # `make install` is the server and the windows.
 install: install-windows
+
+test-ui-harness: ## Run hostless UI harness & effect tests across ui/link, hmail, hchat, hcal, hcontacts
+	@../blood_lib/scripts/build_window.py mail_app.main target/hmail
+	@cd target/window-0.0.26 && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "mail_app." -k "CommIo" -k "snack stays" -k "times are short" -k "a quote is what" -k "the bar at the bottom"
+	@../blood_lib/scripts/build_window.py chat_app.main target/hchat
+	@cd target/window-0.0.26 && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "chat_app." -k "CommIo"
+	@../blood_lib/scripts/build_window.py calendar_app.main target/hcal
+	@cd target/window-0.0.26 && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "calendar_app." -k "CommIo"
+	@../blood_lib/scripts/build_window.py contacts_app.main target/hcontacts
+	@cd target/window-0.0.26 && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "contacts_app." -k "CommIo"
+
+ui-qa: windows ## Capture light and dark Communicator QA PNGs and loading strips and validate each PNG
+	@mkdir -p target/snaps
+	@for s in chat_empty chat_loading chat_populated chat_error; do \
+	  $(wildcard $(UI_HOME)/bin/ui-run) target/hchat --list-scenes | grep -qx "$$s" || { echo "Missing hchat scene: $$s" >&2; exit 1; }; \
+	  for th in light dark; do $(wildcard $(UI_HOME)/bin/ui-run) target/hchat --scene $$s --theme $$th --size 1160x820 --motion instant --snap target/snaps/$${s}_$${th}.png || exit 1; done; \
+	done
+	@$(wildcard $(UI_HOME)/bin/ui-run) target/hchat --scene chat_loading --theme dark --size 1160x820 --frames 24 --strip target/snaps/chat_loading_dark_strip.png
+	@for s in mail_empty mail_loading mail_populated mail_error mail_thread; do \
+	  $(wildcard $(UI_HOME)/bin/ui-run) target/hmail --list-scenes | grep -qx "$$s" || { echo "Missing hmail scene: $$s" >&2; exit 1; }; \
+	  for th in light dark; do $(wildcard $(UI_HOME)/bin/ui-run) target/hmail --scene $$s --theme $$th --size 1280x820 --motion instant --snap target/snaps/$${s}_$${th}.png || exit 1; done; \
+	done
+	@$(wildcard $(UI_HOME)/bin/ui-run) target/hmail --scene mail_loading --theme dark --size 1280x820 --frames 24 --strip target/snaps/mail_loading_dark_strip.png
+	@for s in cal_empty cal_loading cal_populated cal_error cal_month; do \
+	  $(wildcard $(UI_HOME)/bin/ui-run) target/hcal --list-scenes | grep -qx "$$s" || { echo "Missing hcal scene: $$s" >&2; exit 1; }; \
+	  for th in light dark; do $(wildcard $(UI_HOME)/bin/ui-run) target/hcal --scene $$s --theme $$th --size 1360x860 --motion instant --snap target/snaps/$${s}_$${th}.png || exit 1; done; \
+	done
+	@$(wildcard $(UI_HOME)/bin/ui-run) target/hcal --scene cal_loading --theme dark --size 1360x860 --frames 24 --strip target/snaps/cal_loading_dark_strip.png
+	@for s in contacts_empty contacts_loading contacts_populated contacts_error contacts_detail; do \
+	  $(wildcard $(UI_HOME)/bin/ui-run) target/hcontacts --list-scenes | grep -qx "$$s" || { echo "Missing hcontacts scene: $$s" >&2; exit 1; }; \
+	  for th in light dark; do $(wildcard $(UI_HOME)/bin/ui-run) target/hcontacts --scene $$s --theme $$th --size 1240x820 --motion instant --snap target/snaps/$${s}_$${th}.png || exit 1; done; \
+	done
+	@$(wildcard $(UI_HOME)/bin/ui-run) target/hcontacts --scene contacts_loading --theme dark --size 1240x820 --frames 24 --strip target/snaps/contacts_loading_dark_strip.png
+	@python3 -c 'import pathlib, struct; files = [f"target/snaps/{s}_{t}.png" for s in ("chat_empty","chat_loading","chat_populated","chat_error","mail_empty","mail_loading","mail_populated","mail_error","mail_thread","cal_empty","cal_loading","cal_populated","cal_error","cal_month","contacts_empty","contacts_loading","contacts_populated","contacts_error","contacts_detail") for t in ("light","dark")] + ["target/snaps/chat_loading_dark_strip.png","target/snaps/mail_loading_dark_strip.png","target/snaps/cal_loading_dark_strip.png","target/snaps/contacts_loading_dark_strip.png"]; bad = [f for f in files if not pathlib.Path(f).read_bytes().startswith(b"\x89PNG\r\n\x1a\n") or len(pathlib.Path(f).read_bytes()) <= 2048 or struct.unpack(">II", pathlib.Path(f).read_bytes()[16:24])[0] < 1160]; assert not bad, f"invalid pngs: {bad}"; print(f"OK: verified {len(files)} PNG captures in target/snaps/")'
 
 test-windows: windows ## hcal, hcontacts and hchat are used, against the service that runs here (PICTURES=folder)
 	@ui_test/test_hcal.py $(PICTURES) & a=$$!; ui_test/test_hchat.py $(PICTURES) & c=$$!; ui_test/test_hcontacts.py $(PICTURES); b=$$?; wait $$a && wait $$c && exit $$b

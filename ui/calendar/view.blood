@@ -188,7 +188,7 @@ priv fn State.top(s: State, mut v: ui.View<Msg>) {
         hero.text(mut v, "what", s.heading(), t, hero.Text { size: 20.0 })
         v.spacer("space", .Fill, .Hug)
         if !s.online { hero.chip(mut v, "offline", "Not connected", t, hero.Chip { color: .Warning }) }
-        link.search_bar(mut v, "Search events", s.search, std.f32.min(300.0, v.width() - 930.0), t, .SearchGo, .Search("")) { move x => .Search(move x) }
+        link.search_bar(mut v, "Search events", s.search, std.f32.min(300.0, std.f32.max(120.0, v.width() - 930.0)), t, .SearchGo, .Search("")) { move x => .Search(move x) }
         let pages: Vec<(Page, str)> = [(.Day, "Day"), (.Week, "Week"), (.Month, "Month"), (.Schedule, "Schedule")]
         v.row("pages", ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, pad: ui.Insets.all(3.0), style: v.style(ui.Style { radius: 18.0, bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
             for p in pages {

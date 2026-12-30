@@ -1,0 +1,56 @@
+/// Effect-driven QA scenes and hostless app wiring for `contacts_app` (`hcontacts`).
+namespace contacts_app
+
+pub const CONTACTS_SCENES: [str; 5] = [
+    "contacts_empty",
+    "contacts_loading",
+    "contacts_populated",
+    "contacts_error",
+    "contacts_detail",
+]
+
+pub fn step_contacts_with_effect(mut s: State) -> bool needs { link.CommIo } {
+    let w = link.Way { router: rpcbin.Peer { service: "", path: "", session: [] }, path: "" }
+    let got = link.CommIo.fetch_initial("contacts", w) catch {
+        rpcbin.Fault { text, .. } => {
+            s.all = .None
+            s.take(.Offline(text))
+            return false
+        }
+    }
+    for g in got { s.take(g) }
+    true
+}
+
+impl ui.App<Msg> for State {
+    fn draw(s: State, mut v: ui.View<Msg>) { s.draw(mut v) }
+    fn on(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.on(msg.clone(), mut cmds) }
+}
+
+pub fn contacts_scene_for(scene: str, dark: bool) -> State {
+    let s = State.new(dark)
+    match scene {
+        "contacts_empty" => {
+            provide { link.CommIo.Preview(.Empty) } { let _ = step_contacts_with_effect(mut s) }
+        }
+        "contacts_loading" => {
+            provide { link.CommIo.Preview(.Loading) } { let _ = step_contacts_with_effect(mut s) }
+        }
+        "contacts_error" => {
+            provide { link.CommIo.Fault(.ErrorOffline) } { let _ = step_contacts_with_effect(mut s) }
+        }
+        "contacts_detail" => {
+            provide { link.CommIo.Preview(.Populated) } { let _ = step_contacts_with_effect(mut s) }
+            let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+            s.on(.Open("c_elena"), mut cmds)
+        }
+        _ => {
+            provide { link.CommIo.Preview(.Populated) } { let _ = step_contacts_with_effect(mut s) }
+        }
+    }
+    move s
+}
+
+pub fn contacts_scene(o: hero.capture.Options) -> State {
+    contacts_scene_for(o.scene, o.dark)
+}

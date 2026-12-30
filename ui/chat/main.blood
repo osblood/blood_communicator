@@ -5,6 +5,14 @@ namespace chat_app
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
         let args = std.os.args()
+        if link.wants_capture(args.view_of()) {
+            return hero.capture.command_themed<State, Msg>(
+                "Chat",
+                CHAT_SCENES,
+                { _ => hero.capture.Size { width: 1160, height: 820 } },
+                { s => .Some(s.t.is_dark()) },
+            ) { o => chat_scene(o) }
+        }
         let about = command_line.About { name: "hchat", version: "0.1.0", line: "Messages with people on other Heroes, in a window.", serves: false, window: true }
         if command_line.standard(about, args) is .Some(code) && args.len() > 0 { return code }
         // Before the first task: one that was made earlier is ended by a signal, and all with it.

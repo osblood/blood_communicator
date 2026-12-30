@@ -1,0 +1,57 @@
+/// Effect-driven QA scenes and hostless app wiring for `chat_app` (`hchat`).
+namespace chat_app
+
+pub const CHAT_SCENES: [str; 4] = [
+    "chat_empty",
+    "chat_loading",
+    "chat_populated",
+    "chat_error",
+]
+
+pub fn step_chat_with_effect(mut s: State) -> bool needs { link.CommIo } {
+    let w = link.Way { router: rpcbin.Peer { service: "", path: "", session: [] }, path: "" }
+    let got = link.CommIo.fetch_initial("chat", w) catch {
+        rpcbin.Fault { text, .. } => {
+            s.loaded = false
+            s.take(.Offline(text))
+            return false
+        }
+    }
+    for g in got { s.take(g) }
+    true
+}
+
+impl ui.App<Msg> for State {
+    fn draw(s: State, mut v: ui.View<Msg>) { s.draw(mut v) }
+    fn on(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.on(msg.clone(), mut cmds) }
+}
+
+pub fn chat_scene_for(scene: str, dark: bool) -> State {
+    let s = State.new(dark)
+    match scene {
+        "chat_empty" => {
+            provide { link.CommIo.Preview(.Empty) } { let _ = step_chat_with_effect(mut s) }
+        }
+        "chat_loading" => {
+            provide { link.CommIo.Preview(.Loading) } { let _ = step_chat_with_effect(mut s) }
+        }
+        "chat_error" => {
+            provide { link.CommIo.Fault(.ErrorOffline) } { let _ = step_chat_with_effect(mut s) }
+        }
+        _ => {
+            provide { link.CommIo.Preview(.Populated) } { let _ = step_chat_with_effect(mut s) }
+            let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+            s.on(.Open("conv_elena"), mut cmds)
+            provide { link.CommIo.Preview(.Populated) } {
+                let got = link.CommIo.fetch_initial("chat", link.Way { router: rpcbin.Peer { service: "", path: "", session: [] }, path: "" }) catch { _ => [] }
+                for g in got { s.take(g) }
+            }
+            s.fall = false
+        }
+    }
+    move s
+}
+
+pub fn chat_scene(o: hero.capture.Options) -> State {
+    chat_scene_for(o.scene, o.dark)
+}

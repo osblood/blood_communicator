@@ -140,7 +140,8 @@ priv fn color_of(hex: str, t: hero.theme.Theme) -> hero.core.RgbaColor {
 priv fn State.top(s: State, mut v: ui.View<Msg>) {
     let t = s.t
     v.row("top", ui.Box { h: .Fixed(44.0), gap: 12.0, align: .Center }) { mut v =>
-        v.row("find", ui.Box { w: .Fixed(640.0), h: .Fixed(44.0), align: .Center, gap: 10.0, pad: ui.Insets { left: 16.0, right: 8.0 }, style: v.style(ui.Style { radius: 22.0, bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
+        let find_w = std.f32.min(640.0, std.f32.max(200.0, v.width() - SIDE - 220.0))
+        v.row("find", ui.Box { w: .Fixed(find_w), h: .Fixed(44.0), align: .Center, gap: 10.0, pad: ui.Insets { left: 16.0, right: 8.0 }, style: v.style(ui.Style { radius: 22.0, bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
             hero.hero_icon(mut v, "icon", .Search, 18.0, t.muted, "")
             bare_field(mut v, "edit", "Search mail: words, from: to: subject: label: is:unread", s.search, 15.0, t) { move x => .Search(move x) }
             v.on_key(.Enter, ui.Mods {}, .SearchGo)

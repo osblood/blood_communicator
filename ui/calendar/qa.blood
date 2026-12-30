@@ -1,0 +1,59 @@
+/// Effect-driven QA scenes and hostless app wiring for `calendar_app` (`hcal`).
+namespace calendar_app
+
+pub const CAL_SCENES: [str; 5] = [
+    "cal_empty",
+    "cal_loading",
+    "cal_populated",
+    "cal_error",
+    "cal_month",
+]
+
+pub fn step_cal_with_effect(mut s: State) -> bool needs { link.CommIo } {
+    let w = link.Way { router: rpcbin.Peer { service: "", path: "", session: [] }, path: "" }
+    let got = link.CommIo.fetch_initial("calendar", w) catch {
+        rpcbin.Fault { text, .. } => {
+            s.day = 0
+            s.take(.Offline(text))
+            return false
+        }
+    }
+    for g in got { s.take(g) }
+    true
+}
+
+impl ui.App<Msg> for State {
+    fn draw(s: State, mut v: ui.View<Msg>) { s.draw(mut v) }
+    fn on(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.on(msg.clone(), mut cmds) }
+}
+
+pub fn cal_scene_for(scene: str, dark: bool) -> State {
+    let s = State.new(dark)
+    match scene {
+        "cal_empty" => {
+            provide { link.CommIo.Preview(.Empty) } { let _ = step_cal_with_effect(mut s) }
+            s.fall = false
+        }
+        "cal_loading" => {
+            provide { link.CommIo.Preview(.Loading) } { let _ = step_cal_with_effect(mut s) }
+        }
+        "cal_error" => {
+            provide { link.CommIo.Fault(.ErrorOffline) } { let _ = step_cal_with_effect(mut s) }
+        }
+        "cal_month" => {
+            provide { link.CommIo.Preview(.Populated) } { let _ = step_cal_with_effect(mut s) }
+            let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+            s.on(.Page(.Month), mut cmds)
+            s.fall = false
+        }
+        _ => {
+            provide { link.CommIo.Preview(.Populated) } { let _ = step_cal_with_effect(mut s) }
+            s.fall = false
+        }
+    }
+    move s
+}
+
+pub fn cal_scene(o: hero.capture.Options) -> State {
+    cal_scene_for(o.scene, o.dark)
+}

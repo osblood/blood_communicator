@@ -1,0 +1,95 @@
+/// Stage 1 & Stage 2 effect-driven UI harness matrix for `contacts_app` (`hcontacts`).
+namespace contacts_app
+
+test "CommIo typed effect preview and fault layers run deterministically for contacts_app" {
+    let s = State.new(true)
+
+    provide { link.CommIo.Preview(.Empty) } {
+        assert step_contacts_with_effect(mut s)
+        assert s.online
+        assert s.all is .Some(a) && a.len() == 0
+    }
+
+    provide { link.CommIo.Preview(.Loading) } {
+        let s_load = State.new(false)
+        assert step_contacts_with_effect(mut s_load)
+        assert s_load.online
+        assert s_load.all is .None
+    }
+
+    provide { link.CommIo.Preview(.Populated) } {
+        assert step_contacts_with_effect(mut s)
+        assert s.online
+        assert s.all is .Some(a) && a.len() == 2
+        assert s.labels.len() == 1
+    }
+
+    provide { link.CommIo.Fault(.Error401) } {
+        assert !step_contacts_with_effect(mut s)
+        assert !s.online
+        assert s.why.contains("401")
+    }
+
+    provide { link.CommIo.Fault(.ErrorOffline) } {
+        assert !step_contacts_with_effect(mut s)
+        assert !s.online
+        assert s.why.contains("does not answer")
+    }
+}
+
+test "contacts_app 4-state x theme x size harness matrix with keyboard navigation and bounds checks" {
+    let themes = [false, true]
+    let sizes: Vec<(f32, f32)> = [(900.0, 700.0), (1240.0, 820.0)]
+
+    for dark in themes {
+        for (w, hh) in sizes {
+            // 1) Empty state
+            let m_empty = contacts_scene_for("contacts_empty", dark)
+            let h = hero.scene.Harness.open<State, Msg>(move m_empty, w, hh, dark)
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.t.is_dark() == dark
+            let empty_box = h.find("root/all/main/card/none")
+            assert empty_box is .Some(eb) && eb.w > 0.0 && eb.x + eb.w <= w + 1.0
+            assert h.speak("root/all/main/card/none/title").contains("No contacts yet")
+            assert h.find("root/all/main/card/none/new").is_some()
+
+            // 2) Loading state (spinner runs on frames)
+            h.model = contacts_scene_for("contacts_loading", dark)
+            h.redraw()
+            let _ = h.frame(16_666_667)
+            assert h.model.all is .None
+            let wait_box = h.find("root/all/main/card/wait")
+            assert wait_box is .Some(wb) && wb.w > 0.0 && wb.x + wb.w <= w + 1.0
+            assert h.speak("root/all/main/card/wait/spin").contains("Loading")
+
+            // 3) Populated state + keyboard shortcut `c` to open form
+            h.model = contacts_scene_for("contacts_populated", dark)
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.listed().len() == 2
+            assert h.speak("root/all/main/card/bar/count").contains("(2)")
+            let names_box = h.find("root/all/main/card/names")
+            assert names_box is .Some(nb) && nb.w > 0.0 && nb.x + nb.w <= w + 1.0
+
+            h.input(.Key { key: .Char('c'), mods: ui.Mods {} })
+            assert h.settle(480)
+            assert h.model.form.is_some()
+            h.key(.Escape)
+            assert h.settle(480)
+            assert h.model.form.is_none()
+            h.key(.Tab)
+            let _ = h.frame(16_666_667)
+
+            // 4) Error state via CommIo.Fault(.ErrorOffline)
+            provide { link.CommIo.Fault(.ErrorOffline) } {
+                assert !step_contacts_with_effect(mut h.model)
+            }
+            h.redraw()
+            assert h.settle(480)
+            assert h.model.why.contains("does not answer")
+            assert h.speak("root/all/main/top/offline").contains("Not connected")
+            assert h.speak("root/all/main/card/wait/why").contains("does not answer")
+        }
+    }
+}

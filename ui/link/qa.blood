@@ -1,0 +1,385 @@
+/// Effect-driven QA boundary (`CommIo`), deterministic fixtures, and capture helpers shared by `hchat`, `hmail`, `hcal`, and `hcontacts`.
+namespace link
+
+pub const PREVIEW_DAY: i64 = 20824
+pub const PREVIEW_NOW: i64 = 20824 * 86400 + 9 * 3600 + 1800
+pub const PREVIEW_OFFSET: i64 = 3600
+pub const PREVIEW_WEEK_FROM: i64 = 20821 * 86400
+pub const PREVIEW_WEEK_TO: i64 = 20830 * 86400
+
+pub fn wants_capture(args: [str]) -> bool {
+    for a in args {
+        for w in ["--list-scenes", "--scene", "--snap", "--strip", "--out", "--video", "--trace"] {
+            if a == w { return true }
+        }
+    }
+    false
+}
+
+@derive(Copy, Eq)
+pub enum CommScenario {
+    Empty
+    Loading
+    Populated
+    Error401
+    ErrorOffline
+}
+
+pub shareable service CommIo {
+    fn fetch_initial(app: str, w: Way) -> Vec<Got> fails { rpcbin.Fault }
+}
+
+pub layer CommIo.Live: CommIo needs { std.sys.Net, std.sys.Clock } {
+    fn fetch_initial(app: str, w: Way) -> Vec<Got> fails { rpcbin.Fault } {
+        let p = connect(w)?
+        let out: Vec<Got> = [.Online, .Zone(zone_now()), clock_now()]
+        for g in answers(p, .People)? { out.push(g.clone()) }
+        match app {
+            "chat" => for g in answers(p, .Chats)? { out.push(g.clone()) }
+            "mail" => {
+                for g in answers(p, .Counts)? { out.push(g.clone()) }
+                for g in answers(p, .Box(comm_client.mail.MailListReq { box: .Inbox, label_sid: "", query: "", offset: 0, limit: 50 }))? { out.push(g.clone()) }
+            }
+            "calendar" => {
+                for g in answers(p, .Calendars)? { out.push(g.clone()) }
+                for g in answers(p, .Agenda { from: PREVIEW_WEEK_FROM, to: PREVIEW_WEEK_TO })? { out.push(g.clone()) }
+            }
+            "contacts" => for g in answers(p, .Book)? { out.push(g.clone()) }
+            _ => ()
+        }
+        out
+    }
+}
+
+pub layer CommIo.Preview(sc: CommScenario): CommIo {
+    fn fetch_initial(app: str, _w: Way) -> Vec<Got> fails { rpcbin.Fault } {
+        preview_got(app, sc)
+    }
+}
+
+pub layer CommIo.Fault(sc: CommScenario): CommIo {
+    fn fetch_initial(_app: str, _w: Way) -> Vec<Got> fails { rpcbin.Fault } {
+        match sc {
+            .Error401 => fail rpcbin.Fault { status: 4, code: 401, text: "401 Unauthorized: communicator session rejected" }
+            _ => fail rpcbin.Fault { status: 8, code: -32058, text: "blood_communicator does not answer" }
+        }
+    }
+}
+
+priv fn key_of(ch: str) -> str {
+    let out = ""
+    for _ in 0..64u64 { out.push(ch) }
+    out
+}
+
+pub fn preview_zone() -> Zone { Zone { steps: [(1790000000, PREVIEW_OFFSET)] } }
+
+priv fn preview_people(empty: bool) -> Got {
+    let profile = comm_client.contacts.Profile {
+        first_name: "Alex",
+        last_name: "Mercer",
+        router_key: key_of("a"),
+        sid: .Some("me"),
+    }
+    if empty {
+        return .People { profile, contacts: [], requests: [] }
+    }
+    let contacts: Vec<comm_client.contacts.Contact> = [
+        comm_client.contacts.Contact {
+            display_name: "Elena Vance",
+            first_name: "Elena",
+            last_name: "Vance",
+            router_key: key_of("b"),
+            trust: .Allowed,
+            org: "Hero Core",
+            title: "Systems Architect",
+            emails: [comm_client.contacts.EmailAddress { label: "work", value: "elena@herocore.example" }],
+            phones: [comm_client.contacts.PhoneNumber { label: "mobile", value: "+32 470 11 22 33" }],
+            city: "Ghent",
+            country: "BE",
+            is_favorite: true,
+            sid: .Some("c_elena"),
+        },
+        comm_client.contacts.Contact {
+            display_name: "Marcus Reed",
+            first_name: "Marcus",
+            last_name: "Reed",
+            router_key: key_of("c"),
+            trust: .Allowed,
+            org: "Nordic Ops",
+            title: "Release Lead",
+            emails: [comm_client.contacts.EmailAddress { label: "work", value: "marcus@nordic.example" }],
+            phones: [comm_client.contacts.PhoneNumber { label: "work", value: "+31 20 555 0140" }],
+            city: "Amsterdam",
+            country: "NL",
+            sid: .Some("c_marcus"),
+        },
+    ]
+    let requests: Vec<comm_client.contacts.ContactRequest> = [
+        comm_client.contacts.ContactRequest {
+            router_key: key_of("d"),
+            name: "Nadia Chen",
+            note: "Met at the Hero summit",
+            status: .Pending,
+            received_at: rpcbin.Time { secs: PREVIEW_NOW - 1800 },
+            sid: .Some("req1"),
+        },
+    ]
+    .People { profile, contacts, requests }
+}
+
+priv fn preview_got(app: str, sc: CommScenario) -> Vec<Got> {
+    if sc == .Loading {
+        if app == "calendar" {
+            return [.Online, .Zone(preview_zone())]
+        }
+        return [.Online, .Zone(preview_zone()), .Clock { now: PREVIEW_NOW, offset: PREVIEW_OFFSET }]
+    }
+    let empty = sc == .Empty
+    let out: Vec<Got> = [
+        .Online,
+        .Zone(preview_zone()),
+        .Clock { now: PREVIEW_NOW, offset: PREVIEW_OFFSET },
+        preview_people(empty),
+    ]
+    match app {
+        "chat" => {
+            if empty {
+                out.push(.Chats([]))
+            } else {
+                let c1 = comm_client.messages.Conversation {
+                    contact_sid: .Some("c_elena"),
+                    admin_key: key_of("a"),
+                    last_at: rpcbin.Time { secs: PREVIEW_NOW - 300 },
+                    last_preview: "All Blood UI harness suites are green across light and dark.",
+                    last_from: "Elena Vance",
+                    unread: 2,
+                    read_at: rpcbin.Time { secs: PREVIEW_NOW - 900 },
+                    their_read_at: rpcbin.Time { secs: PREVIEW_NOW - 600 },
+                    pinned: true,
+                    sid: .Some("conv_elena"),
+                }
+                let c2 = comm_client.messages.Conversation {
+                    group_key: "11223344556677889900aabbccddeeff",
+                    title: "Product Design",
+                    admin_key: key_of("a"),
+                    admin_keys: [key_of("a")],
+                    members: [
+                        comm_client.messages.ChatMember { router_key: key_of("a"), name: "Alex Mercer" },
+                        comm_client.messages.ChatMember { router_key: key_of("b"), name: "Elena Vance" },
+                        comm_client.messages.ChatMember { router_key: key_of("c"), name: "Marcus Reed" },
+                    ],
+                    resources: [
+                        comm_client.messages.GroupResource { kind: "foundry_repo", uri: "foundry://local/blood_design", label: "blood_design" },
+                    ],
+                    last_at: rpcbin.Time { secs: PREVIEW_NOW - 3600 },
+                    last_preview: "Check the new contrast tokens on dark surfaces.",
+                    last_from: "Marcus",
+                    read_at: rpcbin.Time { secs: PREVIEW_NOW - 3600 },
+                    their_read_at: rpcbin.Time { secs: PREVIEW_NOW - 3600 },
+                    sid: .Some("conv_group"),
+                }
+                out.push(.Chats([c1, c2]))
+                out.push(.Talk {
+                    sid: "conv_elena",
+                    messages: [
+                        comm_client.messages.Message {
+                            conversation_sid: "conv_elena",
+                            mine: false,
+                            from_key: key_of("b"),
+                            from_name: "Elena Vance",
+                            text: "Morning Alex! Did you verify the headless PNG captures on dark mode?",
+                            sent_at: rpcbin.Time { secs: PREVIEW_NOW - 900 },
+                            state: .Received,
+                            sid: .Some("m1"),
+                        },
+                        comm_client.messages.Message {
+                            conversation_sid: "conv_elena",
+                            mine: true,
+                            text: "Yes, both 900x700 and 1280x820 look crisp with zero clipping.",
+                            sent_at: rpcbin.Time { secs: PREVIEW_NOW - 600 },
+                            state: .Delivered,
+                            sid: .Some("m2"),
+                        },
+                        comm_client.messages.Message {
+                            conversation_sid: "conv_elena",
+                            mine: false,
+                            from_key: key_of("b"),
+                            from_name: "Elena Vance",
+                            text: "All Blood UI harness suites are green across light and dark.",
+                            sent_at: rpcbin.Time { secs: PREVIEW_NOW - 300 },
+                            state: .Received,
+                            reply_to_sid: .Some("m2"),
+                            sid: .Some("m3"),
+                        },
+                    ],
+                })
+            }
+        }
+        "mail" => {
+            let inbox_req = comm_client.mail.MailListReq { box: .Inbox, label_sid: "", query: "", offset: 0, limit: 50 }
+            if empty {
+                out.push(.Counts { counts: comm_client.mail.MailCounts {}, labels: [] })
+                out.push(.Box { req: inbox_req, page: comm_client.mail.MailPage { lines: [], total: 0 } })
+            } else {
+                let lbl1 = comm_client.mail.MailLabel { name: "Release", color: "#4285f4", sid: .Some("lbl_rel") }
+                let lbl2 = comm_client.mail.MailLabel { name: "Urgent", color: "#db4437", sid: .Some("lbl_urg") }
+                out.push(.Counts {
+                    counts: comm_client.mail.MailCounts { inbox: 1, spam: 0, drafts: 1, labels: [comm_client.mail.LabelCount { label_sid: "lbl_rel", unread: 1 }] },
+                    labels: [lbl1, lbl2],
+                })
+                let lines: Vec<comm_client.mail.MailLine> = [
+                    comm_client.mail.MailLine {
+                        thread_key: "thr_release_01",
+                        who: ["Elena Vance", ""],
+                        to: ["Alex Mercer"],
+                        subject: "Ubuntu 24.04 package validation checklist",
+                        snippet: "All shared libraries resolved cleanly and icons match the desktop entry.",
+                        last_at: rpcbin.Time { secs: PREVIEW_NOW - 1200 },
+                        count: 2,
+                        unread: true,
+                        starred: true,
+                        in_inbox: true,
+                        label_sids: ["lbl_rel"],
+                    },
+                    comm_client.mail.MailLine {
+                        thread_key: "thr_sprint_02",
+                        who: ["Marcus Reed"],
+                        to: ["Alex Mercer"],
+                        subject: "Q1 planning kickoff agenda",
+                        snippet: "Sharing notes ahead of Wednesday's design review.",
+                        last_at: rpcbin.Time { secs: PREVIEW_NOW - 86400 },
+                        count: 1,
+                        unread: false,
+                        in_inbox: true,
+                        label_sids: [],
+                    },
+                ]
+                out.push(.Box { req: inbox_req, page: comm_client.mail.MailPage { lines, total: 2 } })
+                out.push(.Mails {
+                    thread_key: "thr_release_01",
+                    mails: [
+                        comm_client.mail.Mail {
+                            thread_key: "thr_release_01",
+                            mine: false,
+                            author: comm_client.mail.Party { name: "Elena Vance", router_key: key_of("b") },
+                            to: [comm_client.mail.Party { name: "Alex Mercer", router_key: key_of("a") }],
+                            subject: "Ubuntu 24.04 package validation checklist",
+                            text: "Hi Alex,\n\nAll shared libraries resolved cleanly and icons match the desktop entry.\nReady for the final sign-off.",
+                            sent_at: rpcbin.Time { secs: PREVIEW_NOW - 3600 },
+                            read: true,
+                            starred: true,
+                            place: .Inbox,
+                            label_sids: ["lbl_rel"],
+                            sid: .Some("mail_1"),
+                        },
+                        comm_client.mail.Mail {
+                            thread_key: "thr_release_01",
+                            mine: true,
+                            author: comm_client.mail.Party { name: "Alex Mercer", router_key: key_of("a") },
+                            to: [comm_client.mail.Party { name: "Elena Vance", router_key: key_of("b") }],
+                            subject: "Re: Ubuntu 24.04 package validation checklist",
+                            text: "Looks great, packaging the final bundle now.",
+                            sent_at: rpcbin.Time { secs: PREVIEW_NOW - 1200 },
+                            read: true,
+                            place: .Inbox,
+                            label_sids: ["lbl_rel"],
+                            sid: .Some("mail_2"),
+                        },
+                    ],
+                })
+            }
+        }
+        "calendar" => {
+            let cal1 = comm_client.calendar.Calendar { name: "Work", color: "#1a73e8", is_default: true, sid: .Some("cal_work") }
+            let cal2 = comm_client.calendar.Calendar { name: "Team", color: "#0b8043", sid: .Some("cal_team") }
+            if empty {
+                out.push(.Calendars { all: [cal1], invites: [] })
+                out.push(.Agenda { from: PREVIEW_WEEK_FROM, to: PREVIEW_WEEK_TO, all: [] })
+            } else {
+                let inv = comm_client.calendar.Invite {
+                    router_key: key_of("b"),
+                    event_sid: "ev_ext_1",
+                    contact_sid: .Some("c_elena"),
+                    title: "Design QA Sync",
+                    place: "Room 4B",
+                    start_time: rpcbin.Time { secs: PREVIEW_DAY * 86400 + 13 * 3600 },
+                    end_time: rpcbin.Time { secs: PREVIEW_DAY * 86400 + 14 * 3600 },
+                    status: .Invited,
+                    sid: .Some("inv_1"),
+                }
+                out.push(.Calendars { all: [cal1, cal2], invites: [inv] })
+                let ev1 = comm_client.calendar.Event {
+                    title: "Release Standup",
+                    description: "Verify Linux .deb smoke results and UI screenshots.",
+                    place: "Hero Call",
+                    start_time: rpcbin.Time { secs: PREVIEW_DAY * 86400 + 9 * 3600 },
+                    end_time: rpcbin.Time { secs: PREVIEW_DAY * 86400 + 10 * 3600 },
+                    status: .Published,
+                    calendar_sid: "cal_work",
+                    sid: .Some("ev_1"),
+                }
+                let ev2 = comm_client.calendar.Event {
+                    title: "Architecture Review",
+                    place: "Main Hall",
+                    start_time: rpcbin.Time { secs: (PREVIEW_DAY + 1) * 86400 + 10 * 3600 },
+                    end_time: rpcbin.Time { secs: (PREVIEW_DAY + 1) * 86400 + 11 * 3600 + 1800 },
+                    status: .Published,
+                    calendar_sid: "cal_team",
+                    sid: .Some("ev_2"),
+                }
+                out.push(.Agenda {
+                    from: PREVIEW_WEEK_FROM,
+                    to: PREVIEW_WEEK_TO,
+                    all: [
+                        comm_client.calendar.Occurrence { start_time: ev1.start_time, end_time: ev1.end_time, event: .Some(ev1) },
+                        comm_client.calendar.Occurrence { start_time: ev2.start_time, end_time: ev2.end_time, event: .Some(ev2) },
+                    ],
+                })
+            }
+        }
+        "contacts" => {
+            if empty {
+                out.push(.Book { contacts: [], groups: [] })
+            } else {
+                let contacts: Vec<comm_client.contacts.Contact> = [
+                    comm_client.contacts.Contact {
+                        display_name: "Elena Vance",
+                        first_name: "Elena",
+                        last_name: "Vance",
+                        router_key: key_of("b"),
+                        trust: .Allowed,
+                        org: "Hero Core",
+                        title: "Systems Architect",
+                        emails: [comm_client.contacts.EmailAddress { label: "work", value: "elena@herocore.example" }],
+                        phones: [comm_client.contacts.PhoneNumber { label: "mobile", value: "+32 470 11 22 33" }],
+                        city: "Ghent",
+                        country: "BE",
+                        is_favorite: true,
+                        sid: .Some("c_elena"),
+                    },
+                    comm_client.contacts.Contact {
+                        display_name: "Marcus Reed",
+                        first_name: "Marcus",
+                        last_name: "Reed",
+                        router_key: key_of("c"),
+                        trust: .Allowed,
+                        org: "Nordic Ops",
+                        title: "Release Lead",
+                        emails: [comm_client.contacts.EmailAddress { label: "work", value: "marcus@nordic.example" }],
+                        phones: [comm_client.contacts.PhoneNumber { label: "work", value: "+31 20 555 0140" }],
+                        city: "Amsterdam",
+                        country: "NL",
+                        sid: .Some("c_marcus"),
+                    },
+                ]
+                let groups: Vec<comm_client.contacts.Group> = [
+                    comm_client.contacts.Group { name: "Engineering", member_sids: ["c_elena", "c_marcus"], sid: .Some("grp_eng") },
+                ]
+                out.push(.Book { contacts, groups })
+            }
+        }
+        _ => ()
+    }
+    out
+}
