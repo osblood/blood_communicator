@@ -1,225 +1,251 @@
 # Groups That Reach Everyone
 
-**Built since 29 December 2026: messages, members, administrators, ticks, opening the router, and Heroes that only keep copies. Not yet: files. Tested with four real Heroes in containers on one machine, never between two machines.**
+**Built since 29 December 2026: signed entries, membership and administrators, delivery ticks, automatic router gates, and always-on keeper Heroes. Planned next: peer-to-peer files. Verified across four real Heroes in isolated containers on one machine.**
 
-**First a message gets three copies. Then the members fetch from each other what they lack, until every one of them has everything. Each can see exactly what it lacks, so nothing goes missing unseen.**
+**First a message gets three durable copies. Then members exchange what they lack with each other until everyone has everything. Because every Hero can see exact sequence gaps, nothing goes missing silently.**
 
+<!-- mdbooklet:image width="100%" align="center" caption="Group delivery comparison: legacy writer-to-everyone fan-out versus peer-to-peer sequence replication across members." -->
 ![How a message reaches a group, before and now](images/group_delivery.svg)
 
 ## The Idea
 
-**Each member numbers their own messages in a group: 1, 2, 3, without a gap.** So all that a Hero has of a group fits in one short list:
+**Each member numbers its own entries in a group strictly without gaps: 1, 2, 3, …** Everything a Hero holds for a group fits into one compact vector:
 
-```
+```text
 Ann 1..214    Bob 1..87    Eve 1..12
 ```
 
-Two Heroes compare their lists. If one has *Ann 1..214* and the other *Ann 1..210*, four messages are missing, and it is known which. The one gives them to the other.
+When two Heroes compare vectors — say one holds *Ann 1..214* and the other *Ann 1..210* — they immediately know the exact four missing entries and transfer them.
 
-That one step does everything:
+That single sync operation handles every case:
 
 | Situation | What happens |
 |---|---|
-| Something new | its writer compares lists with two others, and so they get it |
-| Passing it on | who got something new compares lists with three others |
-| A call was lost, a Hero crashed | each Hero compares lists with one random member: every 30 seconds as long as somebody lacks something, else every 5 minutes |
-| Back after a month | it compares lists with whoever is on, and fetches all of it |
+| New message | The writer syncs immediately with two peers, creating three copies |
+| Spreading onward | Any Hero that learns something new pushes a sync round to three peers |
+| Lost call or crash | Each Hero syncs with one random member every 30 seconds while anyone is behind, or every 5 minutes when caught up |
+| Back after a month offline | The returning Hero compares vectors with any online member and pulls everything it missed |
 
-**Being a member is the subscription.** Nobody keeps a list of who must still get what, so there is nothing to expire.
+**Being a member is the subscription.** No Hero keeps per-recipient expiration queues, so messages never time out after 7 days.
 
 ## You Are in a Group Now
 
-**An administrator adds you, and your Hero hears it: a hello, with the name of the group and who has it.** From then on your Hero fetches everything itself, from any member that is on.
+**When an administrator adds you, your Hero receives a `group_hello` carrying the group name and current peers.** From that moment on, your Hero pulls the full history itself from any reachable member.
 
-- **You see all that was said before.** Always, there is no setting for it. It is there to read, and does not count as unread.
-- **The hello waits as long as it takes**, also when you are away for months. Any member can bring it, once an administrator has added you.
-- It must come from one of your contacts. From somebody else it waits until you let them in.
-- Added again after you were taken out, you get what was said meanwhile too.
-
-This is a subscription: a group is what you subscribe to, being a member is having subscribed, and the hello tells you so.
+- **Full history is always included.** Prior entries sync silently and do not inflate your unread counter.
+- **The hello never expires**, even if you are offline for months — any online member can deliver it once an administrator adds you.
+- **Contact trust still applies.** A hello from an allowed contact activates immediately; a hello from someone else waits until you accept them.
+- **Re-adding restores continuity.** If you are removed and later added back, your Hero catches up on everything posted in between.
 
 ## What You See
 
-| Sign | Means |
+| Indicator | Meaning |
 |---|---|
-| clock | only on your own Hero |
-| one tick | **safe: three Heroes have it on disk.** You can go off. In a group of two it is two |
-| two ticks | everyone has it |
-| two green ticks | everyone has read it |
+| Clock | Stored only on your own Hero so far |
+| One tick | **Safe on disk on three Heroes** (or two in a two-member group); you can safely go offline |
+| Two ticks | Every active member has the message |
+| Two green ticks | Every active member has read the message |
 
-`groups.member_states` says of each member what they lack, and whether they are away. The window does not show that yet.
+`groups.member_states` reports each member's exact lag and away status (not yet surfaced in the `hchat` window).
 
-**How everyone knows that.** Each member signs its own short list, with how far it has read, and that travels along when lists are compared. So every Hero knows of every other what it has, also of one that it never calls itself.
+**How every Hero knows the global state.** Each member signs its own vector plus read watermark, and those signed state summaries ride along during every sync. As a result, every Hero learns the status of members it has never contacted directly.
 
-**After 30 days without a sign a member counts as away.** The ticks no longer wait for them. They stay a member, and get everything when they are back. The 30 days are only about what the ticks wait for.
+**Away threshold (30 days).** After 30 days with no fresh signed state, a member is treated as *away* so ticks stop waiting on them. They remain a full member and catch up completely whenever they return.
+
+<!-- mdbooklet:page-break -->
 
 ## Measured in a Model
 
-`scripts/group_simulation.py` plays these rules, and those of before (*today* in the tables). It calls no real Hero. One call in 20 fails.
+`scripts/group_simulation.py` compares these replication rules against the legacy writer-to-everyone fan-out (*Legacy* below) with a 5% call failure rate.
 
-**All are on.** Rounds of one second:
+### Writer Fan-Out When All Members Are Online
 
-| Members | Until all have it, middle | Worst | The writer sends it | Any Hero sends it at most | Today the writer sends it |
+In one-second rounds with all members online, the writer always sends each message only twice — regardless of whether the group has 5 or 200 members:
+
+```chart
+type  = "bar"
+title = "Sends per Message by the Writer (All Online)"
+x     = ["5 members", "10 members", "50 members", "200 members"]
+
+[[series]]
+name = "Reliable Groups (new)"
+data = [2, 2, 2, 2]
+
+[[series]]
+name = "Legacy Direct Fan-out"
+data = [4, 9, 49, 199]
+```
+
+| Members | Median rounds to all | Worst rounds | Writer sends | Max sends by any Hero | Legacy writer sends |
 |---|---|---|---|---|---|
 | 5 | 3 | 86 | 2 times | 3 times | 4 times |
 | 10 | 22 | 59 | 2 times | 3 times | 9 times |
 | 50 | 24 | 57 | 2 times | 5 times | 49 times |
 | 200 | 33 | 59 | 2 times | 5 times | 199 times |
 
-**Real days.** Each is on for some hours a day, at a time of their own, and one day in five not at all. In hours until all have it:
+### Intermittent Online Schedules Over 30 Simulated Days
 
-| Members, hours a day | The last member comes on | Proposed: middle | Worst | Did not reach all | Today: did not reach all |
+Each member is online only for a fixed number of hours per day on independent schedules and offline one full day in five. The chart below shows the percentage of messages that reached **100% of members** within the 30-day window:
+
+```chart
+type  = "bar"
+title = "Messages Reaching 100% of Members (%)"
+x     = ["10m / 12h", "10m / 8h", "50m / 8h", "50m / 8h + 25d away", "50m / 3h", "50m / 3h + keeper"]
+
+[[series]]
+name = "Reliable Groups (new)"
+data = [100.0, 100.0, 100.0, 100.0, 98.5, 100.0]
+
+[[series]]
+name = "Legacy Direct Fan-out"
+data = [94.1, 0.0, 0.0, 0.0, 0.0, 1.8]
+```
+
+| Scenario (members, online/day) | Last member online (h) | Reliable median (h) | Reliable worst (h) | Reliable undelivered | Legacy undelivered |
 |---|---|---|---|---|---|
 | 10, 12 hours | 32 | 33 | 83 | 0 of 68 | 4 of 68 |
 | 10, 8 hours | 36 | 37 | 82 | 0 of 64 | 64 of 64 |
 | 50, 8 hours | 58 | 59 | 149 | 0 of 321 | 321 of 321 |
-| 50, 8 hours, two away for 25 days | 419 | 419 | 610 | 0 of 328 | 328 of 328 |
+| 50, 8 hours, two away 25 days | 419 | 419 | 610 | 0 of 328 | 328 of 328 |
 | 50, 3 hours | 64 | 89 | 291 | **5 of 335** | 335 of 335 |
-| 50, 3 hours, one is always on | 64 | 65 | 152 | 0 of 335 | 329 of 335 |
+| 50, 3 hours, one keeper always on | 64 | 65 | 152 | 0 of 335 | 329 of 335 |
 
-- **With 8 hours a day or more it is about an hour behind the best that is possible**: nobody can have a message before they come on.
-- *Did not reach all* means that at least one member lacked it when the 30 days of the model were over. Today that is when two people are never on at the same time.
-- **The weak spot is a group that is hardly ever on.** The five are not lost: they still wait for two Heroes to meet. **One member that is always on takes that away.**
-- **Three copies are not always there at once**, because not enough others are on. That was so for 13 of 64 messages in the group of 10 with 8 hours, and for 9 with one that is always on. The clock stays until they are there.
+- **Near-optimal latency.** At 8+ hours/day online, delivery trails the theoretical minimum (when the last member comes online) by roughly one hour.
+- **Very sparse groups benefit from one keeper.** With 50 members online only 3 hours/day, 5 of 335 messages were still waiting for overlapping windows at day 30; adding a single always-on keeper eliminates all 5 stalls.
+- **Initial three-copy delay.** When fewer than two other peers are online as you send, the clock icon remains until three durable copies exist (13 of 64 messages in the 10-member 8-hour scenario; 9 with a keeper).
 
 ## What No Rule Can Do
 
-- When you write while nobody else is on, there is one copy: yours. The clock says so.
-- When all three Heroes with a message are destroyed before a fourth has it, it is gone.
-- A member can keep what they got, also after they are taken out.
+- If you write while every other member is offline, only your Hero holds a copy until a peer appears (the clock icon makes this visible).
+- If all three Heroes holding a message are permanently destroyed before a fourth copies it, that message is lost.
+- A removed member keeps whatever history was already synced to their disk before removal.
 
 ## Whom to Believe
 
-Bob's Hero now brings you a message of Ann. The router proves only that Bob calls. So:
+Because Bob's Hero can relay an entry originally written by Ann, router identity alone proves only that Bob is calling:
 
-- **Every message is signed by its writer.** Each communicator makes one key for that. An administrator's Hero puts it in the group, once it has heard it from that Hero itself.
-- Each message also names the one before it by its fingerprint. Nobody can take one out, or slip one in.
-- **Deleting for everyone** takes the text away and leaves the number. The signature is over the fingerprint of the text, so all of it can still be checked.
-- **After a restart a Hero first hears from another member** how far its own numbers went, and only then gives out new ones. Else a Hero that was put back from a backup would use a number twice. What it writes meanwhile waits with a clock. **One weak spot is left:** when that first member does not know the last numbers either, one is used twice, and the others refuse what comes after it.
+- **Every entry is signed by its author.** Each communicator generates a signing key, recorded in the group by an administrator once verified directly from that Hero.
+- **Hash-chained per author.** Each entry references the fingerprint (`before`) of its author's previous number, preventing silent omissions or insertions.
+- **Delete for everyone preserves integrity.** Deletion clears the message `body` while keeping the entry number, `body_print`, and signature verifiable.
+- **Safe numbering after restore.** After a restart, a Hero first queries another member for its highest known sequence number before issuing new numbers, preventing sequence reuse after restoring an old backup. Entries written before that check completes wait with a clock icon. (One edge case remains: if the first contacted peer is itself behind on your last entries, a number could collide and subsequent entries would be rejected by peers.)
 
 ## Members and Administrators
 
-**Each group has an administrator, and can have more. Who makes it is the first one.**
+**Every group has at least one administrator; the group creator is the first.** Membership changes are signed entries just like chat messages, so every Hero deterministically derives the exact same member list regardless of arrival order.
 
-**Every change of the members is a signed entry, like a message.** Each Hero works out the list from the same entries, so all have the same list, in whatever order they came.
-
-| Change | Who |
+| Change | Who is authorized |
 |---|---|
-| Add somebody, change the name of the group | any administrator, freely |
-| Take somebody out | any administrator; another administrator only when they became one later |
-| Make somebody administrator | any administrator |
-| Take that away | an administrator who was one earlier than they were |
-| Leave | everyone for themselves |
+| Add a member or rename the group | Any administrator |
+| Remove a member | Any administrator; removing another administrator requires having become an administrator earlier |
+| Promote to administrator | Any administrator |
+| Demote an administrator | An administrator who gained admin status earlier |
+| Leave the group | Any member (for themselves) |
 
-- **When somebody is taken out**, the entry says up to which number their messages count. So all members keep the same ones.
-- **Two administrators change something at the same moment:** both changes hold, unless one takes the other out. Then who was administrator first wins, and what the other changed without having seen it does not count.
-- **When the last administrator leaves, it is the one who has been in the group longest.** So a group can always be changed.
+- **Deterministic cutoff on removal.** A removal entry specifies the highest sequence number accepted from the removed member so all peers agree on the final transcript.
+- **Concurrent admin edits.** Independent changes both apply; if two admins simultaneously try to remove each other, the senior administrator wins.
+- **Automatic succession.** When the last administrator leaves, the longest-standing remaining member automatically becomes administrator.
 
 ## Files
 
-**Not built yet.**
+**Planned next — not built yet.**
 
-**A file travels apart from its message. The message has its name, size and fingerprint, and comes first.**
+**Files travel separately from their chat message. The message carries only the filename, byte size, and content fingerprint, so conversation stays instant.**
 
-- It goes in blocks of 1 MB, each with a fingerprint of its own. A call between Heroes takes 2 MB at most.
-- **Blocks come from several members at the same time**, so the writer does not send all of it to all.
-- **A file is safe like a message: on three Heroes.** The two that get it first take it, whatever its size.
-- Up to 25 MB each member fetches it by itself. A larger one waits for a press, and shows who has it.
-- **For 30 days nobody clears a file away by themselves.** After that a Hero may, when it knows of three others that have it. The one who sent it keeps it.
+- Files split into 1 MiB content-addressed blocks (RPC payload limit is 2 MiB).
+- **Parallel multi-peer fetching** pulls blocks from several members at once instead of overloading the uploader.
+- **Three-copy durability** applies identically to files: the first two peers replicate the complete file regardless of size.
+- Files up to 25 MiB auto-download; larger files wait for an explicit click and show which members hold copies.
+- **30-day retention floor.** Peers retain blocks for at least 30 days and only prune locally once at least three other peers confirm holding copies (the original sender always retains a copy).
 
-### Opening One
+### Opening a File
 
-| Kind | A press |
+| File type | Click behavior |
 |---|---|
-| `.xlsx` `.docx` `.pptx` | opens it in Blood Office, when that is installed here |
-| pictures | shows it in the chat, and large when pressed |
-| other documents | opens it with the program of the system |
-| programs and scripts | only saves it |
+| `.xlsx`, `.docx`, `.pptx` | Opens in Blood Office when installed |
+| Images | Inline preview in chat, expanding on click |
+| Other documents | Opens in the system default application |
+| Executables and scripts | Save only (never executed directly) |
 
-**You open a copy**, for Ctrl+S in Blood Office writes over the file that it opened. When it changed, the chat asks: *put it back in the group?* That is a new version, under the same message. When two people did that at once, both versions stand there.
+Editing a document opens a working copy so `Ctrl+S` never mutates the immutable received blob; when saved, `hchat` prompts *put it back in the group?* to post a linked revision.
 
 ## Letting the Routers Know
 
-**When you are in a group, your communicator tells your router where the other members are, and lets them in to the domain `guest` and nothing else.** By hand that would be 90 settings for a group of 10.
+**Joining a group configures your router automatically for all group members on the `guest` domain and nothing else.** Doing this by hand for a 10-member group would require 90 separate peer/grant edits.
 
-- **A hello alone lets nobody in.** First the signed list of the group must say that somebody is a member.
-- **Who may call already gets nothing more**, by a grant of their own or by the one for every key. Your own settings stay.
-- **When you close it by hand, it stays closed.** One you blocked is not let in.
-- **It is taken back when you are in no group together any more.** Who was taken out can still ask for 30 days, and hears only that they are out.
-- **The address of a member stays in your router** after that. It lets nobody in, and another service may use it. Your router also tells each Hero that it knows whose it is.
+- **Signed membership required.** A bare `group_hello` opens nothing until the signed group log proves membership.
+- **Respects existing settings.** Manual grants and explicit blocks are never overridden.
+- **Revoked on departure.** When you no longer share any group with a peer, the communicator withdraws its automatic `guest` grant (removed members get a 30-day window solely to learn they were removed).
 
 ## A Hero That Is Always On
 
-**An administrator can say of a member that it only keeps copies.** Good for a group that is hardly ever on at the same time.
+**An administrator can mark any trusted member as a keeper (*only keeps copies*).**
 
-- It gets each message first, and counts as one of the three copies.
-- Nobody waits for it: *everyone has it* and *everyone has read it* are about the people.
-- It does not write, and cannot be an administrator. When it is the only one left in the group, it becomes one.
-- **It can read everything.** So it must be a Hero that you trust.
+- Receives new entries eagerly and counts as one of the three durable copies.
+- Excluded from *everyone has it* and *everyone has read it* human tick calculations.
+- Cannot post messages or act as an administrator (unless it becomes the sole remaining Hero in the group).
+- **Reads group plaintext** — only designate a Hero you fully trust as a keeper.
 
 ## In the Contract
 
-One method for other Heroes does all of it. Writing, passing on, asking and catching up are the same call.
+Two `guest` RPC methods carry the entire protocol:
 
-```
-# guest
-group_hello(hello: GroupHello) -> GroupWelcome     # you are in a group now; the answer is the key you sign with
-group_sync(sync: GroupSync)    -> GroupSynced      # at most 1 MB each way; again until nothing is new
+```text
+# guest domain
+group_hello(hello: GroupHello) -> GroupWelcome   # announces membership; returns member signing key
+group_sync(sync: GroupSync)    -> GroupSynced    # exchanges up to 1 MiB per round until converged
 
-# One thing that somebody put in the group. It never changes
+# Immutable signed group entry
 Entry = {
   author:     str    # router key
-  number:     u64    # 1, 2, 3 of this author, in this group
-  before:     str    # fingerprint of number-1
-  clock:      u64    # of the member list: a change is one more than all it knew of
+  number:     u64    # 1, 2, 3 per author in this group
+  before:     str    # fingerprint of number - 1
+  clock:      u64    # membership Lamport clock
   at:         otime
-  kind:       str    # chat.text, group.member, group.admin, group.keeper, …
-  about:      str    # what it answers, changes or deletes
+  kind:       str    # chat.text, group.member, group.admin, group.keeper, ...
+  about:      str    # target entry for reply, edit, or delete
   body_print: str    # fingerprint of body
-  body:       str    # ""=deleted
-  signature:  str    # over all but body
+  body:       str    # empty when deleted
+  signature:  str    # signed over all fields except body
 }
 ```
 
-- **Three copies are only true when they are on the disk.** The answer waits for that.
-- Chats with one contact, mail and invitations stay as they are.
+- **Durability before acknowledgement.** A sync reply returns only after entries are flushed to disk, so one tick truly means three on-disk copies.
+- Direct 1:1 chats, mail, and calendar invitations continue using the simple outbox protocol (Chapter 6).
 
 ## Why Not Something Else
 
-| Way | Why not |
+| Alternative | Why it was not chosen |
 |---|---|
-| The writer to each, as today | see chapter 5 |
-| One Hero keeps the group, as hero_communicator does | when that Hero is off, nobody in the group hears anything |
-| A repository of blood_foundry for each group | it syncs well, but each message would be a commit, and it cannot say who has what. **Good for a shared folder of the group, later** |
-| A message bus of the router | it forgets what was not fetched |
+| Direct writer fan-out (legacy) | Drops messages when writer and recipient are never online together for 7 days |
+| Single host Hero (`hero_communicator`) | Group stops completely whenever the host Hero goes offline |
+| One `blood_foundry` repo per group | Great for shared group files (linked via *Shared resources*), but turning every chat message into a commit lacks per-member delivery/read vectors |
+| Router message bus | Ephemeral transport; drops traffic for offline peers |
 
-## In What Order to Build It
+## Implementation Roadmap
 
-| Step | Brings | |
+| Step | Scope | Status |
 |---|---|---|
-| 1 | entries, signatures, `group_sync`, the hello, members and administrators, ticks | **built** |
-| 2 | joining opens the router, and Heroes that only keep copies | **built** |
-| | four Heroes in containers, with a pulled cable and killed programs: chapter 10 | **done** |
-| | Heroes on two machines, and a real power cut | |
-| 3 | files, and opening them in Blood Office | |
-| 4 | signals, and the door for agents: chapter 8 | |
-| 5 | old groups move over. **Until then a group from before 29 December works as it did** | |
+| 1 | Signed entries, `group_sync`, `group_hello`, admins, delivery ticks | **Built** |
+| 2 | Automatic router gates (`doors.blood`), always-on keeper Heroes, shared Foundry resource links | **Built** |
+| — | Four-Hero container resilience suite (pulled cables, killed processes — Chapter 10) | **Done** |
+| — | Multi-machine WAN testing and physical power-loss testing | Planned |
+| 3 | Chunked peer-to-peer files and Blood Office round-tripping | Planned |
+| 4 | Structured signals and local agent feed (Chapter 8) | Planned |
+| 5 | Migration of pre-29 December 2026 legacy groups | Planned |
 
-**How step 1 was tested.** Twelve Heroes, each on for a third of the time. One answer in four gets lost, they are restarted at random, and one is put back from an old backup. In between they write. At the end all twelve had every message, in eight different runs. Only what the restored one had written and nobody else had yet may be gone.
+### Faults Caught by Real-Hero Container Testing
 
-**Four real Heroes in containers then showed three faults that this could not**, for there only one Hero did something at a time:
+In-memory simulation verified 12 intermittent Heroes across 8 randomized runs with 25% packet loss, random restarts, and backup restores. Running four real containerized Heroes concurrently (Chapter 10) uncovered three concurrency bugs that single-threaded simulation could not trigger:
 
-| Fault | Now |
+| Fault discovered | Fix landed |
 |---|---|
-| A list could be written over a newer one. After some 260 messages at full speed **no member could write any more**, for good | everything that reads a group and writes it back is one step. A Hero that was stuck mends itself when it starts |
-| Who joined was refused for a moment, and then left alone for a minute | asked again after 2 seconds, then 4, 8, up to a minute |
-| A Hero that was off held up the others for some 40 seconds | we knock first, and wait 4 seconds. A message was safe within 7 seconds, mostly within 3 |
+| Concurrent read-modify-write could overwrite a newer group state; after ~260 rapid messages, members locked up | Made group load-and-commit atomic and added self-healing repair on startup |
+| Newly joined members hit a brief refusal and backed off for a full minute | Exponential retry starting at 2 s, 4 s, 8 s up to 60 s |
+| One offline Hero stalled peer sync loops for ~40 seconds | Added a 4-second reachability knock first; messages now reach three copies within 3–7 seconds |
 
-Not tried yet: two machines, a real power cut, and more than twelve members with the real code.
+## Design Decisions (29 December 2026)
 
-## Decided on 29 December 2026
-
-| | |
+| Question | Decision |
 |---|---|
-| May the communicator open the router for the members of a group you join? | **yes**, for `guest` only |
-| May a member be a Hero that is always on, and only keeps copies? | **yes**, as a choice |
+| May `hcommunicator` open `hero_router` automatically for group members? | **Yes**, strictly for the `guest` domain |
+| May a group designate an always-on Hero that only keeps copies? | **Yes**, opt-in per group by an administrator |

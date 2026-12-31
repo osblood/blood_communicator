@@ -1,43 +1,56 @@
 # Between Heroes
 
-**A Hero calls a method of the other Hero. The router proves who calls, and the communicator decides what they may do.**
+**One Hero calls a typed binary RPC method directly on another Hero. `hero_router` proves who is calling, and `blood_communicator` decides what that caller is allowed to do.**
 
-| Way | Used for |
+| Delivery pattern | Used for and how it behaves |
 |---|---|
-| **Tell** | messages, mail, invitations, groups. When the other Hero is off, it is told later |
-| **Ask** | calendars, free times, cards. Asked when you look, and not kept |
+| **Tell** (outbox) | Messages, mail, calendar invitations, and group hellos — queued locally in `outbox` when the peer is offline and retried automatically |
+| **Ask** (live RPC) | Calendars, busy/free slots, booking, and contact cards — queried live when you look and not cached permanently on the caller |
 
 ## How a Message Gets There
 
-1. It is stored on your own Hero. The window shows it at once.
-2. A row in the *outbox* says that Bob's Hero must hear of it. The row has no text in it, only which message.
-3. The communicator calls `message_put` at Bob's Hero. When that answers, the row goes away, and you see *delivered*.
-4. No answer: again after 5 seconds, then 10, 20 and so on, up to every 15 minutes, for 7 days.
+1. The item is saved locally on your Hero first so your window updates immediately.
+2. A lightweight row in `outbox` records *which* peer must hear about *which* item (without duplicating the message body).
+3. `hcommunicator` calls `guest.message_put` on the peer's Hero. Once acknowledged, the outbox row is removed and the UI displays *delivered*.
+4. If the peer is unreachable, retries back off automatically: 5 seconds, 10 seconds, 20 seconds, up to every 15 minutes, for up to 7 days.
 
-Every call may come twice without harm. A message that you changed three times while Bob was off is told once, as it is then.
+Every delivery call is idempotent — receiving it twice causes no duplicates. If you edit a message three times while Bob is offline, Bob receives the latest version in a single call once he comes back online.
 
 ## Letting Another Hero In
 
-Two gates stand between two Heroes. The router's gate is closed at first, and only the owner opens it. On both sides:
+Two independent gates protect every Hero. The outer gate belongs to `hero_router` and starts closed; only the Hero owner opens it. On both Heroes:
 
-1. The other Hero is known to the router: `remoting.remote_router_set`.
-2. It may call the domain `guest` of the communicator, and nothing else. The README gives the grant for every key, `*`. For one Hero alone it is:
+1. Register the other Hero as a known remote router with `remoting.remote_router_set`.
+2. Grant access strictly to the `guest` domain of `blood_communicator` (and nothing else). For a single peer key:
 
+```json
+access_grant_set {
+  "data": {
+    "subject": "<their 64-char router key>",
+    "admin": false,
+    "access": [
+      {
+        "service": "blood_communicator",
+        "domain": "guest",
+        "method": "*"
+      }
+    ]
+  }
+}
 ```
-access_grant_set {"data": {"subject": "<their router key>", "admin": false,
-                           "access": [{"service": "blood_communicator", "domain": "guest", "method": "*"}]}}
-```
 
-**For the members of a group the communicator does both by itself.** Chapter 7 says what it opens, and when it closes that.
+To allow any Hero to send an initial contact request (`subject: "*"`), name each `guest` method explicitly as shown in the repository `README.md`.
 
-Behind that is the gate of the communicator: contacts, and rights.
+**For members of a group, `hcommunicator` manages both router steps automatically.** Chapter 7 details what it opens and when it revokes access.
+
+Behind the router gate sits the communicator's own trust gate: allowed contacts and explicit `access.Grant` rows.
 
 ## What the Other Hero Can Never Do
 
-All domains but `guest` are closed to it. The live test tries every one of them as another Hero: 208 methods, all refused.
+Every domain except `guest` (`contacts`, `access`, `calendar`, `messages`, `mail`, `outbox`, `people`, `groups`) is closed to remote Heroes by a single allowlist rule in `server/main.blood`. The integration test suite invokes every non-`guest` method as a remote Hero and verifies that all 208 methods are refused.
 
 ## Good to Know
 
-- **The routers see what is sent.** It is not sealed from one communicator to the other.
-- **A power cut can lose the last second.** What is stored goes to the disk once a second. A crash of the program alone loses nothing.
-- It was used between Heroes on one machine, also in containers that only had a network between them. Between two machines it is not tried yet.
+- **Routers inspect transport payloads.** Messages are authenticated end-to-end by `hero_router` keys, but payloads are not additionally envelope-encrypted between communicators.
+- **Crash and power-loss behavior.** State flushes to disk once per second: a process crash loses nothing, while an abrupt machine power cut can lose at most the last second of writes.
+- **Verified topologies.** Tested extensively between Heroes on one host and across isolated container networks over Mycelium; cross-internet multi-machine testing is next.

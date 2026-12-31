@@ -1,31 +1,29 @@
 # Tested Between Real Heroes
 
-Four whole Heroes in containers, made through `hero_system_sal`: Ann, Bob, Cas, and Kee, who only keeps copies. Each has its own hero_proc, hero_router and communicator, and they talk over the real mycelium of their routers. **Their network has no way out**, so they never meet a real Hero.
+Four complete Heroes run inside isolated containers managed through `hero_system_sal`: **Ann**, **Bob**, **Cas**, and **Kee** (an always-on keeper Hero). Each container runs its own `hero_proc`, `hero_router`, and `hcommunicator`, communicating over real Mycelium links between routers. **Their virtual network has no route outside the test harness**, so they never contact any real Hero.
 
-They run the programs that are installed on this machine. `build` in `inputs.toml` takes another build of the communicator.
+By default the suite tests the binaries currently installed on the host; setting `build` in `inputs.toml` lets you target a specific build.
 
+```bash
+lab test --hflow --scenario groups_boxes        # runs in ~80 seconds
 ```
-lab test --hflow --scenario groups_boxes        # about 80 seconds
-```
 
-| Flow | Shows |
+## Scenarios Covered
+
+| Flow | What it proves |
 |---|---|
-| `1_image`, `2_boxes`, `3_contacts` | the boxes, and who knows whom. Bob and Cas do not know each other |
-| `4_group` | who is added hears it by themselves; both routers open, for `guest` only |
-| `5_administrators` | a second administrator changes the group; a keeper gets all, and cannot write |
-| `6_newcomer` | somebody new sees all from before; the routers of two strangers open for each other |
-| `7_writer_off` | a message arrives while its writer is off |
-| `8_all_apart` | everybody writes without a network, and has the same after it |
-| `9_all_at_once` | three write 400 messages each, as fast as they can. It found the worst fault so far |
-| `10_power_cuts` | all programs of one Hero are killed while it writes, then those of all four |
-| `11_taken_out` | who is taken out hears it, and gets nothing new |
+| `1_image`, `2_boxes`, `3_contacts` | Boots all four Heroes and establishes initial contacts (Bob and Cas do not know each other yet) |
+| `4_group` | Adding a member delivers `group_hello` automatically and opens both routers for `guest` only |
+| `5_administrators` | A second administrator modifies the group; the keeper receives every entry and is refused when attempting to write |
+| `6_newcomer` | A newly added member receives the complete prior transcript; two strangers' routers open automatically for each other |
+| `7_writer_off` | Messages still converge on remaining members even after the original writer is shut down |
+| `8_all_apart` | All members post concurrently while network cables are severed, then converge identically once reconnected |
+| `9_all_at_once` | Three Heroes write 400 messages each at full speed (exposed the concurrency race fixed in Chapter 7) |
+| `10_power_cuts` | Kills every process on one Hero mid-write, then kills all four Heroes simultaneously and verifies recovery |
+| `11_taken_out` | Removed members learn they were removed and receive no subsequent messages |
 
-**The first time on a machine** it needs a container engine: run `hflow_tests/engine_setup.hflow` once. It installs Podman for this account only, without rights on the rest of the machine.
+**First-time host setup.** Run `hflow_tests/engine_setup.hflow` once to install rootless Podman for your user account without host-wide privileges.
 
-**What it does not show:** two machines, and a real power cut. Killing every program leaves what Linux still had in memory for the disk; a machine that loses its power does not.
+**Known boundaries.** This suite does not yet test two separate physical machines or an actual hardware power cut (killing processes still preserves dirty OS page-cache writes that a sudden power loss would drop).
 
-Shell inside a box is used on purpose. To call these Heroes with typed steps, the real router would have to know them, and they would hang on the real network.
-
-## The Flows
-
-!!flows path:../../hflow_tests/groups_boxes name:'10 The flows'
+!!flows path:../../hflow_tests/groups_boxes name:'Integration Test Flows'

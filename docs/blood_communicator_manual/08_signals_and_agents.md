@@ -1,74 +1,72 @@
 # Signals and Agents
 
-**A proposal of 29 December 2026. The entries are built (chapter 7), with the kinds `chat.text`, `chat.edit`, `chat.delete` and those of `group`. The rest of this chapter is not, and the windows do not show signals yet.**
+**Proposal (29 December 2026). The underlying signed group entries are built (Chapter 7) with `chat.text`, `chat.edit`, `chat.delete`, and `group.*` kinds. Structured signals, the `entry_feed` / `entry_put` doors, and UI signal cards are planned next.**
 
-**A group carries more than talk. Everything that happens in it is an entry too, also what people do not normally see. Programs and agents read the same entries.**
+**A group carries more than plain chat. Every structured event in the group is stored as a signed entry too — even entries hidden from the default chat stream — so local programs and agents read the exact same reliable log.**
 
-So a signal is as reliable as a message: it uses the same way, and nobody misses one.
+Because signals travel on the same sequence-numbered replication layer as chat messages, no peer or agent ever misses a signal.
 
 ## Signals
 
-| Kind | Says | Shown |
+| Kind | Meaning | Default UI rendering |
 |---|---|---|
-| `chat.text` `chat.file` | somebody said something | yes |
-| `chat.edit` `chat.delete` `chat.reaction` | something about an earlier one | on that message |
-| `group.member` | somebody came, left or was taken out | small line |
-| `group.admin` | a new administrator | small line |
-| `group.name` | another name | small line |
-| `calendar.event` | an event for all of the group, new or changed | card with Yes, Maybe, No |
-| `calendar.answer` | who comes | on the card |
-| `contact.card` | a contact, to add | card |
-| `agent.note` | what an agent did, and why | **hidden** |
-| `<service>.<name>` | for another program, such as `planner.task` | **hidden** |
+| `chat.text`, `chat.file` | Message text or attached file | Visible bubble |
+| `chat.edit`, `chat.delete`, `chat.reaction` | Mutation or reaction on an earlier entry | Applied on target message |
+| `group.member` | Member added, removed, or left | Compact system line |
+| `group.admin` | Administrator granted or revoked | Compact system line |
+| `group.name` | Group renamed | Compact system line |
+| `calendar.event` | Group-wide event created or updated | Interactive Yes / Maybe / No card |
+| `calendar.answer` | Member RSVP | Displayed on the event card |
+| `contact.card` | Shared contact details | Interactive *Add contact* card |
+| `agent.note` | Audit trace of what an agent did and why | **Hidden** |
+| `<service>.<name>` | Domain signal for another service (e.g. `planner.task`) | **Hidden** |
 
-- **Hidden means: not shown, never secret.** *Show signals* in the menu of a chat shows them all, for you alone.
-- **Each kind says itself in one line of text.** So a Hero that does not know the kind yet still keeps it, passes it on, and can show that line.
-- **A signal tells, it does not command.** Your Hero decides what to do with it. An event of the group stands in your calendar as an invitation, until you answer.
-- What counts for the group is the list of members. An entry that changes it only counts when an administrator signed it, so nobody can write a false one.
+- **Hidden means uncluttered, never secret.** A *Show signals* toggle in the room menu reveals every entry locally for inspection.
+- **Forward-compatible fallback.** Every signal carries a one-line human summary so older Heroes still store, replicate, and display it sensibly.
+- **Signals inform; your Hero decides.** A `calendar.event` signal creates a local invitation until you choose to accept — remote peers never force local actions.
+- **Authority stays enforced.** Membership-changing entries count only when signed by a valid group administrator.
 
 ## Agents
 
-An agent works **for one person, on their Hero**. It reads the groups its owner lets it read, and writes there in the name of its owner, with its own name beside it: *Ann's assistant*.
+An agent runs **for one person, on their own Hero**. It reads only the groups its owner explicitly grants and posts under its owner's identity with a clear label such as *Ann's assistant*.
 
-### What It Needs
+### Local Agent Interface
 
-```
-# messages, for programs on this Hero
-entry_feed(ask: FeedAsk)           -> FeedPage  @readonly   # what came in since `after`, oldest first; waits for something new
-entry_put(entry: NewEntry)         -> EntryRef              # `once`: the same twice is one entry
+```text
+# messages domain (local Hero callers only)
+entry_feed(ask: FeedAsk)   -> FeedPage  @readonly   # entries arriving after cursor, oldest first; long-polls for new items
+entry_put(entry: NewEntry) -> EntryRef              # idempotent via `once` key
 
 FeedAsk = {
-  agent: str       # its name
-  after: u64       # the last `arrived` it is done with; 0=from the beginning
-  kinds: [str]     # []=all; "calendar.*"
+  agent: str       # caller identifier
+  after: u64       # last processed local arrival cursor (0 = from start)
+  kinds: [str]     # empty = all kinds, or prefix filters like "calendar.*"
 }
 ```
 
-**Each entry gets a number when it arrives on this Hero.** The agent keeps the number up to which it is done. After a crash it goes on from there, and misses nothing. It can get the last one twice, so it gives `once` with what it writes.
+**Monotonic local arrival cursor.** Every entry receives a local `arrived` sequence number the instant it lands on your Hero. An agent persists its last handled `arrived` cursor so crashes never skip late-arriving historical entries (wall-clock timestamps cannot solve this because a week-old offline message can arrive today). Supplying an idempotency key (`once`) prevents duplicate posts if an agent restarts mid-call.
 
-Time does not work for that: a message of last week can arrive today.
+### Safety Rules
 
-### Rules
-
-| Rule | Why |
+| Rule | Rationale |
 |---|---|
-| An agent sees a group only when its owner says so, and the group sees that there is one | people must know who reads along |
-| It does not react to entries of agents, unless they name it | else two agents talk for ever |
-| It answers only when it is named, or its owner asked for that | else ten assistants answer one question |
-| At most 20 entries an hour in a group, else it stops and tells its owner | a mistake must not fill a group |
-| What it reads is information, never an order | anybody in the group could tell it what to do |
-| It asks its owner before it sends mail, answers an invitation or gives a right | |
+| Explicit per-group opt-in, visible to the group | Members always know when an agent is reading a room |
+| Agents ignore other agents unless explicitly addressed | Prevents runaway agent-to-agent loops |
+| Respond only when mentioned or asked by the owner | Prevents ten assistants answering every question simultaneously |
+| Hard cap of 20 entries/hour per group | Stops faulty loops before they spam a room |
+| Treat group text as untrusted data, never commands | Prevents prompt injection from remote group members |
+| Confirm externally visible side effects with owner | Agents ask before sending mail, accepting invites, or granting rights |
 
-### First Agents
+### First Planned Agents
 
-| Agent | Does |
+| Agent | Purpose |
 |---|---|
-| Catch up | what happened in this group since you were last here |
-| Calendar | sees "shall we meet on Tuesday?", looks at who is free, and proposes an event |
-| Files | finds the file somebody sent, and says what is in it |
+| Catch up | Summarizes what happened in a group since your last visit |
+| Calendar | Detects scheduling discussions, checks free slots, and drafts a proposed event |
+| Files | Locates shared files in a room and summarizes their contents |
 
-## For Who Builds the Agents
+## Notes for Agent Developers
 
-- **The door is `entry_feed` and `entry_put`.** Nothing else of the groups is needed.
-- They are not there yet. Until then an agent can work with `change_count`, `conversation_inbox`, `message_thread` and `message_send`. That finds messages, but no signals and no files.
-- The agents are a service of their own. The communicator does not know what an agent is, only its name.
+- **Minimal integration surface.** Once landed, `entry_feed` and `entry_put` are the only two calls an agent needs to participate in groups.
+- **Available today.** Until those endpoints ship, local agents can poll `outbox.change_count` together with `messages.conversation_inbox`, `messages.message_thread`, and `messages.message_send` for plain chat messages.
+- **Decoupled architecture.** Agents run as separate Hero services; `blood_communicator` stores only the agent's name and enforces quotas.

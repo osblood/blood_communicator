@@ -1,38 +1,59 @@
 # Mail
 
-**`hmail` is mail between Heroes. It does not reach an address on the internet.**
+**`hmail` is threaded, Gmail-style mail delivered directly between Heroes. It does not send or receive internet SMTP mail.**
+
+<!-- mdbooklet:image width="100%" align="center" caption="hmail inbox in light theme: Compose button, standard boxes (Inbox, Starred, Sent, Drafts, All mail, Spam, Trash), custom color labels (Release, Urgent), and operator-aware search bar." -->
+![hmail inbox in light theme with folders, Release and Urgent labels, and message list](img/mail_inbox_light.png)
 
 ## What You Can Do
 
-| | |
+| Action | How it works |
 |---|---|
-| Read | inbox, starred, sent, drafts, all mail, spam, trash, labels |
-| Threads | a mail and its answers stay together, on both sides |
-| Write | to, cc and bcc; reply, reply all, forward. A draft saves itself |
-| Take it back | Undo, for five seconds after sending |
-| Tidy up | archive, labels, star, read and unread, spam, trash; for many at once |
-| See how far it is | for each receiver: delivered, on its way, waiting until they let you in, or why not |
+| Browse boxes and labels | Inbox, Starred, Sent, Drafts, All mail, Spam, Trash, plus custom color-coded labels |
+| Threaded conversations | Messages and replies stay grouped in a single thread on both sender and recipient Heroes |
+| Compose and reply | Supports To, Cc, and Bcc; Reply, Reply All, and Forward; drafts auto-save as you type |
+| Undo send | Recall a newly sent mail within 5 seconds before it leaves your Hero |
+| Bulk triage | Archive, apply labels, star, mark read/unread, report spam, or trash one or many threads at once |
+| Delivery tracking | Inspect per-recipient status: *delivered*, *on its way*, *waiting until they let you in*, or failure reason |
 
-Nobody but you sees who got a bcc.
+Bcc recipients remain strictly private: no other recipient sees who received a Bcc copy.
 
-| Key | |
+<!-- mdbooklet:image width="100%" align="center" caption="hmail thread view in dark theme: full conversation timeline, applied Inbox and Release badges, quick toolbar actions, and Reply / Forward buttons." -->
+![hmail thread view in dark theme showing a two-message conversation](img/mail_thread_dark.png)
+
+<!-- mdbooklet:page-break -->
+
+## Keyboard Shortcuts
+
+| Key | Action |
 |---|---|
-| `c` | write |
-| `j` `k` | next, previous |
-| `o` or Enter | open |
-| `x` | select |
-| `e` `#` `!` | archive, delete, spam |
-| `r` `a` `f` | reply, reply all, forward |
-| `u` | back to the list |
-| Ctrl+Enter | send |
+| `c` | Compose new mail |
+| `j` `k` | Next or previous thread |
+| `o` or `Enter` | Open selected thread |
+| `x` | Toggle selection checkbox |
+| `e` `#` `!` | Archive, move to Trash, or mark as Spam |
+| `r` `a` `f` | Reply, Reply All, or Forward |
+| `u` | Return to thread list |
+| `Ctrl+Enter` | Send mail |
 
-**Search** takes words, `"two words"`, and `from:` `to:` `subject:` `label:` `in:trash` `is:unread` `is:starred`.
+## Search Operators
+
+The top search bar accepts plain words, exact phrases in quotes (`"design review"`), and structured filters:
+
+| Operator | Example | Matches |
+|---|---|---|
+| `from:` | `from:elena` | Sender name or Hero key |
+| `to:` | `to:alex` | Recipient in To or Cc |
+| `subject:` | `subject:checklist` | Words in the subject line |
+| `label:` | `label:release` | Threads carrying a specific label |
+| `in:` | `in:trash` | Threads in a specific box (`trash`, `spam`, `sent`, `all`) |
+| `is:` | `is:unread`, `is:starred` | Unread or starred threads |
 
 ## Missing
 
-| What | |
+| Feature | Current status |
 |---|---|
-| **Attachments** | a mail is text only, at most 256 KiB |
-| **Internet mail** | hero_communicator has it |
-| Bold, links, lists | the text has no form |
-| A signature, sending later, rules, an answer while you are away | |
+| **Attachments** | Plain text only, up to 256 KiB per message |
+| **Internet email** | Hero-to-Hero delivery only (`hero_communicator` provides SMTP/IMAP) |
+| Rich text formatting | No bold, links, inline images, or bullet formatting |
+| Automation | No signatures, scheduled send, inbox rules, or vacation auto-responders |

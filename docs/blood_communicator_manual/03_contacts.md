@@ -1,47 +1,55 @@
 # Contacts
 
-**`hcontacts` is your address book. It also decides who may write to you.**
+**`hcontacts` is your personal address book and the trust gate that decides which other Heroes may write, mail, or invite you.**
+
+<!-- mdbooklet:image width="100%" align="center" caption="hcontacts directory in dark theme: starred contacts pinned at the top, contact labels (Engineering) in the sidebar, and the People on a Hero indicator showing pending requests." -->
+![hcontacts directory view in dark theme showing Starred and Contacts lists](img/contacts_dark.png)
 
 ## What You Can Do
 
-| | |
+| Action | How it works |
 |---|---|
-| Keep a person | name, company, job, city, country, birthday, emails, phones, notes |
-| Star | they stand on top |
-| Labels | put contacts in lists, such as *Family* or *Clients* |
-| Search | name, work, city, email, phone and notes. For a phone number, spaces do not count |
-| Delete | to the trash, with Undo. *Delete for ever* only there |
-| Connect | give the key of their Hero, and ask to be let in |
-| Block | they get the answer a stranger gets, and do not learn that they are blocked |
+| Store full contact details | Name, company, job title, city, country, birthday, multiple emails and phone numbers, and private notes |
+| Star favorites | Pin important contacts to the top of your address book |
+| Organize with labels | Group contacts under labels such as *Engineering*, *Family*, or *Clients* |
+| Search | Search across name, organization, city, email, phone number (spaces ignored), and notes |
+| Trash with Undo | Deleting moves a contact to Trash with Undo; *Delete for ever* is only available inside Trash |
+| Pair with a Hero | Attach a contact's 64-character Hero router key and send a connection request |
+| Block | Blocked Heroes receive the same refusal as an unknown stranger and are never told they were blocked |
 
-| Key | |
+<!-- mdbooklet:image width="100%" align="center" caption="Contact detail card in light theme: personal details on the left and the On a Hero trust card on the right showing allowed status, Hero key, Ask again, and Block controls." -->
+![hcontacts detail card for Elena Vance showing contact details and Hero trust status](img/contacts_detail_light.png)
+
+## Keyboard Shortcuts
+
+| Key | Action |
 |---|---|
-| `c` | new contact |
-| `e` | change |
-| `#` | delete |
-| Escape | back |
-| Ctrl+Enter | save |
+| `c` | New contact |
+| `e` | Edit open contact |
+| `#` | Move to Trash |
+| `Escape` | Back to contact list |
+| `Ctrl+Enter` | Save contact |
 
 ## Getting to Know Each Other
 
-1. Ann opens *People*, types a name and the key of Bob's Hero, and presses *Ask*.
-2. Bob sees "They ask to be let in", and presses *Accept*.
-3. Both can write, invite and call from now on.
+1. Ann opens **People** (bottom-left of any communicator window), enters Bob's name and 64-character Hero key, and clicks **Ask**.
+2. Bob sees the badge on **People on a Hero**, opens the panel, reviews **They ask to be let in**, and clicks **Accept**.
+3. Both Heroes now mark the contact as *May write and invite*, enabling direct chat, mail, and calendar invitations.
 
-What Ann writes before Bob accepts waits on her Hero. It arrives when he does.
+Anything Ann sends before Bob accepts waits safely in Ann's local outbox and delivers automatically as soon as Bob clicks **Accept**.
 
-**The routers must know each other first.** Each owner does that once, for each other Hero. Chapter 6 says how.
+**Routers must know each other first.** Each Hero owner configures the remote router once for a 1:1 peer (Chapter 6). For group members, the communicator opens the router automatically (Chapter 7).
 
 ## Rights
 
-Writing and inviting need no more than being let in. For the rest you give a right: to one contact, a label, all contacts or anyone, with an end date if you like. Your notes are never shown to anybody.
+Sending messages, mail, and invitations requires only that a contact is *Allowed*. Reading your calendar, booking free slots, or reading a shared contact label requires an explicit `access.Grant` row scoped to a contact, a label, all contacts, or anyone (optionally with an expiration date). Your private contact notes are never shared with anyone.
 
 ## Missing
 
-| What | |
+| Feature | Current status |
 |---|---|
-| **Import** | from Google, a phone or a `.vcf` file |
-| Doubles | they are not found or joined |
-| Pictures | a colored circle with letters stands there |
-| Finding a person by name | you need the 64 digits of their key. hero_communicator looks names up on the ledger |
-| A page for rights | the service has the methods |
+| **Import** | No import from Google Contacts, mobile address books, or `.vcf` files |
+| Duplicate detection | Duplicate entries are not automatically detected or merged |
+| Avatars | Contacts display colored monogram circles rather than uploaded photos |
+| Name lookup | Adding someone requires their 64-character Hero router key (no ledger name lookup yet) |
+| Rights management UI | Access grants work via RPC (`access` domain) but do not yet have a dedicated screen in `hcontacts` |

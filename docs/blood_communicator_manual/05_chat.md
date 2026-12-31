@@ -1,42 +1,49 @@
 # Chat
 
-**`hchat` is for quick messages, with one person or a group.**
+**`hchat` provides fast direct messaging and reliable peer-to-peer group rooms for up to 200 members, with delivery ticks, replies, and shared Foundry resources.**
+
+<!-- mdbooklet:image width="100%" align="center" caption="hchat in dark theme: direct conversations and group rooms (Product Design) in the left sidebar, quoted replies, and double green read ticks in the active thread." -->
+![hchat dark theme showing Elena Vance conversation with quoted reply and Product Design group in sidebar](img/chat_dark.png)
 
 ## What You Can Do
 
-| | |
+| Action | How it works |
 |---|---|
-| Write | Enter sends, Shift+Enter begins a new line. What you did not send is kept as a draft |
-| See how far it is | on its way, delivered, read, not delivered |
-| Answer one message | it shows what you answer |
-| Change or delete | your own messages, for everyone |
-| Keep order | pin, mute, search in names and in what was said |
+| Write and edit | Press **Enter** to send, **Shift+Enter** for a new line, and **Up** to edit your last message; unfinished text saves automatically as a draft |
+| Track delivery | See at a glance whether a message is *on its way*, *delivered*, *read*, or *not delivered* |
+| Quote and reply | Reply directly to a specific earlier message so the quoted context appears inline |
+| Edit or delete for everyone | Update or erase your own messages across all participants |
+| Stay organized | Pin important rooms to the top, mute noisy chats, and search across contact names, group titles, and message text |
 
-The Up key changes your last message. Escape leaves what you are doing.
+Press **Escape** at any time to cancel a reply, edit, or open dialog.
 
 ## Groups
 
-| | |
+| Capability | How it works |
 |---|---|
-| Make one | *New group*, a name, and contacts. At most 200 members. You are its administrator |
-| It appears by itself | at each member who let you in. For the others it waits until they do |
-| What was said before you came | is there, always |
-| Who manages it | the administrators: name, members in and out, and who else is administrator |
-| A tick | one: safe on three Heroes. Two: everyone has it. Green: everyone has read it |
-| A Hero that is always on | an administrator can say of a member: it *only keeps copies*. It counts as one of the three, nobody waits for it, and it does not write |
-| Leave | you keep what was said, to read. When the last administrator leaves, who is in it longest becomes one |
-| Who said it | your own name for them, else the name that the administrator gave who added them |
+| Create a group | Click the compose icon beside Search, enter a group name, pick contacts (up to 200 members), and click **Create**. You start as administrator |
+| Automatic arrival | The group appears automatically on every member's Hero that has accepted you; for others it waits until they accept |
+| Full history for newcomers | New members automatically fetch the entire prior history as read without flooding unread badges |
+| Administration | Administrators can rename the group, add or remove members, promote/demote other administrators, and configure keeper Heroes |
+| Delivery ticks | Clock = only on your Hero; one tick = safely stored on disk on three Heroes; two ticks = every active member has it; two green ticks = everyone has read it |
+| Always-on keeper Hero | An administrator can mark a trusted Hero to *only keep copies*: it counts toward the three safe copies, never writes, and never blocks read ticks |
+| Shared Foundry resources | Administrators can link Foundry repositories or URIs (`foundry://...`) to the group and run **Sync ACL** to align member permissions |
+| Leave cleanly | Leaving keeps the messages you already received locally; if the last administrator leaves, the longest-standing member becomes administrator |
+| Sender display names | Shows your own address-book name for a sender when known, falling back to the name assigned when they joined the group |
 
-**The members bring each message to each other**, so it arrives also when its writer is off, and however long somebody was away. Chapter 7 says how. **A group from before 29 December still works the old way**: its writer brings everything to each member and gives up after seven days, and only its maker can change it.
+<!-- mdbooklet:image width="100%" align="center" caption="Group management dialog in light theme (Product Design): administrator role badge, per-member keeper/admin/remove controls, and linked Foundry shared resources with Sync ACL." -->
+![hchat Product Design group members and shared resources dialog in light theme](img/chat_group_members_light.png)
 
-**Each member's router learns the others by itself**, and lets them in to what other Heroes may call. The first contact between two people you still set up by hand: chapter 6.
+**Members replicate messages to one another**, so delivery succeeds even when the original writer goes offline immediately after sending or a member returns after weeks away (Chapter 7). Groups created before 29 December 2026 continue operating in legacy writer-to-member mode (7-day outbox retry, creator-only edits).
+
+**Group membership opens router gates automatically.** When you join a group, `hcommunicator` registers the other members on your router for the `guest` domain only. Only your initial 1:1 pairing with a person requires manual router setup (Chapter 6).
 
 ## Missing
 
-| What | |
+| Feature | Current status |
 |---|---|
-| **Files and pictures** | chapter 7 |
-| Which member lacks something | the service knows it, the window does not show it yet |
-| A notice outside the window | |
-| Reactions, naming somebody with `@`, "is typing", links you can press | |
-| Voice messages and calls | |
+| **Files and images** | Planned as chunked peer-to-peer blocks with Blood Office integration (Chapter 7) |
+| Per-member sync inspector | `groups.member_states` reports exactly who is behind or away, but `hchat` does not display it yet |
+| OS notifications | No desktop notification popups when the window is closed or unfocused |
+| Rich chat interactions | No emoji reactions, `@` mentions, typing indicators, or clickable URLs |
+| Voice and video | No voice notes or audio/video calls |

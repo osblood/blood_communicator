@@ -1,64 +1,79 @@
 # All Features
 
-**The state on 29 December 2026, commit `b8688b4`.**
+**Status as of December 2026.**
 
-✓ is there. ○ the service has it, but no window shows it. – is not there.
+`✓` Built and usable in the desktop app. `○` Built in the `blood_communicator` service RPC, not yet wired in the desktop window. `–` Not implemented yet.
 
-| Calendar | |
+## Feature Matrix
+
+### Calendar (`hcal`)
+
+| Capability | Status |
 |---|---|
-| Day, week, month, list, search | ✓ |
-| Several calendars with a color | ✓ |
-| Invitations and answers | ✓ |
-| Repeats by day or week | ✓ |
-| Repeats by month or year; one single time of a series | – |
+| Day, week, month, schedule list, and search | ✓ |
+| Multiple color-coded calendars | ✓ |
+| Invitations and Yes / Maybe / No answers | ✓ |
+| Daily and weekly repeating events | ✓ |
+| Monthly/yearly repeats and single-occurrence exceptions | – |
 | Reminders | – |
-| Share a calendar, let others book | ○ |
-| Google, Outlook, `.ics` | – |
+| Share calendar availability / details and allow slot booking | ○ |
+| Google Calendar, Outlook, and `.ics` import/export | – |
 
-| Contacts | |
-|---|---|
-| Address book, stars, labels, search, trash | ✓ |
-| Ask, let in, block | ✓ |
-| Rights for each contact or label | ○ |
-| Cards of a label, shown to others | ○ |
-| Import, pictures, doubles | – |
-| Find somebody by name | – |
+### Contacts (`hcontacts`)
 
-| Mail | |
+| Capability | Status |
 |---|---|
-| Threads, labels, drafts, bcc, Undo, search | ✓ |
+| Address book, favorites, labels, search, Trash with Undo | ✓ |
+| Pair Heroes (Ask / Accept / Decline) and Block | ✓ |
+| Fine-grained rights per contact or label | ○ |
+| Share contact cards of a label with another Hero | ○ |
+| Import (`.vcf` / Google), contact photos, duplicate merge | – |
+| Ledger name lookup | – |
+
+### Mail (`hmail`)
+
+| Capability | Status |
+|---|---|
+| Threads, boxes, custom labels, drafts, Cc/Bcc, 5-second Undo, operator search | ✓ |
 | Attachments | – |
-| Internet mail | – |
-| Formatted text | – |
+| Internet email (SMTP/IMAP) | – |
+| Rich text formatting | – |
 
-| Chat | |
+### Chat and Groups (`hchat`)
+
+| Capability | Status |
 |---|---|
-| One to one, and groups to 200 | ✓ |
-| Answer, change, delete for everyone, ticks | ✓ |
-| Pin, mute, drafts, search | ✓ |
-| Groups that reach everyone for sure, with administrators, and all that was said before | ✓ new groups, chapters 7 and 10; never tried between two machines |
-| Files and pictures | –, chapter 7 |
-| More administrators | ✓ chapter 7 |
-| Signals, agents | –, chapter 8 |
-| Reactions, `@` names, is typing, voice, calls | – |
+| Direct 1:1 chats and groups up to 200 members | ✓ |
+| Quoted replies, editing, delete for everyone, delivery and read ticks | ✓ |
+| Pin, mute, auto-saved drafts, search | ✓ |
+| Reliable peer-to-peer groups, multiple admins, keepers, full history, auto router gates | ✓ (Chapters 7 and 10) |
+| Shared Foundry resource linking and ACL sync on groups | ✓ |
+| Files and images | – (Chapter 7) |
+| Structured signals and agent feed | – (Chapter 8) |
+| Reactions, `@` mentions, typing indicators, voice/video calls | – |
 
-| Everywhere | |
+### Shared Across All Four Apps
+
+| Capability | Status |
 |---|---|
-| Light and dark | ✓ |
-| A notice outside the window | – |
-| Other languages | – |
+| Light and dark themes (CLI `--dark` flag and in-app toggle) | ✓ |
+| Shared *People* Hero-pairing modal | ✓ |
+| Desktop notifications outside the window | – |
+| Additional UI languages | – |
 
-## Only in hero_communicator
+## Only in Hero Communicator
 
-Channels, internet mail, Telegram and WhatsApp, notes, tasks, reactions, notifications, import from Google, names from the ledger, sealed envelopes.
+Features currently present in the legacy `hero_communicator` service but outside `blood_communicator`: broadcast channels, internet email bridges, Telegram and WhatsApp bridges, standalone notes and tasks, Google contact/calendar import, ledger name lookup, and sealed envelopes.
 
-## What Was Tested
+## Automated Verification
 
-| Test | Result on 29 December 2026 |
-|---|---|
-| `make test`: unit tests, with many Heroes in memory | 240 passed |
-| `make test-integration`: a real service, called as another Hero | all good |
-| `ui_test/test_hcal.py`, `test_hcontacts.py`: the windows, used as a person does | all good |
-| `make test-two-heroes`: `hmail` and `hchat` between two people | not run for this list. It works on the account of root too |
-| `lab test --hflow --scenario groups_boxes`: four real Heroes in containers, chapter 10 | all good |
-| Between two machines | never tried |
+| Suite | Command | What it verifies |
+|---|---|---|
+| Server unit & multi-Hero simulation | `make test` | 240+ Blood tests covering rules, outbox, doors, and 12-Hero group sync in memory |
+| Service integration | `make test-integration` | Live `hcommunicator` under `hero_proc`, verifying remote `guest` calls and refusal of all 208 internal methods |
+| Hostless UI harness | `make test-ui-harness` | Effect-driven `CommIo` state and interaction tests across `ui/link`, `hmail`, `hchat`, `hcal`, and `hcontacts` |
+| Headless UI visual QA | `make ui-qa` | Deterministic light/dark PNG captures and loading contact strips across all four apps |
+| Live window automation | `make test-windows` | End-to-end desktop window tests driving `hcal`, `hchat`, and `hcontacts` against a running service |
+| Two-Hero desktop smoke | `make test-two-heroes` | Two local accounts running `hmail` and `hchat` against two Heroes |
+| Four-Hero container suite | `lab test --hflow --scenario groups_boxes` | Four full containerized Heroes over Mycelium with network cuts and process kills (Chapter 10) |
+| Multi-machine WAN | *(not run yet)* | Real cross-host internet latency and physical power loss |

@@ -42,8 +42,8 @@ dependencies = []
 [[content]]
 name         = "blood_communicator_manual"
 path         = "docs/blood_communicator_manual"
-display      = "The Communicator"
-description  = "Calendar, contacts, mail and chat, and how groups reach everyone."
+display      = "Blood Communicator Manual"
+description  = "End-user and architecture manual for Blood Communicator (hcal, hcontacts, hmail, hchat, and hcommunicator)."
 status       = "ok"
 content_type = "hero_doc"
 dependencies = []
