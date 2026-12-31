@@ -18,7 +18,7 @@ DAY = 86400
 
 
 def proc(*args, check=True):
-    subprocess.run(["hero_proc", "-q", *args], check=check, stdout=subprocess.DEVNULL, stderr=None if check else subprocess.DEVNULL)
+    subprocess.run(["hproc", "-q", *args], check=check, stdout=subprocess.DEVNULL, stderr=None if check else subprocess.DEVNULL)
 
 
 def ids(oschemas, service):
@@ -144,7 +144,7 @@ def answers():
         except (OSError, ValueError, RuntimeError):
             pass
         time.sleep(0.05)
-    raise RuntimeError(f"the server does not answer: hero_proc service logs {NAME}")
+    raise RuntimeError(f"the server does not answer: hproc service logs {NAME}")
 
 
 def refused(method, **params):

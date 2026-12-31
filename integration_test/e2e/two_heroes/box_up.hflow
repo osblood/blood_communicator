@@ -9,7 +9,7 @@ input programs: string
 # Router key that may do everything in the box: ours.
 input admin: string
 
-started = hero_system_sal.container.container_run(req={wait=false, spec={name=box, hostname=box, image=image, pull=false, init=true, user='hero', workdir='/home/hero', labels={'test': 'blood_communicator_e2e'}, env={'HOME': '/home/hero', 'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin'}, cmd=['hero_proc', '--server'], mounts=['hero_proc', 'hero_router', 'hcommunicator', 'hlab'].map(p, {source=programs + '/' + p, target='/opt/hero/bin/' + p, read_only=true})}})
+started = hero_system_sal.container.container_run(req={wait=false, spec={name=box, hostname=box, image=image, pull=false, init=true, user='hero', workdir='/home/hero', labels={'test': 'blood_communicator_e2e'}, env={'HOME': '/home/hero', 'PATH': '/opt/hero/bin:/usr/sbin:/usr/bin:/sbin:/bin'}, cmd=['hproc', '--server'], mounts=['hproc', 'hrouter', 'hcommunicator', 'hlab'].map(p, {source=programs + '/' + p, target='/opt/hero/bin/' + p, read_only=true})}})
     label "Start the container"
     node root
     no retry
@@ -19,16 +19,16 @@ running = hero_system_sal.op.op_wait(req={op_id=started.op_id, timeout_ms=60000u
     expect running.state == 'succeeded'
     no retry
 
-supervisor = blood_communicator_e2e_exec_until(box=box, cmd=['hero_proc', 'system', 'ping'])
+supervisor = blood_communicator_e2e_exec_until(box=box, cmd=['hproc', 'system', 'ping'])
     label "hero_proc answers"
     after running
-added = blood_communicator_e2e_exec(box=box, cmd=['hero_proc', '-q', 'service', 'add', 'hero_router'])
+added = blood_communicator_e2e_exec(box=box, cmd=['hproc', '-q', 'service', 'add', 'hrouter'])
     after supervisor
-job = blood_communicator_e2e_exec(box=box, cmd=['hero_proc', '-q', 'service', 'add-job', 'hero_router', 'hero_router', '--exec', 'exec /opt/hero/bin/hero_router --server', '--env', 'ADMINS=' + admin, '--restart', 'always'])
+job = blood_communicator_e2e_exec(box=box, cmd=['hproc', '-q', 'service', 'add-job', 'hrouter', 'hrouter', '--exec', 'exec /opt/hero/bin/hrouter --server', '--env', 'ADMINS=' + admin, '--restart', 'always'])
     after added
-go = blood_communicator_e2e_exec(box=box, cmd=['hero_proc', '-q', 'service', 'start', 'hero_router'])
+go = blood_communicator_e2e_exec(box=box, cmd=['hproc', '-q', 'service', 'start', 'hrouter'])
     after job
-info = blood_communicator_e2e_exec_until(box=box, cmd=['hero_router', 'call', 'hero_router', 'remoting', 'info_get'])
+info = blood_communicator_e2e_exec_until(box=box, cmd=['hrouter', 'call', 'hero_router', 'remoting', 'info_get'])
     label "Its router answers"
     after go
 router = validate info.stdout as {pubkey: string, admins: [string]}

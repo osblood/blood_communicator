@@ -28,10 +28,10 @@ running = hero_system_sal.op.op_wait(req={op_id=started.op_id, timeout_ms=60000u
     no retry
 
 script = """sh
-    wait_for 20 hero_proc system ping
-    hero_proc -q service add hero_router
-    hero_proc -q service add-job hero_router hero_router --exec 'exec /opt/hero/bin/hero_router --server' --restart always
-    hero_proc -q service start hero_router
+    wait_for 20 hproc system ping
+    hproc -q service add hrouter
+    hproc -q service add-job hrouter hrouter --exec 'exec /opt/hero/bin/hrouter --server' --restart always
+    hproc -q service start hrouter
     wait_for 40 router mycelium node_status '{}'
     hcommunicator --start >/dev/null
     wait_for 40 own contacts profile_mine '{}'

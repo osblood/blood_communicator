@@ -21,7 +21,7 @@ folder_made = hero_system_sal.cmd.cmd_exec(req={program='mkdir', args=['-p', pro
     after old
     expect folder_made.state == 'succeeded'
     no retry
-copied = hero_system_sal.cmd.cmd_exec(req={program='cp', args=['--update', '--remove-destination', '--preserve=timestamps', '--reflink=auto', bin + 'hero_proc', bin + 'hero_router', bin + 'hcommunicator', bin + 'hlab', programs + '/'], op={wait_ms=25000u}})
+copied = hero_system_sal.cmd.cmd_exec(req={program='cp', args=['--update', '--remove-destination', '--preserve=timestamps', '--reflink=auto', bin + 'hproc', bin + 'hrouter', bin + 'hcommunicator', bin + 'hlab', programs + '/'], op={wait_ms=25000u}})
     label "Give root the installed programs"
     node root
     after folder_made
