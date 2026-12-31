@@ -118,7 +118,7 @@ priv layer Told: foundry_rows.Told needs { Pulse, sql.Db, store.Place, std.sys.C
 }
 
 priv fn serve(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
-    needs { sql.Db, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms }
+    needs { std.os.Libc, sql.Db, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms }
 {
     let bus = rpcbin.Bus.new()
     defer rpcbin.Bus.close(move bus)
@@ -127,7 +127,7 @@ priv fn serve(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
 
 /// The server, with the tasks that bring its rows to the disk, and to other Heroes.
 priv fn run(server: rpcbin.Server) -> u8
-    needs { sql.Db, sql.sqlite.Sqlite, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms }
+    needs { std.os.Libc, sql.Db, sql.sqlite.Sqlite, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms }
     fails { std.sys.IoError }
 {
     let watch = rpcbin.stop_signals()?
@@ -149,7 +149,7 @@ priv fn run(server: rpcbin.Server) -> u8
 
 /// `--server`: opens the rows and serves until it is told to stop.
 priv fn serve_as(name: str, file: str, repo: str, about: command_line.About) -> u8
-    needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
     // Another number than before a restart, so a screen that was open asks again.
     let begin = (std.sys.Clock.wall().ns / 1000000).to_u64()
@@ -179,7 +179,7 @@ priv fn usual_file() -> str needs { std.sys.Env, std.sys.Fs } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         // All of services/blood_communicator is in this program: see gen/carried.blood.
         let about = about(provide { Inside } { carried() })

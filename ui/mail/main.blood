@@ -3,7 +3,7 @@ namespace mail_app
 
 /// The window, and beside it the calls to the server.
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+    provide { std.os.Libc, std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
         let args = std.os.args()
         if link.wants_capture(args.view_of()) {
             return hero.capture.command_themed<State, Msg>(
@@ -30,7 +30,7 @@ pub fn main() -> u8 {
 }
 
 priv fn with_calls(mut s: State, move shade: command_line.Shade, asks: std.sync.Channel<link.Ask>, news: std.sync.Channel<link.Got>, watch: std.sys.SignalWatcher) -> u8
-    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
 {
     let way = link.way()
     scope {
