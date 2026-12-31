@@ -1,0 +1,156 @@
+# Mail: folders, thread reader, and message composer.
+view mail "Mail"
+
+import "widgets/frame"
+
+use blood_communicator.mail
+use blood_communicator.contacts
+
+state folder: string = "inbox"
+state search_q: string = ""
+state selected_thread: string = ""
+state composing: bool = false
+state to_key: string = ""
+state to_name: string = ""
+state sub_text: string = ""
+state body_text: string = ""
+state reply_text: string = ""
+
+let active_box = search_q.trim() != "" ? "search" : folder
+query box = blood_communicator.mail.mail_box(req={box=active_box, label_sid="", query=search_q.trim(), offset=0, limit=50})
+query counts = blood_communicator.mail.mail_counts()
+query thread = blood_communicator.mail.mail_thread(thread_key=selected_thread)
+    when selected_thread != ""
+query contacts = blood_communicator.contacts.contact_search(req={query="", favorites_only=false, group_sid=null, tag=null})
+
+let lines = box.?value.?lines.orValue([])
+let picked = lines.filter(l, l.thread_key == selected_thread).first().orValue({})
+let has_picked = selected_thread != "" && picked.thread_key == selected_thread
+let mails = thread.?value.orValue([])
+let ppl = contacts.?value.orValue([]).filter(c, c.router_key != "")
+
+action send_new = call blood_communicator.mail.mail_draft_save(req={draft_sid="", answer_to_sid="", to=[{name=(to_name.trim() != "" ? to_name.trim() : to_key.trim()), router_key=to_key.trim()}], cc=[], bcc=[], subject=sub_text.trim(), text=body_text.trim()})
+    on ok
+        send_saved(dsid=result.?sid.orValue(""))
+    on err: toast danger err.message
+
+action send_saved(dsid: string) = call blood_communicator.mail.mail_send(draft_sid=dsid)
+    on ok
+        set composing = false
+        set sub_text = ""
+        set body_text = ""
+        set reply_text = ""
+        toast success "Mail queued to send"
+        reload box
+        reload counts
+        if selected_thread != "": reload thread
+    on err: toast danger err.message
+
+action send_reply(to_sid: string, subj: string) = call blood_communicator.mail.mail_draft_save(req={draft_sid="", answer_to_sid=to_sid, to=[], cc=[], bcc=[], subject=subj, text=reply_text.trim()})
+    on ok
+        send_saved(dsid=result.?sid.orValue(""))
+    on err: toast danger err.message
+
+action mark_thread(tk: string, r: bool) = call blood_communicator.mail.mail_mark(req={thread_keys=[tk], read=r, starred=null})
+    on ok
+        reload box
+        reload counts
+    on err: toast danger err.message
+
+action star_thread(tk: string, st: bool) = call blood_communicator.mail.mail_mark(req={thread_keys=[tk], read=null, starred=!st})
+    on ok
+        reload box
+    on err: toast danger err.message
+
+action move_thread(tk: string, pl: string) = call blood_communicator.mail.mail_move(req={thread_keys=[tk], place=pl})
+    on ok
+        set selected_thread = ""
+        toast ("Moved to " + pl)
+        reload box
+        reload counts
+    on err: toast danger err.message
+
+CommFrame active="mail" title="Mail"
+    PageHead "Mail" sub=(box.?value.hasValue() ? string(int(box.?value.?total.orValue(0))) + " threads" : "")
+        Button "Compose" icon="plus" tone=primary
+            on click: set composing = true
+        IconButton "refresh" label="Refresh"
+            on click
+                reload box
+                reload counts
+                if selected_thread != "": reload thread
+    LoadError of=box method="blood_communicator.mail.mail_box" retry=true
+        on retry: reload box
+    Row gap=2 align=center wrap=true
+        for f in ["inbox", "starred", "sent", "drafts", "all", "spam", "trash"] key f
+            Chip f on=(folder == f && search_q.trim() == "")
+                on click
+                    set folder = f
+                    set search_q = ""
+                    set selected_thread = ""
+        Spacer
+        TextInput value<=>search_q placeholder="Search mail..." icon="search" width="240px"
+    Split
+        Panel width=340
+            Column gap=1 width="fill" scroll=true grow=true
+                for l in lines key l.thread_key max 100
+                    ItemRow (l.subject != "" ? l.subject : "(no subject)") sub=((size(l.who) > 0 ? l.who.map(w, w == "" ? "Me" : w).join(", ") : "Draft") + " - " + l.snippet) chip=(l.unread ? "unread" : l.starred ? "star" : "") chip_tone=(l.unread ? "info" : "neutral") on=(l.thread_key == selected_thread)
+                        on click
+                            set selected_thread = l.thread_key
+                            if l.unread: mark_thread(tk=l.thread_key, r=true)
+                empty
+                    EmptyState "No mail here" icon="mail" sub="Switch folder or compose a new message."
+        Column gap=3 fill=true height="fill"
+            if !has_picked
+                EmptyState "Select a thread" icon="mail" sub="Pick a thread on the left to read or reply."
+            else
+                Card padding=3
+                    Row gap=2 align=center width="fill"
+                        Column gap=0 grow=1
+                            Text (picked.subject != "" ? picked.subject : "(no subject)") size=16 weight=bold
+                            Text (string(int(picked.count)) + " messages") size=12 tone=mut
+                        Button (picked.starred ? "Unstar" : "Star") size=sm icon="star"
+                            on click: star_thread(tk=selected_thread, st=picked.starred)
+                        Button "Archive" size=sm icon="archive"
+                            on click: move_thread(tk=selected_thread, pl="archive")
+                        Button "Trash" size=sm icon="trash" tone=danger
+                            on click: move_thread(tk=selected_thread, pl="trash")
+                Column gap=2 grow=1 width="fill" scroll=true
+                    for m in mails key m.?sid.orValue("") max 100
+                        Card padding=3
+                            Column gap=1 width="fill"
+                                Row gap=2 align=center width="fill"
+                                    Text (m.mine ? "You" : (m.author.name != "" ? m.author.name : m.author.router_key)) weight=bold size=13
+                                    Spacer
+                                    Time at=int(m.sent_at)
+                                Text m.text size=13.5
+                    empty
+                        Skeleton rows=3
+                Row gap=2 align=center width="fill"
+                    TextInput value<=>reply_text placeholder="Write a reply..." fill=true
+                    Button "Reply" icon="send" tone=primary disabled=(reply_text.trim() == "" || size(mails) == 0)
+                        on click: send_reply(to_sid=mails.last().orValue({}).?sid.orValue(""), subj=picked.subject)
+    Modal "Compose mail" open=composing
+        on close: set composing = false
+        Column gap=3 width="fill"
+            if size(ppl) > 0
+                Field "Pick a contact"
+                    Row gap=1 wrap=true
+                        for c in ppl key c.?sid.orValue("") max 12
+                            Chip c.display_name on=(to_key == c.router_key)
+                                on click
+                                    set to_key = c.router_key
+                                    set to_name = c.display_name
+            Field "Recipient Hero router key (64 hex)"
+                TextInput value<=>to_key placeholder="64 hex chars" width="fill" focus=true
+            Field "Recipient name"
+                TextInput value<=>to_name placeholder="Ada" width="fill"
+            Field "Subject"
+                TextInput value<=>sub_text placeholder="Hello" width="fill"
+            Field "Message"
+                TextInput value<=>body_text placeholder="Write your message..." width="fill"
+            Actions
+                Button "Cancel"
+                    on click: set composing = false
+                Button "Send" tone=primary disabled=(to_key.trim() == "" || body_text.trim() == "")
+                    on click: send_new()

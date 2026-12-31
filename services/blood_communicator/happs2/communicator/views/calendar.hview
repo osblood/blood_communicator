@@ -1,0 +1,139 @@
+# Calendar: upcoming events and pending invitations.
+view calendar "Calendar"
+
+import "widgets/frame"
+
+use blood_communicator.calendar
+
+state anchor: string = ""
+state selected: string = ""
+state creating: bool = false
+state ev_title: string = ""
+state ev_place: string = ""
+state ev_date: string = ""
+state ev_from: string = "09:00"
+state ev_to: string = "10:00"
+state ev_desc: string = ""
+
+let today = string(ui.now).substring(0, 10)
+let day = anchor != "" ? anchor : today
+let at = timestamp(day + "T00:00:00Z")
+let monday = string(at - duration(string(((at.getDayOfWeek() + 6) % 7) * 24) + "h")).substring(0, 10)
+let start_ts = int(timestamp(monday + "T00:00:00Z"))
+let end_ts = int(timestamp(monday + "T00:00:00Z") + duration("168h"))
+let prev_day = string(at - duration("168h")).substring(0, 10)
+let next_day = string(at + duration("168h")).substring(0, 10)
+
+query cals = blood_communicator.calendar.calendar_list_full()
+query occs = blood_communicator.calendar.occurrence_list(range={start_time=start_ts, end_time=end_ts})
+query invites = blood_communicator.calendar.invite_box()
+
+let cal_list = cals.?value.orValue([])
+let default_cal = cal_list.filter(c, c.is_default).map(c, c.?sid.orValue("")).first().orValue(cal_list.map(c, c.?sid.orValue("")).first().orValue(""))
+let items = occs.?value.orValue([])
+let pending_invs = invites.?value.orValue([]).filter(v, !v.withdrawn && string(v.status) == "invited")
+
+fn occ_title(o: any) -> string = o.?event.hasValue() ? o.event.title : o.?invite.hasValue() ? o.invite.title : "Event"
+fn occ_place(o: any) -> string = o.?event.hasValue() ? o.event.place : o.?invite.hasValue() ? o.invite.place : ""
+fn occ_id(o: any) -> string = o.?event.hasValue() ? o.event.?sid.orValue("") : o.?invite.hasValue() ? o.invite.?sid.orValue("") : string(int(o.start_time))
+fn occ_is_own(o: any) -> bool = o.?event.hasValue()
+
+let cal_events = items.map(o, {id=occ_id(o), title=occ_title(o), start=string(timestamp(o.start_time)), end=string(timestamp(o.end_time)), allday=(o.?event.?is_all_day.orValue(false) || o.?invite.?is_all_day.orValue(false))})
+let picked = items.filter(o, occ_id(o) == selected).first().orValue({})
+let has_picked = selected != "" && occ_id(picked) == selected
+
+let draft_start = int(timestamp((ev_date != "" ? ev_date : today) + "T" + ev_from + ":00Z"))
+let draft_end = int(timestamp((ev_date != "" ? ev_date : today) + "T" + ev_to + ":00Z"))
+
+action save_event = call blood_communicator.calendar.event_save(event={title=ev_title.trim(), description=ev_desc.trim(), place=ev_place.trim(), start_time=draft_start, end_time=draft_end, is_all_day=false, status="published", calendar_sid=default_cal, private=false, show_free=false, repeat="", tags=[], attendees=[]})
+    on ok
+        set creating = false
+        set ev_title = ""
+        set ev_place = ""
+        set ev_desc = ""
+        toast success "Event saved"
+        reload occs
+    on err: toast danger err.message
+
+action delete_event(esid: string) = call blood_communicator.calendar.event_remove(event_sid=esid)
+    on ok
+        set selected = ""
+        toast "Event deleted"
+        reload occs
+    on err: toast danger err.message
+
+action answer_invite(isid: string, st: string) = call blood_communicator.calendar.invite_answer(req={invite_sid=isid, status=st, note=""})
+    on ok
+        toast success ("Invitation " + st)
+        reload invites
+        reload occs
+    on err: toast danger err.message
+
+CommFrame active="calendar" title="Calendar"
+    PageHead "Calendar" sub=("Week of " + monday + " · " + string(items.size()) + " events")
+        Button "Prev" icon="chevron_left" size=sm
+            on click: set anchor = prev_day
+        Button "Today" size=sm
+            on click: set anchor = today
+        Button "Next" icon="chevron_right" size=sm
+            on click: set anchor = next_day
+        Button "New event" icon="plus" tone=primary
+            on click
+                set ev_date = day
+                set creating = true
+        IconButton "refresh" label="Refresh"
+            on click
+                reload occs
+                reload invites
+    LoadError of=occs method="blood_communicator.calendar.occurrence_list" retry=true
+        on retry: reload occs
+    if size(pending_invs) > 0
+        Card title=("Invitations (" + string(size(pending_invs)) + ")") padding=3
+            Column gap=2 width="fill"
+                for v in pending_invs key v.?sid.orValue("") max 20
+                    Row gap=2 align=center width="fill"
+                        Column gap=0 grow=1
+                            Text v.title weight=bold size=13.5
+                            Text (string(timestamp(v.start_time)).replace("T", " ").replace(":00Z", "") + (v.place != "" ? " · " + v.place : "")) size=12 tone=mut
+                        Button "Decline" size=sm
+                            on click: answer_invite(isid=v.?sid.orValue(""), st="declined")
+                        Button "Maybe" size=sm
+                            on click: answer_invite(isid=v.?sid.orValue(""), st="tentative")
+                        Button "Accept" size=sm tone=primary
+                            on click: answer_invite(isid=v.?sid.orValue(""), st="accepted")
+    Calendar events=cal_events week=monday days=7 today=today selected=selected
+        on select: set selected = id
+        on slot
+            set ev_date = day
+            set ev_from = (hour < 10 ? "0" : "") + string(hour) + ":00"
+            set ev_to = (hour < 9 ? "0" : "") + string(hour + 1) + ":00"
+            set creating = true
+    if has_picked
+        Card title=occ_title(picked) padding=3
+            Column gap=2 width="fill"
+                KeyValue items=[["Starts", string(timestamp(picked.start_time)).replace("T", " ").replace("Z", " UTC")], ["Ends", string(timestamp(picked.end_time)).replace("T", " ").replace("Z", " UTC")], ["Place", occ_place(picked)]].filter(kv, kv[1] != "")
+                if occ_is_own(picked)
+                    Row gap=2
+                        Button "Delete event" size=sm icon="trash" tone=danger
+                            on click: delete_event(esid=occ_id(picked))
+    Modal "New event" open=creating
+        on close: set creating = false
+        Column gap=3 width="fill"
+            Field "Title"
+                TextInput value<=>ev_title placeholder="Design review" width="fill" focus=true
+            Row gap=2 width="fill"
+                Field "Date (YYYY-MM-DD)"
+                    TextInput value<=>ev_date placeholder="2026-12-31" width="fill"
+                Field "From (HH:MM)"
+                    TextInput value<=>ev_from placeholder="09:00" width="fill"
+                Field "To (HH:MM)"
+                    TextInput value<=>ev_to placeholder="10:00" width="fill"
+            Field "Place"
+                TextInput value<=>ev_place placeholder="Meeting link or room" width="fill"
+            Field "Notes"
+                TextInput value<=>ev_desc placeholder="Agenda" width="fill"
+            Actions
+                Button "Cancel"
+                    on click: set creating = false
+                Button "Save event" tone=primary disabled=(ev_title.trim() == "" || ev_date.size() != 10)
+                    on click: save_event()

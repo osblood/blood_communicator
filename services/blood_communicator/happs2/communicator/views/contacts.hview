@@ -1,0 +1,148 @@
+# Contacts: address book, pending friend requests, and trust settings.
+view contacts "Contacts"
+
+import "widgets/frame"
+
+use blood_communicator.contacts
+use blood_communicator.messages
+
+state search_q: string = ""
+state only_fav: bool = false
+state selected: string = ""
+state adding: bool = false
+state new_first: string = ""
+state new_last: string = ""
+state new_org: string = ""
+state new_title: string = ""
+state new_email: string = ""
+state new_router: string = ""
+
+query list = blood_communicator.contacts.contact_search(req={query=search_q.trim(), favorites_only=only_fav, group_sid=null, tag=null})
+query requests = blood_communicator.contacts.request_box()
+
+let rows = list.?value.orValue([])
+let picked = rows.filter(c, c.?sid.orValue("") == selected).first().orValue({})
+let has_picked = selected != "" && picked.?sid.orValue("") == selected
+let pending_reqs = requests.?value.orValue([]).filter(r, string(r.status) == "pending")
+
+action save_contact = call blood_communicator.contacts.contact_set(data={display_name="", first_name=new_first.trim(), last_name=new_last.trim(), router_key=new_router.trim(), user_key="", ledger_name="", trust="allowed", org=new_org.trim(), title=new_title.trim(), emails=(new_email.trim() != "" ? [{label="work", value=new_email.trim()}] : []), phones=[], city="", country="", birthday="", tags=[], notes="", is_favorite=false, trashed=false})
+    on ok
+        set adding = false
+        set new_first = ""
+        set new_last = ""
+        set new_org = ""
+        set new_title = ""
+        set new_email = ""
+        set new_router = ""
+        set selected = result
+        toast success "Contact saved"
+        reload list
+    on err: toast danger err.message
+
+action set_trust(sid: string, t: string) = call blood_communicator.contacts.contact_trust_set(req={contact_sid=sid, trust=t})
+    on ok
+        toast success ("Trust updated to " + t)
+        reload list
+    on err: toast danger err.message
+
+action trash_contact(sid: string) = call blood_communicator.contacts.contact_trash(contact_sid=sid)
+    on ok
+        set selected = ""
+        toast "Moved to trash"
+        reload list
+    on err: toast danger err.message
+
+action accept_req(rsid: string) = call blood_communicator.contacts.request_accept(request_sid=rsid)
+    on ok
+        toast success "Contact accepted"
+        reload requests
+        reload list
+    on err: toast danger err.message
+
+action decline_req(rsid: string) = call blood_communicator.contacts.request_decline(request_sid=rsid)
+    on ok
+        toast "Request declined"
+        reload requests
+    on err: toast danger err.message
+
+action chat_with(csid: string) = call blood_communicator.messages.conversation_open(contact_sid=csid)
+    on ok: go main(selected=result.?sid.orValue(""))
+    on err: toast danger err.message
+
+CommFrame active="contacts" title="Contacts"
+    PageHead "Contacts" sub=(list.?value.hasValue() ? string(rows.size()) + " contacts" : "")
+        Button "New contact" icon="user_plus" tone=primary
+            on click: set adding = true
+        IconButton "refresh" label="Refresh"
+            on click
+                reload list
+                reload requests
+    LoadError of=list method="blood_communicator.contacts.contact_search" retry=true
+        on retry: reload list
+    if size(pending_reqs) > 0
+        Card title=("Pending requests (" + string(size(pending_reqs)) + ")") padding=3
+            Column gap=2 width="fill"
+                for r in pending_reqs key r.?sid.orValue("") max 20
+                    Row gap=2 align=center width="fill"
+                        Column gap=0 grow=1
+                            Text (r.name != "" ? r.name : r.router_key) weight=bold size=13.5
+                            if r.note != ""
+                                Text r.note size=12 tone=mut
+                        Button "Decline" size=sm
+                            on click: decline_req(rsid=r.?sid.orValue(""))
+                        Button "Accept" size=sm tone=primary
+                            on click: accept_req(rsid=r.?sid.orValue(""))
+    Row gap=3 align=center wrap=true
+        TextInput value<=>search_q placeholder="Search name, org, email..." icon="search" width="280px"
+        Checkbox "Favourites only" value<=>only_fav
+    Split
+        Panel width=340
+            Column gap=1 width="fill" scroll=true grow=true
+                for c in rows key c.?sid.orValue("") max 300
+                    ItemRow c.display_name sub=(c.org != "" ? c.org : (c.emails.map(e, e.value).first().orValue(c.router_key))) initials=(c.display_name != "" ? c.display_name.substring(0, 1).upperAscii() : "?") chip=string(c.trust) chip_tone=(string(c.trust) == "allowed" ? "success" : string(c.trust) == "blocked" ? "danger" : "neutral") on=(c.?sid.orValue("") == selected)
+                        on click: set selected = c.?sid.orValue("")
+                empty
+                    EmptyState "No contacts" icon="contacts" sub="Add a contact to start messaging or sharing calendars."
+        Column gap=3 fill=true height="fill"
+            if !has_picked
+                EmptyState "Select a contact" icon="user" sub="Pick a contact on the left to view details, trust, or start a chat."
+            else
+                Card title=picked.display_name padding=4
+                    Column gap=3 width="fill"
+                        Row gap=2 align=center wrap=true
+                            Button "Message" icon="messages" tone=primary size=sm
+                                on click: chat_with(csid=selected)
+                            Button "Allow" size=sm disabled=(string(picked.trust) == "allowed")
+                                on click: set_trust(sid=selected, t="allowed")
+                            Button "Block" size=sm tone=danger disabled=(string(picked.trust) == "blocked")
+                                on click: set_trust(sid=selected, t="blocked")
+                            Spacer
+                            Button "Trash" size=sm icon="trash" tone=danger
+                                on click: trash_contact(sid=selected)
+                        KeyValue items=[["Organisation", picked.org], ["Title", picked.title], ["Trust", string(picked.trust)], ["Email", picked.emails.map(e, e.value).join(", ")], ["Phone", picked.phones.map(p, p.value).join(", ")], ["Hero key", picked.router_key]].filter(kv, kv[1] != "")
+                        if picked.notes != ""
+                            Column gap=1
+                                Text "Notes" size=12 tone=mut weight=medium
+                                Text picked.notes size=13
+    Modal "New contact" open=adding
+        on close: set adding = false
+        Column gap=3 width="fill"
+            Row gap=2 width="fill"
+                Field "First name"
+                    TextInput value<=>new_first placeholder="Ada" width="fill" focus=true
+                Field "Last name"
+                    TextInput value<=>new_last placeholder="Lovelace" width="fill"
+            Row gap=2 width="fill"
+                Field "Organisation"
+                    TextInput value<=>new_org placeholder="OurWorld" width="fill"
+                Field "Role"
+                    TextInput value<=>new_title placeholder="Engineer" width="fill"
+            Field "Email"
+                TextInput value<=>new_email placeholder="ada@example.org" width="fill"
+            Field "Hero router key (optional, 64 hex)"
+                TextInput value<=>new_router placeholder="64 hex chars" width="fill"
+            Actions
+                Button "Cancel"
+                    on click: set adding = false
+                Button "Save" tone=primary disabled=(new_first.trim() == "" && new_last.trim() == "" && new_email.trim() == "")
+                    on click: save_contact()

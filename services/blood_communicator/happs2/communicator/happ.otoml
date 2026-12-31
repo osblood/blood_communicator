@@ -1,0 +1,19 @@
+O:
+format = "hero.happ/1"
+name   = "communicator"
+id     = "hero.communicator"
+title  = "Communicator"
+line   = "Chat, contacts, calendar and mail across Heroes."
+stage  = "test"
+entry  = "views/main.hview"
+icon   = "messages"
+group  = "Everyday"
+core   = false
+
+[needs]
+services   = ["blood_communicator"]
+rpc        = ["blood_communicator.*"]
+streams    = []
+flows      = []
+store_mb   = 1
+mutating   = true
