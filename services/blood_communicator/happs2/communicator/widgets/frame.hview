@@ -1,0 +1,29 @@
+# Shared frame for Blood Communicator top-tab views (Chat, Mail, Calendar, Contacts).
+use blood_communicator.messages
+use blood_communicator.mail
+use blood_communicator.contacts
+use blood_communicator.calendar
+
+component CommFrame(active: string, title: string = "Communicator")
+    query frame_inbox = blood_communicator.messages.conversation_inbox()
+    query frame_mail = blood_communicator.mail.mail_counts()
+    query frame_reqs = blood_communicator.contacts.request_box()
+    query frame_invs = blood_communicator.calendar.invite_box()
+    let chat_unread = math.sum(frame_inbox.?value.orValue([]).map(c, int(c.unread)))
+    let mail_unread = int(frame_mail.?value.?inbox.orValue(0))
+    let req_pending = frame_reqs.?value.orValue([]).filter(r, string(r.status) == "pending").size()
+    let inv_pending = frame_invs.?value.orValue([]).filter(v, !v.withdrawn && string(v.status) == "invited").size()
+    AppShell clock="" app="apps/communicator/views/main"
+        AppWindow title layout="wide"
+            Side "Communicator" icon="messages"
+                NavItem "Chat" icon="messages" count=chat_unread hide_zero=true on=(active == "main")
+                    on click: browse "main"
+                NavItem "Mail" icon="mail" count=mail_unread hide_zero=true on=(active == "mail")
+                    on click: browse "mail"
+                NavItem "Calendar" icon="calendar" count=inv_pending hide_zero=true on=(active == "calendar")
+                    on click: browse "calendar"
+                NavItem "Contacts" icon="contacts" count=req_pending hide_zero=true on=(active == "contacts")
+                    on click: browse "contacts"
+            Pane padding=4
+                Column gap=3 grow=1 width="fill" height="fill"
+                    slot

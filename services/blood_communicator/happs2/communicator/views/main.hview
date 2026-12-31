@@ -1,0 +1,161 @@
+# Chat: conversations, group channels, and live message threads.
+view main "Chat"
+
+import "widgets/frame"
+
+use blood_communicator.messages
+use blood_communicator.contacts
+use blood_communicator.outbox
+
+state selected: string = "" route
+state filter_q: string = ""
+state draft_text: string = ""
+state dm_open: bool = false
+state dm_pick: string = ""
+state group_open: bool = false
+state group_title: string = ""
+state group_picks: [string] = []
+state last_change: int = -1
+
+query inbox = blood_communicator.messages.conversation_inbox()
+query contacts = blood_communicator.contacts.contact_search(req={query="", favorites_only=false, group_sid=null, tag=null})
+query thread = blood_communicator.messages.message_thread(req={conversation_sid=selected, before_sid=null, limit=100})
+    when selected != ""
+query pulse = blood_communicator.outbox.change_count()
+
+let ppl = contacts.?value.orValue([])
+fn contact_name(sid: string) -> string = ppl.filter(c, c.?sid.orValue("") == sid).map(c, c.display_name).first().orValue("Contact")
+fn conv_title(c: any) -> string = c.group_key != "" ? (c.title != "" ? c.title : "Group") : contact_name(c.?contact_sid.orValue(""))
+fn conv_initials(t: string) -> string = t.trim() == "" ? "?" : t.trim().substring(0, 1).upperAscii()
+
+let all_convs = inbox.?value.orValue([])
+let q = filter_q.trim().lowerAscii()
+let shown_convs = all_convs.filter(c, q == "" || conv_title(c).lowerAscii().contains(q) || c.last_preview.lowerAscii().contains(q))
+let picked = all_convs.filter(c, c.?sid.orValue("") == selected).first().orValue({})
+let has_picked = selected != "" && picked.?sid.orValue("") == selected
+let msgs = thread.?value.orValue([])
+
+let contact_opts = ppl.map(c, {key=c.?sid.orValue(""), label=c.display_name, sub=c.org})
+
+action send_msg = call blood_communicator.messages.message_send(req={contact_sid="", conversation_sid=selected, text=draft_text.trim(), reply_to_sid=null})
+    on ok
+        set draft_text = ""
+        reload thread
+        reload inbox
+    on err: toast danger err.message
+
+action mark_read = call blood_communicator.messages.conversation_mark_read(conversation_sid=selected)
+    on ok
+        reload inbox
+    on err: toast danger err.message
+
+action toggle_pin(sid: string, pinned: bool, muted: bool) = call blood_communicator.messages.conversation_flags_set(flags={conversation_sid=sid, muted=muted, pinned=!pinned})
+    on ok
+        reload inbox
+    on err: toast danger err.message
+
+action start_dm(csid: string) = call blood_communicator.messages.conversation_open(contact_sid=csid)
+    on ok
+        set dm_open = false
+        set dm_pick = ""
+        set selected = result.?sid.orValue("")
+        reload inbox
+        reload thread
+    on err: toast danger err.message
+
+action create_group = call blood_communicator.messages.group_new(req={title=group_title.trim(), contact_sids=group_picks})
+    on ok
+        set group_open = false
+        set group_title = ""
+        set group_picks = []
+        set selected = result.?sid.orValue("")
+        toast success "Group created"
+        reload inbox
+        reload thread
+    on err: toast danger err.message
+
+every 4s
+    if pulse.?value.hasValue()
+        if last_change >= 0 && int(pulse.?value.orValue(0)) != last_change
+            reload inbox
+            if selected != "": reload thread
+        set last_change = int(pulse.?value.orValue(0))
+
+CommFrame active="main" title="Chat"
+    PageHead "Chat" sub=(inbox.?value.hasValue() ? string(all_convs.size()) + (all_convs.size() == 1 ? " conversation" : " conversations") : "")
+        Button "New DM" icon="message_square"
+            on click: set dm_open = true
+        Button "New group" icon="users" tone=primary
+            on click: set group_open = true
+        IconButton "refresh" label="Refresh"
+            on click
+                reload inbox
+                if selected != "": reload thread
+    LoadError of=inbox method="blood_communicator.messages.conversation_inbox" retry=true
+        on retry: reload inbox
+    Split
+        Panel width=300
+            TextInput value<=>filter_q placeholder="Filter chats..." icon="search" width="fill"
+            Column gap=1 width="fill" scroll=true grow=true
+                for c in shown_convs key c.?sid.orValue("") max 200
+                    ItemRow conv_title(c) sub=(c.last_preview != "" ? c.last_preview : (c.group_key != "" ? string(c.members.size()) + " members" : "Direct message")) initials=conv_initials(conv_title(c)) chip=(int(c.unread) > 0 ? string(int(c.unread)) : c.pinned ? "pinned" : "") chip_tone=(int(c.unread) > 0 ? "info" : "neutral") on=(c.?sid.orValue("") == selected)
+                        on click: set selected = c.?sid.orValue("")
+                empty
+                    EmptyState "No conversations yet" icon="messages" sub="Start a direct chat or create a group with your contacts."
+        Column gap=3 fill=true height="fill"
+            if !has_picked
+                EmptyState "Select a conversation" icon="messages" sub="Pick a chat on the left, or start a new direct message or group."
+            else
+                Card padding=3
+                    Row gap=2 align=center width="fill"
+                        Column gap=0 grow=1
+                            Text conv_title(picked) size=16 weight=bold
+                            Text (picked.group_key != "" ? string(picked.members.size()) + " members" : "Direct chat") size=12 tone=mut
+                        if int(picked.unread) > 0
+                            Button "Mark read" size=sm icon="check"
+                                on click: mark_read()
+                        Button (picked.pinned ? "Unpin" : "Pin") size=sm icon="pin"
+                            on click: toggle_pin(sid=selected, pinned=picked.pinned, muted=picked.muted)
+                Column gap=2 grow=1 width="fill" scroll=true padding=2
+                    if thread.loading && msgs.size() == 0
+                        Skeleton rows=4
+                    else
+                        for m in msgs key m.?sid.orValue("") max 200
+                            Card padding=2.5
+                                Column gap=1 width="fill"
+                                    Row gap=2 align=center width="fill"
+                                        Text (m.mine ? "You" : (m.from_name != "" ? m.from_name : conv_title(picked))) size=12 weight=bold tone=(m.mine ? "accent" : "")
+                                        Spacer
+                                        if m.mine
+                                            Pill string(m.state) tone=(string(m.state) == "refused" ? "danger" : string(m.state) == "delivered" ? "success" : "neutral")
+                                        Time at=int(m.sent_at)
+                                    Text (m.deleted ? "(deleted)" : m.text) size=13.5 tone=(m.deleted ? "mut" : "")
+                        empty
+                            EmptyState "No messages yet" icon="messages" sub="Write the first message below."
+                Row gap=2 align=center width="fill"
+                    TextInput value<=>draft_text placeholder="Write a message..." fill=true
+                        on enter
+                            if draft_text.trim() != "": send_msg()
+                    Button "Send" icon="send" tone=primary disabled=(draft_text.trim() == "" || picked.left)
+                        on click: send_msg()
+    Modal "New direct message" open=dm_open
+        on close: set dm_open = false
+        Column gap=3 width="fill"
+            if size(ppl) == 0
+                EmptyState "No contacts yet" icon="contacts" sub="Add a contact first in the Contacts view."
+            else
+                for c in ppl key c.?sid.orValue("") max 100
+                    ItemRow c.display_name sub=c.org initials=conv_initials(c.display_name)
+                        on click: start_dm(csid=c.?sid.orValue(""))
+    Modal "New group chat" open=group_open
+        on close: set group_open = false
+        Column gap=3 width="fill"
+            Field "Group name"
+                TextInput value<=>group_title placeholder="Engineering" width="fill" focus=true
+            Field "Members"
+                SearchSelect options=contact_opts value<=>group_picks placeholder="Select contacts..." width="fill"
+            Actions
+                Button "Cancel"
+                    on click: set group_open = false
+                Button "Create group" tone=primary disabled=(group_title.trim() == "" || size(group_picks) == 0)
+                    on click: create_group()

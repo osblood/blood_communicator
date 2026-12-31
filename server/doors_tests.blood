@@ -148,3 +148,15 @@ test "a hello alone lets nobody in, and a grant for every key is enough" {
         assert rules_at(key_of_hero(1))? == "none"
     }
 }
+
+test "carried embeds the native blood_communicator happs2 communicator app" {
+    let c = provide { Inside } { carried() }
+    let files = rpcbin.unpack_meta(c.files, c.hash)?
+    let paths: Vec<str> = [f.path.clone() for f in files]
+    assert paths.contains("services/blood_communicator/happs2/communicator/happ.otoml")
+    assert paths.contains("services/blood_communicator/happs2/communicator/widgets/frame.hview")
+    assert paths.contains("services/blood_communicator/happs2/communicator/views/main.hview")
+    assert paths.contains("services/blood_communicator/happs2/communicator/views/contacts.hview")
+    assert paths.contains("services/blood_communicator/happs2/communicator/views/calendar.hview")
+    assert paths.contains("services/blood_communicator/happs2/communicator/views/mail.hview")
+}
