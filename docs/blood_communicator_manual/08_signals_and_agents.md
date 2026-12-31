@@ -2,7 +2,7 @@
 
 **Proposal (29 December 2026). The underlying signed group entries are built (Chapter 7) with `chat.text`, `chat.edit`, `chat.delete`, and `group.*` kinds. Structured signals, the `entry_feed` / `entry_put` doors, and UI signal cards are planned next.**
 
-**A group carries more than plain chat. Every structured event in the group is stored as a signed entry too — even entries hidden from the default chat stream — so local programs and agents read the exact same reliable log.**
+**A group carries more than plain chat. Every structured event in the group is stored as a signed entry too — even entries hidden from the default chat stream — so local apps and agents read the exact same reliable log.**
 
 Because signals travel on the same sequence-numbered replication layer as chat messages, no peer or agent ever misses a signal.
 

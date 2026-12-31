@@ -2,7 +2,7 @@
 
 **Blood Communicator holds the calendar, contacts, mail, and chats of one person on their own Hero. Heroes talk to each other directly over `hero_router` — there is no central server in the middle.**
 
-| Program | Works like | Role | Ch. |
+| App | Works like | Role | Ch. |
 |---|---|---|---|
 | `hcal` | Google Calendar | Day, week, month, schedule; invites and repeats | 2 |
 | `hcontacts` | Google Contacts | Address book, labels, Hero pairing, trust gate | 3 |
