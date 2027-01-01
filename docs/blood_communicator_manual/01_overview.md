@@ -2,6 +2,8 @@
 
 **Blood Communicator holds the calendar, contacts, mail, and chats of one person on their own Hero. Heroes talk to each other directly over `hero_router` — there is no central server in the middle.**
 
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hcommunicator` is one of them, and so are its windows `hmail`, `hchat`, `hcal` and `hcontacts`.
+
 | App | Works like | Role | Ch. |
 |---|---|---|---|
 | `hcal` | Google Calendar | Day, week, month, schedule; invites and repeats | 2 |
