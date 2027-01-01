@@ -43,6 +43,7 @@ pub enum Msg {
     /// Tell them now that it was read, and whether that goes by itself.
     Read
     Quiet
+    WhoFind { text: str }
     People { msg: link.PeopleMsg }
     /// To another of the four programs.
     Part { part: link.Part }
@@ -70,6 +71,8 @@ pub struct State {
     pub wanted: str = ""
     /// An open chat stays unread here, and the other side hears nothing, until `Read`.
     pub quiet: bool = false
+    /// What is searched among the contacts to choose for a group.
+    pub who_find: str = ""
     pub search: str = ""
     pub found: Vec<comm_client.messages.Message> = []
     /// The chat that is open, or "".
@@ -196,6 +199,23 @@ pub fn State.take(mut s: State, got: link.Got) {
             }
         },
         .Trouble { text, .. } => s.trouble = text.clone(),
+        .NotSaid { ask, why } => { s.trouble = why.clone(); s.give_back(ask) },
+        _ => (),
+    }
+}
+
+/// What could not be sent is in the field again, or waits in its own chat. What was typed since stays.
+fn State.give_back(mut s: State, ask: link.Ask) {
+    match ask {
+        .Say(req) => {
+            let now = if req.conversation_sid == s.sid { "${s.text.value()}" } else { s.kept.lookup(req.conversation_sid) ?? "" }
+            let all = if now.len() > 0 { "${req.text}\n$now" } else { req.text.clone() }
+            if req.conversation_sid != s.sid { let _ = s.kept.insert(req.conversation_sid.clone(), all); return }
+            if s.doing is .Edit(_) { s.doing = .New; all = req.text.clone() }
+            if req.reply_to_sid is .Some(r) { s.doing = .Reply(r.clone()) }
+            s.text = hero.TextAreaState.new(all)
+        },
+        .Edit(req) => if s.message(req.message_sid) is .Some(_) && s.text.value().len() == 0 { s.doing = .Edit(req.message_sid.clone()); s.text = hero.TextAreaState.new(req.text.clone()) },
         _ => (),
     }
 }
@@ -242,7 +262,7 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Menu => s.menu = !s.menu,
         .Mute => { if s.chat() is .Some(c) { s.asks.push(.ChatFlags(comm_client.messages.ConversationFlags { conversation_sid: s.sid.clone(), muted: !c.muted, pinned: c.pinned })) }; s.menu = false },
         .Pin => { if s.chat() is .Some(c) { s.asks.push(.ChatFlags(comm_client.messages.ConversationFlags { conversation_sid: s.sid.clone(), muted: c.muted, pinned: !c.pinned })) }; s.menu = false },
-        .Members => { s.members = !s.members; s.menu = false; s.group_who = []; s.res_label = ""; s.res_uri = ""; s.res_sync_note = "" },
+        .Members => { s.members = !s.members; s.menu = false; s.group_who = []; s.who_find = ""; s.res_label = ""; s.res_uri = ""; s.res_sync_note = "" },
         .MemberOut(key) => s.asks.push(.GroupEdit(comm_client.messages.GroupEditReq { conversation_sid: s.sid.clone(), title: "", add_contact_sids: [], remove_keys: [key.clone()], add_admins: [], drop_admins: [], add_keepers: [], drop_keepers: [], add_resources: [], drop_resources: [] })),
         .Admin { key, on } => {
             let who: Vec<str> = [key.clone()]
@@ -270,7 +290,7 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .LeaveGroup => { s.asks.push(.GroupLeave(s.sid.clone())); s.menu = false; s.members = false },
         .Pick(sid) => s.picked = if s.picked == sid { "" } else { sid.clone() },
         .Erase => { s.asks.push(.ChatErase(s.sid.clone())); let _ = s.kept.insert(s.sid.clone(), ""); s.text = hero.TextAreaState.new(""); s.open("") },
-        .GroupForm => { s.group = !s.group; s.group_title = ""; s.group_who = [] },
+        .GroupForm => { s.group = !s.group; s.group_title = ""; s.group_who = []; s.who_find = "" },
         .GroupTitle(text) => s.group_title = text.clone(),
         .GroupPick(sid) => if s.group_who.contains(sid) { s.group_who = [x.clone() for x in s.group_who if x != sid] } else { s.group_who.push(sid.clone()) },
         .GroupMake => {
@@ -282,6 +302,7 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(writing())
         },
         .Bottom => s.fall = true,
+        .WhoFind(text) => s.who_find = text.clone(),
         .Read => s.asks.push(.ChatRead(s.sid.clone())),
         .Quiet => { s.quiet = !s.quiet; s.read_it() },
         .People(m) => if s.people.on(m) is .Some(ask) { s.asks.push(ask) },
@@ -329,4 +350,22 @@ test "the chat that was asked on the command line opens when the chats come, onc
     no.wanted = "zz"
     no.take(.Chats([one.clone()]))
     assert no.sid == "" && no.trouble.contains("zz")
+}
+
+test "a message that did not go is in the field again, with what was typed since" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = State.new(false)
+    s.sid = "a"
+    s.text = hero.TextAreaState.new("hello")
+    s.on(.Send, mut cmds)
+    assert s.text.value() == "" && s.asks.len() == 1
+    let gone = s.asks[0].clone()
+    s.text = hero.TextAreaState.new("more")
+    s.take(.NotSaid { ask: gone.clone(), why: "away" })
+    assert s.text.value() == "hello\nmore" && s.trouble == "away"
+    s.on(.Open("b"), mut cmds)
+    s.take(.NotSaid { ask: gone, why: "away" })
+    assert s.text.value() == ""
+    s.on(.Open("a"), mut cmds)
+    assert s.text.value() == "hello\nhello\nmore"
 }

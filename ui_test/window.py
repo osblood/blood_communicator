@@ -1,5 +1,5 @@
 """One window of this repo, used from a test as a person does. For the test_*.py beside it."""
-import os, re, sys, time
+import os, re, subprocess, sys, time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -15,7 +15,7 @@ class Window:
     def __init__(self, program, *args, opened_by=None, file=None):
         """`opened_by`: the window that opened this one. It runs already. `file`: a program that is not of this repo."""
         self.program, self.name, self.ui = program, f"{opened_by.name}_{program}" if opened_by else f"test_{program}_{RUN}", Ui()
-        self.stopped = False
+        self.stopped, self.opened_by = False, opened_by
         if not opened_by: self.do("ui_start", command=[file or str(REPO / "target" / program), *args])
 
     def do(self, tool, **a): return self.ui(tool, window=self.name, **a)
@@ -48,7 +48,7 @@ class Window:
         self.type(text)
 
     def picture(self, name):
-        if PICTURES:
+        if PICTURES and not self.stopped:
             PICTURES.mkdir(parents=True, exist_ok=True)
             time.sleep(0.4)     # what fades in is there then
             (PICTURES / f"{self.program}_{name}.png").write_bytes(self.ui.picture("ui_screenshot", window=self.name))
@@ -56,6 +56,14 @@ class Window:
     def stop(self):
         if self.stopped: return
         self.stopped = True
+        # `ui_stop` ends only what `ui_start` started.
+        if self.opened_by:
+            subprocess.run(["pkill", "-f", "--", f"--debug {self.name}$"])
+            for _ in range(50):     # the next one of this name can only be seen when this one is gone
+                try: self.do("ui_elements")
+                except Refused: break
+                time.sleep(0.1)
+            return self.ui.__exit__()
         try: self.do("ui_stop")
         except Refused as e: print(f"   {self.name}: {e}")
         self.ui.__exit__()
@@ -67,11 +75,11 @@ def run(steps, clean, windows):
     try:
         steps()
         good = True
-    except (Refused, AssertionError) as e:
+    except Exception as e:
         print(f"WRONG: {e}")
         for w in windows: w.picture("wrong")
     try: clean()
-    except (Refused, AssertionError) as e:
+    except Exception as e:
         good = False
         print(f"test_ data of run {RUN} is left: {e}")
     for w in windows: w.stop()

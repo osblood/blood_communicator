@@ -33,11 +33,13 @@ def steps():
             assert r.returncode == 1 and p in r.stderr and (hero in r.stderr), (p, hero, r)
 
     print("2. the whole key, and let in and blocked without asking")
+    w.sees(f"Show {ANN}")     # the window looks for what is new every 0.7 seconds
     w.click(f"Show {ANN}")
     w.sees(f"Key {KEY}")
     w.click("Let in")
     until(lambda: contact(ANN)["trust"] == "allowed", "not let in")
     w.picture("2_contact")
+    w.sees("May write and invite")
     w.click("Block")
     until(lambda: contact(ANN)["trust"] == "blocked", "not blocked")
     w.sees("Blocked")
@@ -83,7 +85,7 @@ def steps():
     opened.append(chat)
     until(lambda: answers(chat), "hchat did not open")
     chat.sees(ANN)
-    chat.sees("Message")
+    chat.sees("on another Hero")      # in the head: this chat is open
     chat.click("They see that you read")
     chat.sees("They do not see that you read")
     chat.picture("5_chat")

@@ -137,6 +137,7 @@ priv fn State.invitation(s: State, mut v: ui.View<Msg>, at: u64, i: comm_client.
             let title = link.fit(mut v, if i.title.len() > 0 { i.title.clone() } else { "(No title)" }, plain(14.0, ui.FACE_SEMIBOLD), 190.0)
             hero.text(mut v, "title", title, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD })
             hero.text(mut v, "when", when, t, hero.Text { size: 12.0, muted: true })
+            if i.place.len() > 0 { let place = link.fit(mut v, i.place, plain(12.0, ui.FACE_REGULAR), 190.0); hero.text(mut v, "place", place, t, hero.Text { size: 12.0, muted: true }) }
         }
         v.describe(0, "Go to the day of ${i.title}")
         v.on_click(.Day(day))

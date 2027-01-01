@@ -88,7 +88,10 @@ def clean():
     unsend()
     for m in mine():
         if m["draft"]: ours("mail", "mail_draft_discard", draft_sid=m["sid"])
-    if mine(): ours("mail", "mail_erase", thread_keys=list({m["thread_key"] for m in mine()}))
+    if mine():
+        keys = list({m["thread_key"] for m in mine()})
+        ours("mail", "mail_move", req={"thread_keys": keys, "place": "trash"})
+        ours("mail", "mail_erase", thread_keys=keys)
     who = contact()
     for c in ours("messages", "conversation_inbox"):
         if who and c.get("contact_sid") == who: ours("messages", "conversation_erase", conversation_sid=c["sid"])

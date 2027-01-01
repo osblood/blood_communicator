@@ -159,7 +159,7 @@ priv fn State.line(s: State, mut v: ui.View<Msg>, kind: str, at: u64, c: comm_cl
             hero.avatar(mut v, "face", c.display_name, t, hero.Avatar { size: 34.0, color: link.color_of(c.display_name) })
             let text = link.fit(mut v, c.display_name, plain(14.0, ui.FACE_MEDIUM), cols[0] - 82.0)
             hero.text(mut v, "text", text, t, hero.Text { size: 14.0, face: ui.FACE_MEDIUM })
-            if c.router_key.len() > 0 { hero.hero_icon(mut v, "hero", if c.trust == .Allowed { .ShieldCheck } else { .Shield }, 14.0, if c.trust == .Allowed { t.success } else { t.muted }, "On a Hero") }
+            if c.router_key.len() > 0 { hero.hero_icon(mut v, "hero", match c.trust { .Allowed => .ShieldCheck, .Blocked => .Ban, _ => .Shield }, 14.0, match c.trust { .Allowed => t.success, .Blocked => t.danger, _ => t.muted }, "On a Hero") }
         }
         cell(mut v, "email", if c.emails.len() > 0 { c.emails[0].value.clone() } else { "" }, cols[1], t)
         cell(mut v, "phone", if c.phones.len() > 0 { c.phones[0].value.clone() } else { "" }, cols[2], t)
@@ -172,7 +172,7 @@ priv fn State.line(s: State, mut v: ui.View<Msg>, kind: str, at: u64, c: comm_cl
         }
         v.spacer("end", .Fixed(12.0), .Hug)
     }
-    v.describe(0, "Show ${c.display_name}")
+    v.describe(0, "Show ${c.display_name}${if c.trust == .Blocked { ", blocked" } else { "" }}")
     v.on_click(.Open(sid.clone()))
 }
 

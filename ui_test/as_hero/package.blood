@@ -1,0 +1,10 @@
+/// For the tests of the windows: what a Hero that does not exist sends us, without leaving this machine.
+Package {
+    name: "as_hero"
+    entry: "as_hero.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "rpcbin" }
+        Dep { name: "comm_client" }
+    ]
+}

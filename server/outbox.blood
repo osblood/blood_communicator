@@ -179,7 +179,21 @@ pub fn deliver() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.ta
     }
 }
 
+/// The row it is about was erased. This is seen here and not only at the other Hero, which may be away for ever.
+fn nothing_left(s: comm.outbox.Sending) -> bool needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    match s.kind {
+        .Message => store.find<comm.messages.Message>(s.item_sid)? is .None,
+        .MessageRead | .GroupHello | .Group | .GroupLeave => store.find<comm.messages.Conversation>(s.item_sid)? is .None,
+        .Mail => store.find<comm.mail.Mail>(s.item_sid)? is .None,
+        .Invite => store.find<comm.calendar.Event>(s.item_sid)? is .None,
+        .InviteReply => store.find<comm.calendar.Invite>(s.item_sid)? is .None,
+        // That the event is gone is what it says.
+        .InviteWithdraw => false,
+    }
+}
+
 priv fn tell_at(s: comm.outbox.Sending) -> Outcome needs { sql.Db, store.Place, std.sys.Clock, std.sys.Net, std.tasks.Tasks, Router } {
+    try { if nothing_left(s)? { return .Done } } catch { rpcbin.Fault { text, .. } => return .NotReached(text.clone()) }
     try { with_timeout(std.time.millis(PATIENCE_MS)) { visit(s)? } } catch {
         std.tasks.Timeout => Outcome.NotReached("the other Hero did not answer in time"),
         rpcbin.Fault { text, .. } => Outcome.NotReached(text.clone()),

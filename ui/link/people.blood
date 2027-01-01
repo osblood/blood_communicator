@@ -75,13 +75,16 @@ pub fn people_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, p: Peopl
                 v.row_at("request", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
                     hero.avatar(mut v, "face", r.name, t, hero.Avatar { size: 34.0, color: color_of(r.name), soft: true })
                     v.col("who", ui.Box { gap: 2.0 }) { mut v =>
-                        hero.text(mut v, "name", if r.name.len() > 0 { r.name.clone() } else { "No name" }, t, hero.Text { face: ui.FACE_MEDIUM })
-                        hero.text(mut v, "note", if r.note.len() > 0 { r.note.clone() } else { "${r.router_key[0..16]}…" }, t, hero.Text { size: 12.0, muted: true })
+                        hero.text(mut v, "name", called(r.name, r.router_key, true), t, hero.Text { face: ui.FACE_MEDIUM })
+                        if r.note.len() > 0 { hero.text(mut v, "note", r.note, t, hero.Text { size: 12.0, muted: true }) }
+                        hero.text(mut v, "key", "${r.router_key[0..16]}…", t, hero.Text { size: 12.0, muted: true })
                     }
+                    v.describe(ui.READ_ONLY, "${called(r.name, r.router_key, true)}, key ${r.router_key}")
                     hero.button(mut v, "no", "Decline", t, hero.Button { variant: .Tertiary, size: .Sm }, wrap(.Answer { sid: (r.sid ?? "").clone(), yes: false }))
                     hero.button(mut v, "yes", "Accept", t, hero.Button { size: .Sm }, wrap(.Answer { sid: (r.sid ?? "").clone(), yes: true }))
                 }
             }
+            if p.requests.len() > 5 { hero.text(mut v, "rest", "${p.requests.len() - 5} more come after these", t, hero.Text { size: 12.0, muted: true }) }
             hero.separator(mut v, "line1", .Horizontal, t)
         }
         hero.text(mut v, "new", "Add somebody", t, hero.Text { face: ui.FACE_SEMIBOLD })

@@ -70,9 +70,13 @@ ui-qa: windows ## Capture light and dark Communicator QA PNGs and loading strips
 	@$(wildcard $(UI_HOME)/bin/ui-run) target/hcontacts --scene contacts_loading --theme dark --size 1240x820 --frames 24 --strip target/snaps/contacts_loading_dark_strip.png
 	@python3 -c 'import pathlib, struct; files = [f"target/snaps/{s}_{t}.png" for s in ("chat_empty","chat_loading","chat_populated","chat_error","mail_empty","mail_loading","mail_populated","mail_error","mail_thread","cal_empty","cal_loading","cal_populated","cal_error","cal_month","contacts_empty","contacts_loading","contacts_populated","contacts_error","contacts_detail") for t in ("light","dark")] + ["target/snaps/chat_loading_dark_strip.png","target/snaps/mail_loading_dark_strip.png","target/snaps/cal_loading_dark_strip.png","target/snaps/contacts_loading_dark_strip.png"]; bad = [f for f in files if not pathlib.Path(f).read_bytes().startswith(b"\x89PNG\r\n\x1a\n") or len(pathlib.Path(f).read_bytes()) <= 2048 or struct.unpack(">II", pathlib.Path(f).read_bytes()[16:24])[0] < 1160]; assert not bad, f"invalid pngs: {bad}"; print(f"OK: verified {len(files)} PNG captures in target/snaps/")'
 
-test-windows: windows ## hcal, hcontacts and hchat are used, against the service that runs here (PICTURES=folder)
+target/as_hero: ui_test/as_hero/main.blood client
+	@$(BLOOD) build as_hero.main -o $@
+
+test-windows: windows target/as_hero ## hcal, hcontacts and hchat are used, against the service that runs here (PICTURES=folder)
 	@ui_test/test_hcal.py $(PICTURES) & a=$$!; ui_test/test_hchat.py $(PICTURES) & c=$$!; ui_test/test_hcontacts.py $(PICTURES); b=$$?; wait $$a && wait $$c && exit $$b
 	@ui_test/test_links.py $(PICTURES)
+	@ui_test/test_others.py $(PICTURES)
 	@ui_test/test_happ.py $(PICTURES)
 
 test-two-heroes: windows ## Two people on two Heroes use hmail and hchat: this account, and root of this machine

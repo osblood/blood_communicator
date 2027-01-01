@@ -1,0 +1,24 @@
+/// `as_hero KEY ID message TEXT | mail THREAD TO SUBJECT`: our own router opens the session for that key,
+/// and our server takes what comes as from any Hero that was let in.
+namespace as_hero
+
+priv fn put(args: Vec<str>) needs { std.sys.Env, std.sys.Net, std.sys.Clock } fails { rpcbin.Fault } {
+    let name = "blood_communicator"
+    let ask = rpcbin.LocalSession { r#service: name.clone(), router_key: .Some(args[0].clone()) }
+    let opened = provide { rpcbin.Sessions.Remote(rpcbin.router()) } { rpcbin.Sessions.session_open_local(ask)? }
+    let now = rpcbin.Time { secs: std.sys.Clock.wall().ns / 1000000000 }
+    provide { comm_client.guest.GuestApi.Remote(rpcbin.Peer { r#service: name.clone(), path: rpcbin.socket_of(name), session: opened.rpc_session.bytes }) } {
+        match args[2] {
+            "message" => { let _ = comm_client.guest.GuestApi.message_put(comm_client.guest.MessagePut { message_sid: args[1].clone(), text: args[3].clone(), sent_at: now })? },
+            _ => { let _ = comm_client.guest.GuestApi.mail_put(comm_client.guest.MailPut { mail_sid: args[1].clone(), thread_key: args[3].clone(), to: [comm_client.mail.Party { name: "", router_key: args[4].clone() }], subject: args[5].clone(), text: "test_", sent_at: now })? },
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.os.Libc, std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 4 { return 2 }
+        try { put(args)?; 0 } catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln(text); 1 } }
+    }
+}

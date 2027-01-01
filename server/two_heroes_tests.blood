@@ -35,6 +35,24 @@ test "a message waits until the other lets you in, and then both have it, also c
     }
 }
 
+test "what is about an erased chat is not told any more, also to a Hero that never answers" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        open_test()?
+        let bob = let_in(BOB, "", "Bob")?
+        provide { comm.messages.MessagesApi.Live } {
+            let sid = comm.messages.MessagesApi.conversation_open(bob.sid ?? "")?.sid ?? ""
+            queue(BOB, .MessageRead, sid)?
+            let waits = due()?
+            assert waits.len() == 1 && !nothing_left(waits[0])?
+            let _ = comm.messages.MessagesApi.conversation_erase(sid)?
+            let still = due()?
+            assert still.len() == 1 && nothing_left(still[0])?
+        }
+        queue(BOB, .InviteWithdraw, "gone")?
+        assert due()?.any({ s => s.kind == .InviteWithdraw && !(nothing_left(s) ?? true) })
+    }
+}
+
 /// `guest`, `contacts` and `messages` here are those of Bob; the rows are Ann's.
 priv fn ann_writes() needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, comm.guest.GuestApi, comm.contacts.ContactsApi, comm.messages.MessagesApi } fails { rpcbin.Fault, sql.Error } {
     provide { sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {

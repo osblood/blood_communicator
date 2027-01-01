@@ -68,6 +68,8 @@ pub enum Got {
     Changed
     /// What was asked cannot be. `compose`: of which mail or form that is being written, or 0.
     Trouble { text: str, compose: u64 }
+    /// A message that did not go, or a change of one: who wrote it gets it back.
+    NotSaid { ask: Ask, why: str }
     Clock { now: i64, offset: i64 }
     Totals { all: Totals }
     People { profile: comm_client.contacts.Profile, contacts: Vec<comm_client.contacts.Contact>, requests: Vec<comm_client.contacts.ContactRequest> }
@@ -144,6 +146,21 @@ priv fn late(w: Way) -> rpcbin.Fault { rpcbin.Fault { status: 8, code: -32058, t
 priv fn count_of(p: rpcbin.Peer) -> u64 needs { std.sys.Net } fails { rpcbin.Fault } { provide { comm_client.outbox.OutboxApi.Remote(p) } { comm_client.outbox.OutboxApi.change_count()? } }
 
 /// Does what is asked, until `asks` is closed.
+/// It changes nothing: after a break it is asked again anyway.
+fn Ask.only_looks(a: Ask) -> bool {
+    match a { .Clock | .Totals | .People | .Box(_) | .Counts | .Mails(_) | .Chats | .Talk { .. } | .Find(_) | .Agenda { .. } | .Calendars | .Book | .ChatRead(_) => true, _ => false }
+}
+
+/// What the window hears when it could not be done.
+fn Ask.failed(a: Ask, why: str) -> Got {
+    match a {
+        .Say(_) | .Edit(_) => .NotSaid { ask: a.clone(), why: why.clone() },
+        .DraftSave { compose, .. } | .DraftSend { compose, .. } => .Trouble { text: why.clone(), compose },
+        .EventSave { form, .. } | .ContactSave { form, .. } => .Trouble { text: why.clone(), compose: form },
+        _ => .Trouble { text: why.clone(), compose: 0 },
+    }
+}
+
 pub fn work(w: Way, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Got>) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
     let look = if is_far(w) { LOOK * 3 } else { LOOK }
     let peer: Option<rpcbin.Peer> = .None
@@ -161,13 +178,15 @@ pub fn work(w: Way, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Got>) nee
                 if !told { let _ = out.send(.Offline(text)); told = true }
             } }
         }
-        let .Some(p) = peer else { continue }
+        let .Some(p) = peer else {
+            if ask is .Some(a) && !a.only_looks() { let _ = out.send(a.failed("Not connected, so this was not done. Try again in a moment")) }
+            continue
+        }
         // The day and the summer time change while a window is open.
         let now = std.sys.Clock.wall()
         if now.ns / 60000000000 != clock { clock = now.ns / 60000000000; let _ = out.send(clock_now()) }
         if ask is .Some(a) {
-            let compose: u64 = match a { .DraftSave { compose, .. } | .DraftSend { compose, .. } => compose, .EventSave { form, .. } | .ContactSave { form, .. } => form, _ => 0 }
-            try { for g in answered(w, p, a)? { let _ = out.send(g.clone()) } } catch { rpcbin.Fault { text, .. } => { let _ = out.send(.Trouble { text, compose }) } }
+            try { for g in answered(w, p, a)? { let _ = out.send(g.clone()) } } catch { rpcbin.Fault { text, .. } => { let _ = out.send(a.failed(text)) } }
         }
         try {
             let n = changes(w, p)?
@@ -364,4 +383,11 @@ test "another Hero has a folder of its own beside ours" {
     let (router, key) = ("/x/sockets/local/hero_router/rpc_bin.sock", "ab12".repeat(16))
     assert place_of(router, "berlin") == "/x/sockets/berlin/blood_communicator/rpc_bin.sock"
     assert place_of(router, key) == "/x/sockets/ab12ab12ab12ab12/blood_communicator/rpc_bin.sock"
+}
+
+test "what was written comes back when it cannot be sent, and looking again is not reported" {
+    let say = Ask.Say(comm_client.messages.MessageSendReq { contact_sid: "", conversation_sid: "c", text: "hello", reply_to_sid: .None })
+    assert !say.only_looks() && say.failed("away") is .NotSaid { why, .. } && why == "away"
+    assert Ask.ContactSave { form: 7, contact: comm_client.contacts.Contact { display_name: "A", trust: .Unknown }, groups: [] }.failed("away") is .Trouble { compose, .. } && compose == 7
+    assert Ask.Chats.only_looks() && !Ask.Erase(["k"]).only_looks()
 }
