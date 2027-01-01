@@ -89,6 +89,8 @@ hmail            # Hero-to-Hero threaded mail
 hcal             # calendar and invitations
 ```
 
+Each window opens the other three, with what waits in them, from the row of icons at the lower left. All four take `--hero NAME` for the data of another Hero (a strip above says whose it is), `--light`, `--dark` and `--accent #RRGGBB`. `hchat --chat SID` opens one chat.
+
 ### 2. Connect with Another Person's Hero
 
 Before two Heroes can exchange messages, both routers must know each other (Chapter 6) and both people must accept each other in **People**:

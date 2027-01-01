@@ -24,7 +24,7 @@ pub fn State.draw(s: State, mut v: ui.View<Msg>) {
     let t = s.t
     let back = v.style(ui.Style { bg: .Some(hero.ink(t.background_secondary())) })
     v.stack("root", ui.Box { h: .Fill, style: back }) { mut v =>
-        v.row("all", ui.Box { h: .Fill }) { mut v =>
+        v.row("all", ui.Box { h: .Fill, pad: ui.Insets { top: s.start.top() } }) { mut v =>
             s.side(mut v)
             v.col("main", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { top: 12.0, right: EDGE, bottom: 12.0 } }) { mut v =>
                 s.top(mut v)
@@ -40,6 +40,8 @@ pub fn State.draw(s: State, mut v: ui.View<Msg>) {
         if s.snack is .Some(sn) { s.snack_line(mut v, sn) }
         if s.label_menu { s.label_list(mut v) }
         if s.label_new { s.label_form(mut v) }
+        link.hero_strip(mut v, s.start, .Mail, s.people.name, t)
+        v.key(.F { n: 11u8 }, ui.Mods {}, .Full)
         link.people_panel(mut v, s.people, t) { move m => .People(move m) }
         s.keys(mut v)
     }
@@ -80,7 +82,7 @@ priv fn State.keys(s: State, mut v: ui.View<Msg>) {
 /// The bar on the left: write, the boxes and the labels.
 priv fn State.side(s: State, mut v: ui.View<Msg>) {
     let t = s.t
-    let top_pad: f32 = if std.os.target() is .MacOs { 40.0 } else { 14.0 }
+    let top_pad: f32 = if std.os.target() is .MacOs && !s.start.is_far() { 40.0 } else { 14.0 }
     v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 2.0, pad: ui.Insets { top: top_pad, left: 12.0, right: 12.0, bottom: 12.0 } }) { mut v =>
         v.row("name", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 8.0, bottom: 12.0 } }) { mut v =>
             hero.hero_icon(mut v, "logo", .Mail, 24.0, t.danger, "")
@@ -108,6 +110,7 @@ priv fn State.side(s: State, mut v: ui.View<Msg>) {
                 s.side_line(mut v, "label", i, l.name, .Tag, color_of(l.color, t), n, s.asked.box == .Label && s.asked.label_sid == sid, .Go { box: .Label, label: sid.clone() })
             }
         }
+        link.parts_bar(mut v, .Mail, s.totals, t) { part => .Part(part) }
         s.side_line(mut v, "own", 0, "People", .Users, t.foreground, s.people.requests.len().to_u32(), false, .People(.Open))
         s.side_line(mut v, "own", 1, if t.is_dark() { "Light" } else { "Dark" }, .SunMoon, t.foreground, 0, false, .Dark)
     }
@@ -234,9 +237,9 @@ priv fn State.list(s: State, mut v: ui.View<Msg>) {
 
 /// `Ann, me (3)`; of what we sent `To: Bob`.
 priv fn who_of(s: State, l: comm_client.mail.MailLine) -> str {
-    let names = std.text.join([if n.len() == 0 { "me" } else if l.who.len() > 1 { n[0..n.find(" ") ?? n.len()].clone() } else { n.clone() } for n in l.who], ", ")
+    let names = std.text.join([if n.len() == 0 { "me" } else if link.is_key(n) { link.called("", n, true) } else if l.who.len() > 1 { n[0..n.find(" ") ?? n.len()].clone() } else { n.clone() } for n in l.who], ", ")
     let only_us = l.who.all({ n => n.len() == 0 })
-    let text = if only_us { if l.to.len() > 0 { "To: ${std.text.join(l.to, ", ")}" } else { "To: nobody yet" } } else { names }
+    let text = if only_us { if l.to.len() > 0 { "To: ${std.text.join([if link.is_key(n) { link.called("", n, true) } else { n.clone() } for n in l.to], ", ")}" } else { "To: nobody yet" } } else { names }
     if l.count > 1 { "$text ${l.count}" } else { text }
 }
 
@@ -332,14 +335,15 @@ priv fn State.mail_card(s: State, mut v: ui.View<Msg>, i: u64, m: comm_client.ma
     let t = s.t
     let sid = (m.sid ?? "").clone()
     let open = s.unfolded.contains(sid)
-    let name = if m.mine { if s.people.name.len() > 0 { s.people.name.clone() } else { "me" } } else { m.author.name.clone() }
+    let name = if m.mine { if s.people.name.len() > 0 { s.people.name.clone() } else { "me" } } else { link.called(m.author.name, m.author.router_key, false) }
     let (body, quote) = split_quote(m.text)
     v.col_at("mail", i, ui.Box { pad: ui.Insets { top: 10.0, bottom: 10.0 }, gap: 8.0 }) { mut v =>
         v.row("head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             hero.avatar(mut v, "face", name, t, hero.Avatar { size: 40.0, color: link.color_of(name) })
             v.col("who", ui.Box { gap: 1.0 }) { mut v =>
-                hero.text(mut v, "name", name, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD })
                 let room = v.width() - SIDE - 420.0
+                let shown = link.fit(mut v, name, plain(14.0, ui.FACE_SEMIBOLD), std.f32.max(room, 200.0))
+                hero.text(mut v, "name", shown, t, hero.Text { size: 14.0, face: ui.FACE_SEMIBOLD })
                 let font = plain(12.0, ui.FACE_REGULAR)
                 let below = link.fit(mut v, if open { "to ${s.everybody(m)}" } else { body.clone() }, font, room)
                 hero.text(mut v, "below", below, t, hero.Text { size: 12.0, muted: true })
@@ -375,7 +379,7 @@ priv fn State.everybody(s: State, m: comm_client.mail.Mail) -> str {
     if m.bcc.len() > 0 { out.push(", bcc ${names(m.bcc, me, address)}") }
     out
 }
-priv fn names(list: Vec<comm_client.mail.Party>, me: str, address: str) -> str { std.text.join([if is_us(p, me, address) { "me" } else { p.name.clone() } for p in list], ", ") }
+priv fn names(list: Vec<comm_client.mail.Party>, me: str, address: str) -> str { std.text.join([if is_us(p, me, address) { "me" } else { link.called(p.name, p.router_key, true) } for p in list], ", ") }
 
 /// How far a mail of ours came, over all it went to.
 pub fn delivered(m: comm_client.mail.Mail) -> (str, hero.core.Color) {
@@ -440,7 +444,7 @@ priv fn State.to_line(s: State, mut v: ui.View<Msg>, d: Draft, field: u64, key: 
             let style = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(hero.ink(t.divider(false))) })
             v.row_at("party", i, ui.Box { w: .Hug, h: .Fixed(26.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 10.0, right: 4.0 }, style }) { mut v =>
                 let font = plain(13.0, ui.FACE_REGULAR)
-                let name = link.fit(mut v, if p.name.len() > 0 || p.router_key.len() < 8 { p.name.clone() } else { "Hero ${p.router_key[0..8]}" }, font, 130.0)
+                let name = link.fit(mut v, link.called(p.name, p.router_key, true), font, 130.0)
                 hero.text(mut v, "name", name, t, hero.Text { size: 13.0 })
                 v.row("off", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v => hero.hero_icon(mut v, "x", .X, 12.0, t.muted, "") }
                 v.describe(0, "Take $name out")
@@ -456,7 +460,17 @@ priv fn State.to_line(s: State, mut v: ui.View<Msg>, d: Draft, field: u64, key: 
         let found = s.people.matching(d.typed[field])
         let style = v.style(ui.Style { bg: .Some(hero.ink(t.surface_secondary)), radius: 10.0 })
         v.col_at("found", field, ui.Box { style, pad: ui.Insets.all(4.0) }) { mut v =>
-            if found.len() == 0 { v.row("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => hero.text(mut v, "text", if d.typed[field].contains("@") { "Press Enter for this address: it goes over your Gmail account" } else { "No contact with this name" }, t, hero.Text { size: 13.0, muted: true }) } }
+            let typed = std.text.lower(std.text.trim(d.typed[field]))
+            if link.is_key(typed) {
+                let known = s.people.contacts.find({ c => c.router_key == typed })
+                v.row("key", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.all(4.0) }) { mut v =>
+                    if known is .Some(c) { hero.text(mut v, "who", "This is the key of ${c.display_name}", t, hero.Text { size: 13.0 }) } else {
+                        link.soft_field(mut v, "name", "What they are called", d.key_name, .Fixed(240.0), false, t) { move x => .ToName(move x) }
+                        v.on_key(.Enter, ui.Mods {}, .ToEnter(field))
+                    }
+                    hero.button(mut v, "add", "Add this Hero", t, hero.Button { size: .Sm, variant: .Secondary }, .ToEnter(field))
+                }
+            } else if found.len() == 0 { v.row("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => hero.text(mut v, "text", if d.typed[field].contains("@") { "Press Enter for this address: it goes over your Gmail account" } else { "No contact with this name" }, t, hero.Text { size: 13.0, muted: true }) } }
             for i in 0..found.len() {
                 if i == 5 { break }
                 let c = found[i].clone()
@@ -494,7 +508,7 @@ priv fn State.snack_line(s: State, mut v: ui.View<Msg>, sn: Snack) {
 
 priv fn State.label_list(s: State, mut v: ui.View<Msg>) {
     let t = s.t
-    hero.popover(mut v, "label_menu", t, hero.Popover { anchor: ui.Rect.new(SIDE + 150.0, 68.0, 36.0, 40.0), width: 230.0, height: 60.0 + 36.0 * s.labels.len().to_f32(), padding: 8.0 }, .LabelMenu) { mut v =>
+    hero.popover(mut v, "label_menu", t, hero.Popover { anchor: ui.Rect.new(SIDE + 150.0, 68.0 + s.start.top(), 36.0, 40.0), width: 230.0, height: 60.0 + 36.0 * s.labels.len().to_f32(), padding: 8.0 }, .LabelMenu) { mut v =>
         for i in 0..s.labels.len() {
             let l = s.labels[i].clone()
             v.row_at("one", i, ui.Box { h: .Fixed(34.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.background_tertiary())) }) }) { mut v =>

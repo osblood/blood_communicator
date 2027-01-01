@@ -16,7 +16,7 @@ priv fn tool(mut v: ui.View<Msg>, key: str, name: str, icon: hero.theme.IconName
 pub fn State.draw(s: State, mut v: ui.View<Msg>) {
     let t = s.t
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)) }) }) { mut v =>
-        v.row("all", ui.Box { h: .Fill }) { mut v =>
+        v.row("all", ui.Box { h: .Fill, pad: ui.Insets { top: s.start.top() } }) { mut v =>
             s.left(mut v)
             v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.divider(false))) }) })
             // The colors of the paper behind the messages.
@@ -36,6 +36,8 @@ pub fn State.draw(s: State, mut v: ui.View<Msg>) {
         if s.members { s.member_panel(mut v) }
         if s.group { s.group_form(mut v) }
         if s.trouble.len() > 0 { hero.toast_region(mut v, "trouble", [hero.Toast { key: "trouble", title: s.trouble.clone(), color: .Danger }], t) { _k => .TroubleOff } }
+        link.hero_strip(mut v, s.start, .Chat, s.people.name, t)
+        v.key(.F { n: 11u8 }, ui.Mods {}, .Full)
         link.people_panel(mut v, s.people, t) { move m => .People(move m) }
         if !s.people.open && !s.group && !s.members { v.key(.Escape, ui.Mods {}, .Leave) }
     }
@@ -45,7 +47,7 @@ pub fn State.draw(s: State, mut v: ui.View<Msg>) {
 priv fn State.left(s: State, mut v: ui.View<Msg>) {
     let t = s.t
     v.col("left", ui.Box { w: .Fixed(LEFT), h: .Fill }) { mut v =>
-        if std.os.target() is .MacOs { v.spacer("lights", .Fill, .Fixed(28.0)) }
+        if std.os.target() is .MacOs && !s.start.is_far() { v.spacer("lights", .Fill, .Fixed(28.0)) }
         v.row("top", ui.Box { h: .Fixed(56.0), align: .Center, gap: 4.0, pad: ui.Insets { left: 10.0, right: 8.0 } }) { mut v =>
             let asking = s.people.requests.len()
             hero.button(mut v, "people", if asking > 0 { "People: $asking ask to be let in" } else { "People" }, t, hero.Button { variant: if asking > 0 { .Primary } else { .Ghost }, size: .Sm, icon: .Some(.Users), icon_only: true }, .People(.Open))
@@ -90,9 +92,13 @@ priv fn State.left(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
+        v.row("others", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0 } }) { mut v => link.parts_bar(mut v, .Chat, s.totals, t) { part => .Part(part) } }
         v.row("foot", ui.Box { h: .Fixed(44.0), align: .Center, gap: 8.0, pad: ui.Insets { left: 14.0, right: 8.0 } }) { mut v =>
-            hero.text(mut v, "me", if s.people.name.len() > 0 { s.people.name.clone() } else { "No name yet" }, t, hero.Text { size: 13.0, muted: true })
+            let me = link.fit(mut v, if s.people.name.len() > 0 { s.people.name.clone() } else { "No name yet" }, plain(13.0, ui.FACE_REGULAR), 130.0)
+            hero.text(mut v, "me", me, t, hero.Text { size: 13.0, muted: true })
             v.spacer("space", .Fill, .Hug)
+            if s.loaded { hero.text(mut v, "many", if s.chats.len() == 1 { "1 chat" } else { "${s.chats.len()} chats" }, t, hero.Text { size: 12.0, muted: true }) }
+            hero.button(mut v, "quiet", if s.quiet { "They do not see that you read. Press to tell them again" } else { "They see that you read. Press to read without telling" }, t, hero.Button { variant: if s.quiet { .Primary } else { .Ghost }, size: .Sm, icon: .Some(if s.quiet { hero.theme.IconName.EyeOff } else { hero.theme.IconName.Eye }), icon_only: true }, .Quiet)
             tool(mut v, "dark", if t.is_dark() { "Light" } else { "Dark" }, .SunMoon, t, .Dark)
         }
     }
@@ -167,6 +173,7 @@ priv fn State.head(s: State, mut v: ui.View<Msg>, c: comm_client.messages.Conver
             hero.text(mut v, "below", below, t, hero.Text { size: 12.0, muted: true })
         }
         v.spacer("space", .Fill, .Hug)
+        if s.quiet && c.unread > 0 { hero.button(mut v, "read", "Mark as read", t, hero.Button { variant: .Secondary, size: .Sm, icon: .Some(.CheckCheck) }, .Read) }
         tool(mut v, "menu", "More", .EllipsisVertical, t, .Menu)
     }
 }
@@ -312,7 +319,7 @@ priv fn State.chat_menu(s: State, mut v: ui.View<Msg>) {
     let t = s.t
     let .Some(c) = s.chat() else { return }
     let group = c.group_key.len() > 0
-    hero.popover(mut v, "menu", t, hero.Popover { anchor: ui.Rect.new(v.width() - 50.0, 12.0, 36.0, 36.0), placement: .BottomEnd, width: 220.0, height: if group { 226.0 } else { 136.0 }, padding: 8.0 }, .Menu) { mut v =>
+    hero.popover(mut v, "menu", t, hero.Popover { anchor: ui.Rect.new(v.width() - 50.0, 12.0 + s.start.top(), 36.0, 36.0), placement: .BottomEnd, width: 220.0, height: if group { 226.0 } else { 136.0 }, padding: 8.0 }, .Menu) { mut v =>
         let spec = hero.Button { variant: .Ghost, size: .Sm, full_width: true }
         hero.button(mut v, "pin", if c.pinned { "Unpin" } else { "Pin" }, t, hero.Button { icon: .Some(.Pin), ..spec }, .Pin)
         hero.button(mut v, "mute", if c.muted { "Unmute" } else { "Mute" }, t, hero.Button { icon: .Some(if c.muted { hero.theme.IconName.Bell } else { hero.theme.IconName.BellOff }), ..spec }, .Mute)

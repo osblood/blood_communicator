@@ -15,7 +15,7 @@ pub fn State.draw(s: State, mut v: ui.View<Msg>) {
     let t = s.t
     let back = v.style(ui.Style { bg: .Some(hero.ink(t.background_secondary())) })
     v.stack("root", ui.Box { h: .Fill, style: back }) { mut v =>
-        v.row("all", ui.Box { h: .Fill }) { mut v =>
+        v.row("all", ui.Box { h: .Fill, pad: ui.Insets { top: s.start.top() } }) { mut v =>
             s.side(mut v)
             v.col("main", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { top: 12.0, right: EDGE, bottom: 12.0 } }) { mut v =>
                 v.row("top", ui.Box { h: .Fixed(44.0), gap: 12.0, align: .Center }) { mut v =>
@@ -33,6 +33,8 @@ pub fn State.draw(s: State, mut v: ui.View<Msg>) {
         if s.label_menu { s.label_list(mut v) }
         if s.form is .Some(f) { s.sheet(mut v, f) }
         if s.label_form is .Some(f) { s.label_sheet(mut v, f) }
+        link.hero_strip(mut v, s.start, .Contacts, s.people.name, t)
+        v.key(.F { n: 11u8 }, ui.Mods {}, .Full)
         link.people_panel(mut v, s.people, t) { move m => .People(move m) }
         if s.snack is .Some(sn) { link.snack_line(mut v, sn.text, sn.back.is_some(), t, .Undo, .SnackEnd) }
         s.keys(mut v)
@@ -50,7 +52,7 @@ priv fn State.keys(s: State, mut v: ui.View<Msg>) {
 
 priv fn State.side(s: State, mut v: ui.View<Msg>) {
     let t = s.t
-    let top_pad: f32 = if std.os.target() is .MacOs { 40.0 } else { 14.0 }
+    let top_pad: f32 = if std.os.target() is .MacOs && !s.start.is_far() { 40.0 } else { 14.0 }
     v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 2.0, pad: ui.Insets { top: top_pad, left: 12.0, right: 12.0, bottom: 12.0 } }) { mut v =>
         v.row("name", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 8.0, bottom: 12.0 } }) { mut v =>
             hero.hero_icon(mut v, "logo", .CircleUser, 24.0, t.accent, "")
@@ -67,6 +69,7 @@ priv fn State.side(s: State, mut v: ui.View<Msg>) {
         v.scroll("labels_all", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
             for i in 0..s.labels.len() { let sid = (s.labels[i].sid ?? "").clone(); link.side_line(mut v, "label", i, s.labels[i].name, link.Line { icon: .Tag, tint: t.muted, count: s.size(.Label, sid), on: s.shelf == .Label && s.label == sid && s.search.len() == 0 }, t, .Go { shelf: .Label, label: sid.clone() }) }
         }
+        link.parts_bar(mut v, .Contacts, s.totals, t) { part => .Part(part) }
         link.side_line(mut v, "own", 0, "People on a Hero", link.Line { icon: .Users, tint: t.foreground, count: s.people.requests.len() }, t, .People(.Open))
         link.side_line(mut v, "own", 1, if t.is_dark() { "Light" } else { "Dark" }, link.Line { icon: .SunMoon, tint: t.foreground }, t, .Dark)
     }
@@ -97,6 +100,7 @@ priv fn State.list(s: State, mut v: ui.View<Msg>) {
             hero.text(mut v, "title", title, t, hero.Text { size: 22.0 })
             if s.all.is_some() { hero.text(mut v, "count", "(${all.len()})", t, hero.Text { size: 14.0, muted: true }) }
             v.spacer("space", .Fill, .Hug)
+            if s.search.len() > 0 { v.row("starred", ui.Box { w: .Hug, pad: ui.Insets { right: 8.0 } }) { mut v => hero.checkbox(mut v, "only", "Only with a star", s.only_starred, t, hero.Choice { size: .Sm }, .OnlyStarred) } }
             if s.shelf == .Label && s.search.len() == 0 { link.tool(mut v, "edit", "Change this label", .Pencil, t, .LabelEdit(s.label.clone())) }
         }
     }
@@ -224,12 +228,20 @@ priv fn State.page(s: State, mut v: ui.View<Msg>, c: comm_client.contacts.Contac
                 if c.router_key.len() == 0 { hero.text(mut v, "none", "They are not on a Hero, or their key is not known. With the key of their Hero you can mail, chat and invite them.", t, hero.Text { size: 13.0, muted: true, width: .Fill, line_height: 19.0 }) } else {
                     let (word, color, icon): (str, hero.core.Color, hero.theme.IconName) = match c.trust { .Allowed => ("May write and invite", .Success, .ShieldCheck), .Blocked => ("Blocked", .Danger, .Ban), .Unknown => ("Not let in", .Default, .Shield) }
                     v.row("trust", ui.Box {}) { mut v => hero.chip(mut v, "chip", word, t, hero.Chip { color, icon: .Some(icon) }) }
-                    hero.text(mut v, "key", "Key ${c.router_key[0..16]}…", t, hero.Text { size: 12.0, muted: true })
+                    // In two halves: no space in it where a line could end.
+                    v.col("key", ui.Box { gap: 2.0 }) { mut v =>
+                        hero.text(mut v, "word", "Key", t, hero.Text { size: 12.0, face: ui.FACE_MEDIUM, muted: true })
+                        let half = c.router_key.len() / 2
+                        hero.text(mut v, "one", c.router_key[0..half].clone(), t, hero.Text { size: 12.0, muted: true })
+                        hero.text(mut v, "two", c.router_key[half..c.router_key.len()].clone(), t, hero.Text { size: 12.0, muted: true })
+                    }
+                    v.describe(ui.READ_ONLY, "Key ${c.router_key}")
                     if !c.trashed {
+                        v.row("write", ui.Box {}) { mut v => hero.button(mut v, "message", "Message", t, hero.Button { size: .Sm, icon: .Some(.MessageSquare) }, .Write(sid.clone())) }
                         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-                            hero.button(mut v, "ask", if c.trust == .Allowed { "Ask again" } else { "Ask to connect" }, t, hero.Button { size: .Sm, variant: if c.trust == .Allowed { .Tertiary } else { .Primary } }, .Ask(sid.clone()))
-                            if c.trust == .Allowed { hero.button(mut v, "block", "Block", t, hero.Button { size: .Sm, variant: .Tertiary }, .Trust { sid: sid.clone(), on: false }) }
-                            if c.trust == .Blocked { hero.button(mut v, "allow", "Let in", t, hero.Button { size: .Sm, variant: .Tertiary }, .Trust { sid: sid.clone(), on: true }) }
+                            hero.button(mut v, "ask", if c.trust == .Allowed { "Ask again" } else { "Ask to connect" }, t, hero.Button { size: .Sm, variant: .Tertiary }, .Ask(sid.clone()))
+                            if c.trust != .Blocked { hero.button(mut v, "block", "Block", t, hero.Button { size: .Sm, variant: .Tertiary }, .Trust { sid: sid.clone(), on: false }) }
+                            if c.trust != .Allowed { hero.button(mut v, "allow", "Let in", t, hero.Button { size: .Sm, variant: .Tertiary }, .Trust { sid: sid.clone(), on: true }) }
                         }
                     }
                 }
@@ -263,6 +275,7 @@ priv fn State.sheet(s: State, mut v: ui.View<Msg>, f: Form) {
             line(mut v, "place", .MapPin, t) { mut v => text(mut v, f, "city", "City", .City, t); text(mut v, f, "country", "Country", .Country, t) }
             line(mut v, "birthday", .Gift, t) { mut v => text(mut v, f, "day", "Birthday, as 1990-12-31", .Birthday, t) }
             line(mut v, "key", .Shield, t) { mut v => text(mut v, f, "hero", "The key of their Hero (64 characters)", .Key, t) }
+            if f.is_new() { line(mut v, "trust", .ShieldCheck, t) { mut v => hero.checkbox(mut v, "let_in", "Let them in at once: they may write and invite", f.let_in, t, hero.Choice { size: .Sm }, .FormLetIn) } }
             if s.labels.len() > 0 {
                 line(mut v, "labels", .Tag, t) { mut v =>
                     v.col("all", ui.Box { gap: 6.0 }) { mut v =>
@@ -308,7 +321,7 @@ priv fn ways(mut v: ui.View<Msg>, key: str, phone: bool, all: Vec<Way>, t: hero.
 /// The labels, for what is picked or open.
 priv fn State.label_list(s: State, mut v: ui.View<Msg>) {
     let t = s.t
-    let at = if s.open.len() > 0 { ui.Rect.new(v.width() - 270.0, 76.0, 36.0, 36.0) } else { ui.Rect.new(SIDE + 130.0, 78.0, 36.0, 36.0) }
+    let at = if s.open.len() > 0 { ui.Rect.new(v.width() - 270.0, 76.0 + s.start.top(), 36.0, 36.0) } else { ui.Rect.new(SIDE + 130.0, 78.0 + s.start.top(), 36.0, 36.0) }
     hero.popover(mut v, "label_menu", t, hero.Popover { anchor: at, width: 230.0, height: 60.0 + 36.0 * s.labels.len().to_f32(), padding: 8.0 }, .LabelMenu) { mut v =>
         for i in 0..s.labels.len() {
             let g = s.labels[i].clone()

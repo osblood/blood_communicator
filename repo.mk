@@ -33,15 +33,18 @@ install-windows: windows ## Build them and put them in ~/hero/bin
 # `make install` is the server and the windows.
 install: install-windows
 
+# On Linux a window is built in a copy of the sources, on a Mac here.
+WINDOW_TREE = $$([ "$$(uname)" = Darwin ] && echo . || echo target/window-$$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood))
+
 test-ui-harness: ## Run hostless UI harness & effect tests across ui/link, hmail, hchat, hcal, hcontacts
 	@../blood_lib/scripts/build_window.py mail_app.main target/hmail
-	@cd target/window-$$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood) && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "mail_app." -k "CommIo" -k "snack stays" -k "times are short" -k "a quote is what" -k "the bar at the bottom"
+	@cd $(WINDOW_TREE) && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "mail_app." -k "link." -k "CommIo" -k "snack stays" -k "times are short" -k "a quote is what" -k "the bar at the bottom"
 	@../blood_lib/scripts/build_window.py chat_app.main target/hchat
-	@cd target/window-$$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood) && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "chat_app." -k "CommIo"
+	@cd $(WINDOW_TREE) && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "chat_app." -k "CommIo"
 	@../blood_lib/scripts/build_window.py calendar_app.main target/hcal
-	@cd target/window-$$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood) && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "calendar_app." -k "CommIo"
+	@cd $(WINDOW_TREE) && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "calendar_app." -k "CommIo"
 	@../blood_lib/scripts/build_window.py contacts_app.main target/hcontacts
-	@cd target/window-$$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood) && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "contacts_app." -k "CommIo"
+	@cd $(WINDOW_TREE) && BLOOD_CC="$(BLOOD_CC)" $(BLOOD) test --guard -k "contacts_app." -k "CommIo"
 
 ui-qa: windows ## Capture light and dark Communicator QA PNGs and loading strips and validate each PNG
 	@mkdir -p target/snaps
@@ -69,6 +72,8 @@ ui-qa: windows ## Capture light and dark Communicator QA PNGs and loading strips
 
 test-windows: windows ## hcal, hcontacts and hchat are used, against the service that runs here (PICTURES=folder)
 	@ui_test/test_hcal.py $(PICTURES) & a=$$!; ui_test/test_hchat.py $(PICTURES) & c=$$!; ui_test/test_hcontacts.py $(PICTURES); b=$$?; wait $$a && wait $$c && exit $$b
+	@ui_test/test_links.py $(PICTURES)
+	@ui_test/test_happ.py $(PICTURES)
 
 test-two-heroes: windows ## Two people on two Heroes use hmail and hchat: this account, and root of this machine
 	@ui_test/two_heroes.py $(PICTURES)

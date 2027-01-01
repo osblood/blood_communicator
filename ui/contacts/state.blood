@@ -24,6 +24,9 @@ pub enum Msg {
     LabelPut { sid: str }
     Trust { sid: str, on: bool }
     Ask { sid: str }
+    /// To the chat with them.
+    Write { sid: str }
+    OnlyStarred
     // the form
     New
     Edit { sid: str }
@@ -36,6 +39,7 @@ pub enum Msg {
     Less { phone: bool, at: u64 }
     Notes { change: ui.FieldChange }
     FormLabel { sid: str }
+    FormLetIn
     Save
     // labels
     LabelNew
@@ -47,6 +51,9 @@ pub enum Msg {
     Undo
     SnackEnd
     People { msg: link.PeopleMsg }
+    /// To another of the four programs.
+    Part { part: link.Part }
+    Full
     Dark
 }
 
@@ -64,6 +71,8 @@ pub struct Form {
     pub phones: Vec<Way>
     pub notes: hero.TextAreaState
     pub labels: Vec<str>
+    /// A new one may write and invite at once, without being asked.
+    pub let_in: bool = false
     pub error: str = ""
     pub saving: bool = false
 }
@@ -81,12 +90,16 @@ pub struct State {
     pub online: bool = false
     pub why: str = ""
     pub people: link.People = link.People {}
+    pub start: link.Start = link.Start {}
+    pub totals: link.Totals = link.Totals {}
     /// Also those in the trash. Nothing: it was not answered yet.
     pub all: Option<Vec<comm_client.contacts.Contact>> = .None
     pub labels: Vec<comm_client.contacts.Group> = []
     pub shelf: Shelf = .All
     pub label: str = ""
     pub search: str = ""
+    /// A search goes only over those with a star.
+    pub only_starred: bool = false
     pub picked: Vec<str> = []
     pub open: str = ""
     pub label_menu: bool = false
@@ -96,6 +109,8 @@ pub struct State {
     pub snack: Option<link.Snack<Vec<str>>> = .None
     pub count: u64 = 0
     pub asks: Vec<link.Ask> = []
+    /// The windows to open.
+    pub goes: Vec<link.Go> = []
 }
 
 pub fn State.new(dark: bool) -> State { State { t: if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() } } }
@@ -132,7 +147,7 @@ pub fn State.listed(s: State) -> Vec<comm_client.contacts.Contact> {
     let all = s.all.clone() ?? []
     for c in all {
         if words.len() == 0 { if s.is_on(c, s.shelf, s.label) { out.push(c.clone()) }; continue }
-        if c.trashed { continue }
+        if c.trashed || (s.only_starred && !c.is_favorite) { continue }
         let text = "${c.display_name} ${c.org} ${c.title} ${c.city} ${c.ledger_name} ${c.notes}"
         for e in c.emails { text.push(" ${e.value}") }
         // A number is found with and without the spaces in it.
@@ -153,7 +168,7 @@ pub fn State.has_label(s: State, sid: str) -> bool {
     s.labels.any({ g => (g.sid ?? "") == sid && all.all({ c => g.member_sids.contains(c) }) })
 }
 
-fn State.refresh(mut s: State) { s.asks.push(.Book); s.asks.push(.People) }
+fn State.refresh(mut s: State) { s.asks.push(.Book); s.asks.push(.People); s.asks.push(.Totals) }
 fn State.next(mut s: State) -> u64 { s.count += 1; s.count }
 fn State.say(mut s: State, text: str, back: Vec<str>) { s.snack = .Some(link.Snack<Vec<str>> { text: text.clone(), back: if back.len() > 0 { .Some(back.clone()) } else { .None } }) }
 
@@ -174,6 +189,7 @@ pub fn State.take(mut s: State, got: link.Got) {
         .Changed => s.refresh(),
         .Clock { now, offset } => s.now = link.Now { secs: now, offset },
         .People { profile, contacts, requests } => s.people.take(profile, contacts, requests),
+        .Totals(all) => s.totals = all,
         .Book { contacts, groups } => {
             s.all = .Some(contacts.clone())
             s.labels = groups.clone()
@@ -181,6 +197,8 @@ pub fn State.take(mut s: State, got: link.Got) {
             s.picked = [p.clone() for p in s.picked if s.contact(p).is_some()]
             if s.open.len() > 0 && s.contact(s.open) is .None { s.open = "" }
         },
+        // Only `Write` asks for one: it exists now, and hchat shows it.
+        .Chat(c) => s.goes.push(link.Go { part: .Chat, chat: (c.sid ?? "").clone() }),
         .ContactSaved { form, sid } => {
             s.asks.push(.Book)
             if s.form is .Some(f) && f.no == form { s.form = .None; s.open = sid.clone(); s.say("Contact saved", []) }
@@ -230,6 +248,7 @@ pub fn Form.made(f: Form) -> Result<comm_client.contacts.Contact, str> {
     c.birthday = f.trimmed(.Birthday)
     c.router_key = std.text.lower(f.trimmed(.Key))
     c.notes = "${f.notes.value()}"
+    if f.is_new() && f.let_in { c.trust = .Allowed }
     c.emails = [comm_client.contacts.EmailAddress { label: std.text.trim(w.kind).clone(), value: std.text.trim(w.value).clone() } for w in f.emails if std.text.trim(w.value).len() > 0]
     c.phones = [comm_client.contacts.PhoneNumber { label: std.text.trim(w.kind).clone(), value: std.text.trim(w.value).clone() } for w in f.phones if std.text.trim(w.value).len() > 0]
     if c.first_name.len() + c.last_name.len() + c.emails.len() + c.ledger_name.len() == 0 { return .Err("Give a name or an email address") }
@@ -261,7 +280,7 @@ fn State.leave(mut s: State, all: Vec<str>) {
 
 pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
-        .Go { shelf, label } => { s.shelf = shelf; s.label = label.clone(); s.search = ""; s.picked = []; s.open = ""; s.label_menu = false },
+        .Go { shelf, label } => { s.shelf = shelf; s.label = label.clone(); s.search = ""; s.only_starred = false; s.picked = []; s.open = ""; s.label_menu = false },
         .Search(text) => { s.search = text.clone(); s.open = ""; s.picked = [] },
         .Pick(sid) => if s.picked.contains(sid) { s.picked = [p.clone() for p in s.picked if p != sid] } else { s.picked.push(sid.clone()) },
         .PickAll => { let all: Vec<str> = [(c.sid ?? "").clone() for c in s.listed()]; s.picked = if s.picked.len() == 0 { all } else { [] } },
@@ -284,6 +303,8 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.asks.push(.PersonAdd(comm_client.people.PersonAskReq { router_key: c.router_key.clone(), user_key: c.user_key.clone(), name: c.display_name.clone(), note: "" }))
             s.say("Asked. They can write to you, and you to them when they accept", [])
         },
+        .Write(sid) => s.asks.push(.ChatOpen(sid.clone())),
+        .OnlyStarred => { s.only_starred = !s.only_starred; s.picked = [] },
         .New => { s.open_form(comm_client.contacts.Contact { trust: .Unknown }); cmds.focus(first_field()) },
         .Edit(sid) => if s.contact(sid) is .Some(c) { s.open_form(c); cmds.focus(first_field()) },
         .FormClose => s.form = .None,
@@ -294,6 +315,7 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Less { phone, at } => s.writes { mut f => if phone { f.phones = [f.phones[i].clone() for i in 0..f.phones.len() if i != at] } else { f.emails = [f.emails[i].clone() for i in 0..f.emails.len() if i != at] } },
         .Notes(change) => s.writes { mut f => let _ = f.notes.apply(change) },
         .FormLabel(sid) => s.writes { mut f => if f.labels.contains(sid) { f.labels = [l.clone() for l in f.labels if l != sid] } else { f.labels.push(sid.clone()) } },
+        .FormLetIn => s.writes { mut f => f.let_in = !f.let_in },
         .Save => s.save(),
         .LabelNew => { s.label_menu = false; s.label_form = .Some(LabelForm { group: comm_client.contacts.Group { name: "" } }); cmds.focus(label_field()) },
         .LabelEdit(sid) => if s.labels.find({ g => (g.sid ?? "") == sid }) is .Some(g) { s.label_form = .Some(LabelForm { group: g.clone() }) },
@@ -317,7 +339,9 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Undo => { if s.snack is .Some(sn) && sn.back is .Some(b) { s.asks.push(.ContactTrash { sids: b.clone(), on: false }) }; s.snack = .None },
         .SnackEnd => s.snack = .None,
         .People(m) => if s.people.on(m) is .Some(ask) { s.asks.push(ask) },
-        .Dark => s.t = if s.t.is_dark() { hero.theme.Theme.light() } else { hero.theme.Theme.dark() },
+        .Part(part) => s.goes.push(link.Go { part }),
+        .Full => cmds.fullscreen(),
+        .Dark => s.t = s.start.theme(!s.t.is_dark()),
     }
 }
 
@@ -331,6 +355,14 @@ test "a search finds words anywhere, and a phone number without its spaces" {
     assert s.size(.Starred, "") == 1 && s.size(.Label, "g") == 1 && s.size(.Trash, "") == 1
     s.search = "lake ann"
     assert s.listed().len() == 1
+    s.search = "a"
+    assert s.listed().len() == 1
+    s.search = "b"
+    s.only_starred = true
+    assert s.listed().len() == 1 && s.listed()[0].display_name == "Bob"
+    s.search = "ann"
+    assert s.listed().len() == 0
+    s.only_starred = false
     s.search = "0470"
     assert s.listed().len() == 0
     s.search = "4701234"
@@ -352,4 +384,26 @@ test "a contact needs a name or an address, and what is written must be right" {
     s.on(.Save, mut cmds)
     let ok: bool = if s.asks.len() == 1 && s.asks[0] is .ContactSave { contact, .. } { contact.first_name == "Ann" && contact.emails.len() == 1 && contact.phones.len() == 0 } else { false }
     assert ok
+}
+
+test "a new contact is let in at once only when that was chosen" {
+    let cmds = ui.Cmds.new<Msg>()
+    for yes in [false, true] {
+        let s = State.new(false)
+        s.on(.New, mut cmds)
+        s.on(.Type { field: .First, text: "Ann" }, mut cmds)
+        if yes { s.on(.FormLetIn, mut cmds) }
+        s.on(.Save, mut cmds)
+        let ok: bool = if s.asks.len() == 1 && s.asks[0] is .ContactSave { contact, .. } { contact.trust == (if yes { comm_client.contacts.ContactTrust.Allowed } else { .Unknown }) } else { false }
+        assert ok
+    }
+}
+
+test "the chat with a contact opens in hchat" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = State.new(false)
+    s.on(.Write("c1"), mut cmds)
+    assert s.asks.len() == 1 && s.asks[0] is .ChatOpen(c) && c == "c1" && s.goes.len() == 0
+    s.take(.Chat(comm_client.messages.Conversation { account_sid: "", outside_id: "", admin_key: "", last_at: rpcbin.Time { secs: 0 }, read_at: rpcbin.Time { secs: 0 }, their_read_at: rpcbin.Time { secs: 0 }, sid: .Some("0a") }))
+    assert s.goes.len() == 1 && s.goes[0].part == .Chat && s.goes[0].chat == "0a"
 }

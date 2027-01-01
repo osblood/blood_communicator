@@ -22,6 +22,7 @@ query contacts = blood_communicator.contacts.contact_search(req={query="", favor
 query thread = blood_communicator.messages.message_thread(req={conversation_sid=selected, before_sid=null, limit=100})
     when selected != ""
 query pulse = blood_communicator.outbox.change_count()
+    refresh every 4s
 
 let ppl = contacts.?value.orValue([])
 fn contact_name(sid: string) -> string = ppl.filter(c, c.?sid.orValue("") == sid).map(c, c.display_name).first().orValue("Contact")

@@ -4,6 +4,8 @@ namespace link
 
 pub enum Ask {
     Clock
+    /// What waits in all four parts.
+    Totals
     // people
     People
     PersonAdd { req: comm_client.people.PersonAskReq }
@@ -67,6 +69,7 @@ pub enum Got {
     /// What was asked cannot be. `compose`: of which mail or form that is being written, or 0.
     Trouble { text: str, compose: u64 }
     Clock { now: i64, offset: i64 }
+    Totals { all: Totals }
     People { profile: comm_client.contacts.Profile, contacts: Vec<comm_client.contacts.Contact>, requests: Vec<comm_client.contacts.ContactRequest> }
     Box { req: comm_client.mail.MailListReq, page: comm_client.mail.MailPage }
     Counts { counts: comm_client.mail.MailCounts, labels: Vec<comm_client.mail.MailLabel> }
@@ -91,25 +94,66 @@ pub const SERVICE: str = "blood_communicator"
 /// So often it looks whether something changed.
 priv const LOOK: u64 = 700000000
 
-/// Where hero_router and the server are. Read before the first task: one beside the window may not look in the environment.
-pub struct Way { router: rpcbin.Peer, path: str }
-pub fn way() -> Way needs { std.sys.Env } { Way { router: rpcbin.router(), path: rpcbin.socket_of(SERVICE) } }
+/// How long another Hero may take for one answer.
+priv const PATIENCE_MS: i64 = 20000
 
-priv fn connect(w: Way) -> rpcbin.Peer needs { std.sys.Net } fails { rpcbin.Fault } {
-    let opened = provide { rpcbin.Sessions.Remote(w.router) } { rpcbin.Sessions.session_open_local(rpcbin.LocalSession { service: SERVICE })? }
-    rpcbin.Peer { service: SERVICE, path: w.path.clone(), session: opened.rpc_session.bytes }
+/// Where hero_router and the server are. Read before the first task: one beside the window may not look in the environment.
+/// `hero`: whose communicator it is, "local" for the one here.
+pub struct Way { router: rpcbin.Peer, path: str, hero: str = "local" }
+pub fn way(hero: str) -> Way needs { std.sys.Env } {
+    let router = rpcbin.router()
+    Way { path: if hero == "local" { rpcbin.socket_of(SERVICE) } else { place_of(router.path, hero) }, router, hero: hero.clone() }
 }
 
+/// Where the router puts the communicator of another Hero, once a session for it was opened: a folder with its name, or with
+/// the first 16 digits of its key. What goes in there comes out at that Hero.
+priv fn place_of(router: str, hero: str) -> str { router.replace("/local/hero_router/", "/${if is_key(hero) { hero[0..16].clone() } else { hero.clone() }}/$SERVICE/") }
+
+priv fn is_far(w: Way) -> bool { w.hero != "local" }
+
+/// A session at the router for this Hero or another one. It refuses a Hero that it does not know.
+priv fn session(w: Way) -> Vec<u8> needs { std.sys.Net } fails { rpcbin.Fault } {
+    let ask = rpcbin.LocalSession { service: SERVICE }
+    if is_far(w) { ask.hero = .Some(w.hero.clone()); ask.clients = [rpcbin.ClientVersion { service: SERVICE, commit: rpcbin.Bin { bytes: [] } }] }
+    provide { rpcbin.Sessions.Remote(w.router) } { rpcbin.Sessions.session_open_local(ask)?.rpc_session.bytes }
+}
+
+priv fn connect(w: Way) -> rpcbin.Peer needs { std.sys.Net } fails { rpcbin.Fault } { rpcbin.Peer { service: SERVICE, path: w.path.clone(), session: session(w)? } }
+
+/// A session for another Hero is made here: only an answer says that it is there.
+priv fn opened(w: Way) -> rpcbin.Peer needs { std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    try { with_timeout(patience(w)) { let p = connect(w)?; let _ = count_of(p)?; p } } catch { std.tasks.Timeout => fail late(w), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+}
+priv fn answered(w: Way, p: rpcbin.Peer, a: Ask) -> Vec<Got> needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    try { with_timeout(patience(w)) { answers(p, a)? } } catch { std.tasks.Timeout => fail late(w), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+}
+priv fn changes(w: Way, p: rpcbin.Peer) -> u64 needs { std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    try { with_timeout(patience(w)) { count_of(p)? } } catch { std.tasks.Timeout => fail late(w), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data } }
+}
+
+/// Whether the router knows the way to this Hero. That it answers is not asked. The one here needs no way.
+pub fn reach(w: Way) -> Result<(), str> needs { std.sys.Net } {
+    if !is_far(w) { return .Ok(()) }
+    try { let _ = session(w)?; .Ok(()) } catch { rpcbin.Fault { text, .. } => .Err(text) }
+}
+
+/// The server here answers or is gone. Another Hero may be silent, and the window must still close.
+priv fn patience(w: Way) -> std.time.Duration { std.time.millis(if is_far(w) { PATIENCE_MS } else { 3600000 }) }
+priv fn late(w: Way) -> rpcbin.Fault { rpcbin.Fault { status: 8, code: -32058, text: "the Hero ${w.hero} did not answer in time" } }
+
+priv fn count_of(p: rpcbin.Peer) -> u64 needs { std.sys.Net } fails { rpcbin.Fault } { provide { comm_client.outbox.OutboxApi.Remote(p) } { comm_client.outbox.OutboxApi.change_count()? } }
+
 /// Does what is asked, until `asks` is closed.
-pub fn work(w: Way, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Got>) needs { std.sys.Net, std.sys.Clock } {
+pub fn work(w: Way, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Got>) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let look = if is_far(w) { LOOK * 3 } else { LOOK }
     let peer: Option<rpcbin.Peer> = .None
     let (seen, told, clock): (u64, bool, i64) = (0, false, 0)
     let _ = out.send(.Zone(zone_now()))
     while true {
-        let ask: Option<Ask> = match asks.recv_timeout(LOOK) { .Ok(a) => .Some(a.clone()), .Err(.Timeout) => .None, .Err(_) => return }
+        let ask: Option<Ask> = match asks.recv_timeout(look) { .Ok(a) => .Some(a.clone()), .Err(.Timeout) => .None, .Err(_) => return }
         if peer is .None {
             try {
-                peer = .Some(connect(w)?)
+                peer = .Some(opened(w)?)
                 told = false
                 seen = 0
                 let _ = out.send(.Online)
@@ -123,10 +167,10 @@ pub fn work(w: Way, asks: std.sync.Channel<Ask>, out: std.sync.Channel<Got>) nee
         if now.ns / 60000000000 != clock { clock = now.ns / 60000000000; let _ = out.send(clock_now()) }
         if ask is .Some(a) {
             let compose: u64 = match a { .DraftSave { compose, .. } | .DraftSend { compose, .. } => compose, .EventSave { form, .. } | .ContactSave { form, .. } => form, _ => 0 }
-            try { for g in answers(p, a)? { let _ = out.send(g.clone()) } } catch { rpcbin.Fault { text, .. } => { let _ = out.send(.Trouble { text, compose }) } }
+            try { for g in answered(w, p, a)? { let _ = out.send(g.clone()) } } catch { rpcbin.Fault { text, .. } => { let _ = out.send(.Trouble { text, compose }) } }
         }
         try {
-            let n = provide { comm_client.outbox.OutboxApi.Remote(p) } { comm_client.outbox.OutboxApi.change_count()? }
+            let n = changes(w, p)?
             if n != seen { seen = n; let _ = out.send(.Changed) }
         } catch { rpcbin.Fault { text, .. } => {
             peer = .None
@@ -164,11 +208,25 @@ priv fn offset_at(t: i64) -> i64 needs { std.sys.Clock } { try { std.sys.Clock.z
 priv fn answers(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net, std.sys.Clock } fails { rpcbin.Fault } {
     match ask {
         .Clock => [clock_now()],
+        .Totals => [.Totals(totals(p))],
         .People | .PersonAdd(_) | .RequestAnswer { .. } | .NameSave(_) => people(p, ask)?,
         .Chats | .ChatOpen(_) | .ChatRead(_) | .ChatErase(_) | .ChatFlags(_) | .GroupNew(_) | .GroupEdit(_) | .GroupSyncResources(_) | .GroupLeave(_) | .Talk { .. } | .Say(_) | .Edit(_) | .Unsay(_) | .Find(_) => chat(p, ask)?,
         .Agenda { .. } | .Calendars | .EventSave { .. } | .EventRemove(_) | .InviteAnswer(_) | .CalendarSave(_) | .CalendarDelete(_) => calendar(p, ask)?,
         .Book | .ContactSave { .. } | .ContactTrash { .. } | .ContactErase(_) | .ContactTrust(_) | .GroupSave(_) | .GroupDelete(_) | .GroupPut { .. } => book(p, ask)?,
         _ => mail(p, ask)?,
+    }
+}
+
+/// What is refused counts for nothing: the page itself says what is wrong.
+priv fn totals(p: rpcbin.Peer) -> Totals needs { std.sys.Net } {
+    provide { comm_client.messages.MessagesApi.Remote(p), comm_client.mail.MailApi.Remote(p), comm_client.calendar.CalendarApi.Remote(p), comm_client.contacts.ContactsApi.Remote(p) } {
+        let chat: u64 = 0
+        for c in comm_client.messages.MessagesApi.conversation_inbox() ?? [] { chat += c.unread.to_u64() }
+        Totals {
+            chat, mail: (comm_client.mail.MailApi.mail_counts() ?? comm_client.mail.MailCounts {}).inbox.to_u64(),
+            calendar: [i.sid.clone() for i in comm_client.calendar.CalendarApi.invite_box() ?? [] if i.status == .Invited].len(),
+            contacts: [r.sid.clone() for r in comm_client.contacts.ContactsApi.request_box() ?? [] if r.status == .Pending].len(),
+        }
     }
 }
 
@@ -300,4 +358,10 @@ priv fn book(p: rpcbin.Peer, ask: Ask) -> Vec<Got> needs { std.sys.Net } fails {
 priv fn group_put(group: str, contact: str, on: bool) needs { comm_client.contacts.ContactsApi } fails { rpcbin.Fault } {
     let req = comm_client.contacts.GroupMemberReq { group_sid: group.clone(), contact_sid: contact.clone() }
     let _ = if on { comm_client.contacts.ContactsApi.group_member_add(req)? } else { comm_client.contacts.ContactsApi.group_member_remove(req)? }
+}
+
+test "another Hero has a folder of its own beside ours" {
+    let (router, key) = ("/x/sockets/local/hero_router/rpc_bin.sock", "ab12".repeat(16))
+    assert place_of(router, "berlin") == "/x/sockets/berlin/blood_communicator/rpc_bin.sock"
+    assert place_of(router, key) == "/x/sockets/ab12ab12ab12ab12/blood_communicator/rpc_bin.sock"
 }

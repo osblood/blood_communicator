@@ -15,12 +15,18 @@ state ev_from: string = "09:00"
 state ev_to: string = "10:00"
 state ev_desc: string = ""
 
-let today = string(ui.now).substring(0, 10)
+# The server counts in UTC and a person lives by the clock on the wall. A whole day is one in UTC, and stays that day.
+let off = int(ui.utc_offset)
+fn local(t: int, whole: bool) -> string = string(timestamp(t + (whole ? 0 : off)))
+fn spoken(t: int, whole: bool) -> string = whole ? local(t, whole).substring(0, 10) : local(t, whole).substring(0, 16).replace("T", " ")
+
+let today = string(ui.today)
 let day = anchor != "" ? anchor : today
 let at = timestamp(day + "T00:00:00Z")
 let monday = string(at - duration(string(((at.getDayOfWeek() + 6) % 7) * 24) + "h")).substring(0, 10)
-let start_ts = int(timestamp(monday + "T00:00:00Z"))
-let end_ts = int(timestamp(monday + "T00:00:00Z") + duration("168h"))
+let week_ts = int(timestamp(monday + "T00:00:00Z"))
+let start_ts = week_ts - off
+let end_ts = start_ts + 604800
 let prev_day = string(at - duration("168h")).substring(0, 10)
 let next_day = string(at + duration("168h")).substring(0, 10)
 
@@ -30,7 +36,8 @@ query invites = blood_communicator.calendar.invite_box()
 
 let cal_list = cals.?value.orValue([])
 let default_cal = cal_list.filter(c, c.is_default).map(c, c.?sid.orValue("")).first().orValue(cal_list.map(c, c.?sid.orValue("")).first().orValue(""))
-let items = occs.?value.orValue([])
+fn occ_whole(o: any) -> bool = o.?event.?is_all_day.orValue(false) || o.?invite.?is_all_day.orValue(false)
+let items = occs.?value.orValue([]).filter(o, !occ_whole(o) || (int(o.end_time) > week_ts && int(o.start_time) < week_ts + 604800))
 let pending_invs = invites.?value.orValue([]).filter(v, !v.withdrawn && string(v.status) == "invited")
 
 fn occ_title(o: any) -> string = o.?event.hasValue() ? o.event.title : o.?invite.hasValue() ? o.invite.title : "Event"
@@ -38,12 +45,12 @@ fn occ_place(o: any) -> string = o.?event.hasValue() ? o.event.place : o.?invite
 fn occ_id(o: any) -> string = o.?event.hasValue() ? o.event.?sid.orValue("") : o.?invite.hasValue() ? o.invite.?sid.orValue("") : string(int(o.start_time))
 fn occ_is_own(o: any) -> bool = o.?event.hasValue()
 
-let cal_events = items.map(o, {id=occ_id(o), title=occ_title(o), start=string(timestamp(o.start_time)), end=string(timestamp(o.end_time)), allday=(o.?event.?is_all_day.orValue(false) || o.?invite.?is_all_day.orValue(false))})
+let cal_events = items.map(o, {id=occ_id(o), title=occ_title(o), start=local(int(o.start_time), occ_whole(o)), end=local(int(o.end_time), occ_whole(o)), allday=occ_whole(o)})
 let picked = items.filter(o, occ_id(o) == selected).first().orValue({})
 let has_picked = selected != "" && occ_id(picked) == selected
 
-let draft_start = int(timestamp((ev_date != "" ? ev_date : today) + "T" + ev_from + ":00Z"))
-let draft_end = int(timestamp((ev_date != "" ? ev_date : today) + "T" + ev_to + ":00Z"))
+let draft_start = int(timestamp((ev_date != "" ? ev_date : today) + "T" + ev_from + ":00Z")) - off
+let draft_end = int(timestamp((ev_date != "" ? ev_date : today) + "T" + ev_to + ":00Z")) - off
 
 action save_event = call blood_communicator.calendar.event_save(event={title=ev_title.trim(), description=ev_desc.trim(), place=ev_place.trim(), start_time=draft_start, end_time=draft_end, is_all_day=false, status="published", calendar_sid=default_cal, private=false, show_free=false, repeat="", tags=[], attendees=[]})
     on ok
@@ -94,14 +101,14 @@ CommFrame active="calendar" title="Calendar"
                     Row gap=2 align=center width="fill"
                         Column gap=0 grow=1
                             Text v.title weight=bold size=13.5
-                            Text (string(timestamp(v.start_time)).replace("T", " ").replace(":00Z", "") + (v.place != "" ? " · " + v.place : "")) size=12 tone=mut
+                            Text (spoken(int(v.start_time), v.is_all_day) + (v.place != "" ? " · " + v.place : "")) size=12 tone=mut
                         Button "Decline" size=sm
                             on click: answer_invite(isid=v.?sid.orValue(""), st="declined")
                         Button "Maybe" size=sm
                             on click: answer_invite(isid=v.?sid.orValue(""), st="tentative")
                         Button "Accept" size=sm tone=primary
                             on click: answer_invite(isid=v.?sid.orValue(""), st="accepted")
-    Calendar events=cal_events week=monday days=7 today=today selected=selected
+    Calendar events=cal_events week=monday days=7 today=today selected=selected utc_offset=off
         on select: set selected = id
         on slot
             set ev_date = day
@@ -111,7 +118,7 @@ CommFrame active="calendar" title="Calendar"
     if has_picked
         Card title=occ_title(picked) padding=3
             Column gap=2 width="fill"
-                KeyValue items=[["Starts", string(timestamp(picked.start_time)).replace("T", " ").replace("Z", " UTC")], ["Ends", string(timestamp(picked.end_time)).replace("T", " ").replace("Z", " UTC")], ["Place", occ_place(picked)]].filter(kv, kv[1] != "")
+                KeyValue items=[["Starts", spoken(int(picked.start_time), occ_whole(picked))], ["Ends", spoken(int(picked.end_time), occ_whole(picked))], ["Place", occ_place(picked)]].filter(kv, kv[1] != "")
                 if occ_is_own(picked)
                     Row gap=2
                         Button "Delete event" size=sm icon="trash" tone=danger

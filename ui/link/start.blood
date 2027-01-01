@@ -1,0 +1,188 @@
+/// How a window was started, how it starts the other three, and what it says of them.
+namespace link
+
+@derive(Copy, Eq)
+pub enum Part { Chat, Mail, Calendar, Contacts }
+
+pub const PARTS: [Part; 4] = [Part.Chat, .Mail, .Calendar, .Contacts]
+
+pub fn Part.program(p: Part) -> str { match p { .Chat => "hchat", .Mail => "hmail", .Calendar => "hcal", .Contacts => "hcontacts" } }
+pub fn Part.name(p: Part) -> str { match p { .Chat => "Chat", .Mail => "Mail", .Calendar => "Calendar", .Contacts => "Contacts" } }
+priv fn Part.icon(p: Part) -> hero.theme.IconName { match p { .Chat => .MessageSquare, .Mail => .Mail, .Calendar => .CalendarDays, .Contacts => .CircleUser } }
+
+/// What waits in each part: messages and mails that are not read, invitations without an answer, and who asks to be let in.
+@derive(Copy, Eq)
+pub struct Totals { pub chat: u64 = 0, pub mail: u64 = 0, pub calendar: u64 = 0, pub contacts: u64 = 0 }
+
+pub fn Totals.of(t: Totals, p: Part) -> u64 { match p { .Chat => t.chat, .Mail => t.mail, .Calendar => t.calendar, .Contacts => t.contacts } }
+
+/// A window to open. `chat`: the one that it opens with.
+pub struct Go { pub part: Part, pub chat: str = "" }
+
+pub struct Start {
+    /// Whose data this window shows, as the router here calls that Hero, or its key. "local" is this Hero.
+    pub hero: str = "local"
+    pub accent: Option<hero.core.PickerColor> = .None
+    /// It was asked to be light or dark, and so are the windows that it opens.
+    pub pinned: bool = false
+    /// Its name when it is a window for tests: what it opens is then out of sight too.
+    pub hidden: str = ""
+    /// What stands before a program that opens a window, and the folder of the four. Read before the first task.
+    pub before: Vec<str> = []
+    pub folder: str = ""
+}
+
+/// For `--help` of each window.
+pub const OPTIONS: str = "
+  --hero NAME          the data of that Hero, as hero_router here calls it
+  --accent #RRGGBB     the color of buttons and of what is chosen
+  --light | --dark | --fullscreen
+"
+
+/// What stands behind `flag`, also as `flag=value`. "" when nothing does.
+pub fn after(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i].starts_with("$flag=") { return .Some(args[i][flag.len() + 1..args[i].len()].clone()) }
+        if args[i] == flag { return .Some(if i + 1 < args.len() { args[i + 1].clone() } else { "" }) }
+    }
+    .None
+}
+
+/// A name or a key as hero_router takes it. It becomes a part of a path, so nothing else may be in it.
+pub fn good_hero(name: str) -> bool {
+    if name == "" || name.len() > 64 || name.starts_with(".") || name.starts_with("-") { return false }
+    for b in std.bytes.of_str(name) { if !(b == '_' || b == '-' || b == '.' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z')) { return false } }
+    true
+}
+
+pub fn Start.of(args: Vec<str>, name: str) -> Result<Start, str> {
+    let s = Start { pinned: args.contains("--light") || args.contains("--dark") }
+    if after(args, "--hero") is .Some(h) {
+        if !good_hero(h) { return .Err("--hero “$h” is not the name of a Hero: small letters, digits, - _ and .") }
+        s.hero = h
+    }
+    // A color that is none is passed over, as in hnav.
+    if after(args, "--accent") is .Some(c) { s.accent = hero.core.PickerColor.from_hex(std.text.trim(c)) }
+    if command_line.debug_of(args, name) is .Some(d) { s.hidden = d.name }
+    .Ok(s)
+}
+
+pub fn Start.is_far(s: Start) -> bool { s.hero != "local" }
+
+/// What was asked on the command line, or nothing when it cannot be done: then it says why. A Hero that the router does not
+/// know ends here, before there is a window that could show the data of another.
+pub fn begin(args: Vec<str>, name: str) -> Option<Start> needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Process } {
+    let s = match Start.of(args, name) { .Ok(x) => x, .Err(why) => { std.sys.Stdio.eprintln("$name: $why"); return .None } }
+    if reach(way(s.hero)) is .Err(why) { std.sys.Stdio.eprintln("$name: $why"); return .None }
+    s.before = command_line.graphics()
+    s.folder = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    .Some(s)
+}
+
+/// `Mail`, or `Mail - berlin`.
+pub fn Start.title(s: Start, p: Part) -> str { if s.is_far() { "${p.name()} - ${s.hero}" } else { p.name() } }
+
+pub fn Start.theme(s: Start, dark: bool) -> hero.theme.Theme {
+    let .Some(c) = s.accent else { return if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() } }
+    let b = hero.theme.ThemeBuilder.new(if dark { .Dark } else { .Light }, .Default)
+    b.accent(c.linear())
+    b.build()
+}
+
+/// What another window is started with: the same Hero, color, and light or dark.
+pub fn Start.args(s: Start, g: Go, dark: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.is_far() { out.push("--hero"); out.push(s.hero.clone()) }
+    // Without it each window does as all windows of this person do.
+    if s.pinned { out.push(if dark { "--dark" } else { "--light" }) }
+    if s.accent is .Some(c) { out.push("--accent"); out.push(c.to_hex()) }
+    if g.chat.len() > 0 { out.push("--chat"); out.push(g.chat.clone()) }
+    if s.hidden.len() > 0 { out.push("--debug"); out.push("${s.hidden}_${g.part.program()}") }
+    out
+}
+
+/// Opens a window, from the folder where this program is. Gives why not, or "".
+pub fn Start.open(s: Start, g: Go, dark: bool) -> str needs { std.sys.Process, std.sys.Fs } {
+    let program = "${s.folder}/${g.part.program()}"
+    if !(std.sys.Fs.exists(program) ?? false) { return "${g.part.name()} is not installed: there is no $program" }
+    let words = s.before.clone()
+    words.push(program)
+    for a in s.args(g, dark) { words.push(a.clone()) }
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { cmd.args.push(words[i].clone()) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: false, detached: true })?
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => "",
+            .Err(std.sys.IoDetachError { child: rem, error }) => { std.sys.IoChild.abort(move rem); "${g.part.name()} does not open: $error" },
+        }
+    } catch { e => "${g.part.name()} does not open: $e" }
+}
+
+/// How high the strip is that says whose data this is.
+pub fn Start.top(s: Start) -> f32 { if s.is_far() { 32.0 } else { 0.0 } }
+
+/// Above all that is of another Hero: its name, and the person. `owner`: "" when it is not known yet.
+pub fn hero_strip<Msg>(mut v: ui.View<Msg>, s: Start, p: Part, owner: str, t: hero.theme.Theme) {
+    if !s.is_far() { return }
+    let style = v.style(ui.Style { bg: .Some(hero.ink(t.soft(.Accent, false))) })
+    // On a Mac the three buttons of the window lie on its left.
+    v.row("hero_strip", ui.Box { h: .Fixed(s.top()), align: .Center, gap: 8.0, pad: ui.Insets { left: if std.os.target() is .MacOs { 84.0 } else { 16.0 }, right: 16.0 }, style }) { mut v =>
+        hero.hero_icon(mut v, "icon", .Globe, 15.0, t.soft_foreground(.Accent), "")
+        let name = if s.hero.len() > 20 { "${s.hero[0..16]}…" } else { s.hero.clone() }
+        hero.text(mut v, "hero", "Hero $name", t, hero.Text { size: 13.0, face: ui.FACE_SEMIBOLD, color: .Some(t.soft_foreground(.Accent)) })
+        let whose = fit(mut v, "${p.name()} of ${if owner.len() > 0 { owner.clone() } else { "another Hero" }}, not your own", ui.Font.sized(13.0, ui.FACE_REGULAR), v.width() - 360.0)
+        hero.text(mut v, "whose", whose, t, hero.Text { size: 13.0, color: .Some(t.soft_foreground(.Accent)) })
+    }
+}
+
+/// The four programs, with what waits in each. A press opens the other one.
+pub fn parts_bar<Msg>(mut v: ui.View<Msg>, here: Part, n: Totals, t: hero.theme.Theme, send: (Part) -> Msg) {
+    v.row("parts", ui.Box { h: .Fixed(40.0), align: .Center, gap: 2.0 }) { mut v =>
+        for p in PARTS {
+            let (on, count) = (p == here, n.of(p))
+            let ink = if on { t.soft_foreground(.Accent) } else { t.foreground }
+            let style = v.style(ui.Style { radius: 12.0, bg: .Some(if on { hero.ink(t.soft(.Accent, false)) } else { ui.Color.clear() }), hover_bg: .Some(hero.ink(if on { t.soft(.Accent, true) } else { t.background_tertiary() })) })
+            v.row(p.program(), ui.Box { w: .Fill, h: .Fixed(34.0), align: .Center, justify: .Center, gap: 4.0, style }) { mut v =>
+                hero.hero_icon(mut v, "icon", p.icon(), 17.0, ink, "")
+                if count > 0 { hero.text(mut v, "count", if count > 99 { "99+" } else { "$count" }, t, hero.Text { size: 12.0, face: ui.FACE_SEMIBOLD, color: .Some(if on { ink } else { t.accent }) }) }
+            }
+            let waits = if count > 0 { ", $count ${match p { .Chat | .Mail => "unread", .Calendar => "to answer", .Contacts => "to let in" }}" } else { "" }
+            v.describe(if on { ui.READ_ONLY } else { 0 }, "${if on { "" } else { "Open " }}${p.name()}$waits")
+            if !on { v.on_click(send(p)) }
+        }
+    }
+}
+
+/// Somebody by name. Without one it is the key, `short` or whole.
+pub fn called(name: str, key: str, short: bool) -> str { if name.len() > 0 || key.len() == 0 { name.clone() } else if short && key.len() > 8 { "Hero ${key[0..8]}" } else { "Hero $key" } }
+
+priv fn made(args: Vec<str>) -> Start { match Start.of(args, "hmail") { .Ok(s) => s, .Err(why) => Start { hero: why } } }
+
+test "a window is for this Hero, or for the one that is named, and for no other" {
+    assert Start.of([], "hmail") is .Ok(a) && !a.is_far() && a.top() == 0.0 && a.title(.Mail) == "Mail"
+    assert Start.of(["--hero", "local"], "hmail") is .Ok(b) && !b.is_far()
+    assert Start.of(["--dark", "--hero", "berlin"], "hmail") is .Ok(c) && c.hero == "berlin" && c.pinned && c.title(.Mail) == "Mail - berlin"
+    assert Start.of(["--hero=berlin"], "hmail") is .Ok(d) && d.hero == "berlin"
+    let wrong: Vec<Vec<str>> = [["--hero"], ["--hero", ""], ["--hero="], ["--hero", "--dark"], ["--hero", "../local"], ["--hero", "Berlin"], ["--hero", "a/b"], ["--hero", ".."]]
+    for w in wrong { assert Start.of(w, "hmail") is .Err(_) }
+}
+
+test "a window opens the others as it was opened itself" {
+    let plain = Start {}
+    assert plain.args(Go { part: .Mail }, true).len() == 0
+    let all = made(["--hero", "berlin", "--light", "--accent", "#7C3AED", "--debug", "test_a"])
+    assert all.args(Go { part: .Chat, chat: "0a01" }, true) == ["--hero", "berlin", "--dark", "--accent", "#7C3AED", "--chat", "0a01", "--debug", "test_a_hchat"]
+    let again = made(all.args(Go { part: .Chat }, false))
+    assert again.hero == "berlin" && again.accent == all.accent
+}
+
+test "the color that was asked is that of the window, light and dark" {
+    let s = made(["--accent", "#7C3AED"])
+    for dark in [false, true] { let t = s.theme(dark); assert t.is_dark() == dark && hero.core.PickerColor.from_linear(t.accent).to_hex() == "#7C3AED" }
+    assert Start.of(["--accent", "red"], "hmail") is .Ok(no) && no.accent is .None && no.theme(true).accent == hero.theme.Theme.dark().accent
+}
+
+test "who has no name is known by the key" {
+    assert called("Ann", "ab".repeat(32), true) == "Ann" && called("", "ab".repeat(32), true) == "Hero abababab" && called("", "ab".repeat(32), false) == "Hero ${"ab".repeat(32)}" && called("", "", true) == ""
+}

@@ -27,6 +27,9 @@ let lines = box.?value.?lines.orValue([])
 let picked = lines.filter(l, l.thread_key == selected_thread).first().orValue({})
 let has_picked = selected_thread != "" && picked.thread_key == selected_thread
 let mails = thread.?value.orValue([])
+# A reply goes to who wrote last, and after a mail of our own to those it went to.
+let last_mail = mails.filter(m, !m.draft).last().orValue({})
+let reply_to = size(mails.filter(m, !m.draft)) == 0 ? [] : last_mail.mine ? last_mail.to : [last_mail.author]
 let ppl = contacts.?value.orValue([]).filter(c, c.router_key != "")
 
 action send_new = call blood_communicator.mail.mail_draft_save(req={draft_sid="", answer_to_sid="", to=[{name=(to_name.trim() != "" ? to_name.trim() : to_key.trim()), router_key=to_key.trim()}], cc=[], bcc=[], subject=sub_text.trim(), text=body_text.trim()})
@@ -46,7 +49,7 @@ action send_saved(dsid: string) = call blood_communicator.mail.mail_send(draft_s
         if selected_thread != "": reload thread
     on err: toast danger err.message
 
-action send_reply(to_sid: string, subj: string) = call blood_communicator.mail.mail_draft_save(req={draft_sid="", answer_to_sid=to_sid, to=[], cc=[], bcc=[], subject=subj, text=reply_text.trim()})
+action send_reply(to_sid: string, subj: string) = call blood_communicator.mail.mail_draft_save(req={draft_sid="", answer_to_sid=to_sid, to=reply_to, cc=[], bcc=[], subject=subj, text=reply_text.trim()})
     on ok
         send_saved(dsid=result.?sid.orValue(""))
     on err: toast danger err.message
@@ -128,8 +131,8 @@ CommFrame active="mail" title="Mail"
                         Skeleton rows=3
                 Row gap=2 align=center width="fill"
                     TextInput value<=>reply_text placeholder="Write a reply..." fill=true
-                    Button "Reply" icon="send" tone=primary disabled=(reply_text.trim() == "" || size(mails) == 0)
-                        on click: send_reply(to_sid=mails.last().orValue({}).?sid.orValue(""), subj=picked.subject)
+                    Button "Reply" icon="send" tone=primary disabled=(reply_text.trim() == "" || size(reply_to) == 0)
+                        on click: send_reply(to_sid=last_mail.?sid.orValue(""), subj=picked.subject)
     Modal "Compose mail" open=composing
         on close: set composing = false
         Column gap=3 width="fill"

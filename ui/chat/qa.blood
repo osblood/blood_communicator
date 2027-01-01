@@ -1,11 +1,12 @@
 /// Effect-driven QA scenes and hostless app wiring for `chat_app` (`hchat`).
 namespace chat_app
 
-pub const CHAT_SCENES: [str; 4] = [
+pub const CHAT_SCENES: [str; 5] = [
     "chat_empty",
     "chat_loading",
     "chat_populated",
     "chat_error",
+    "chat_far",
 ]
 
 pub fn step_chat_with_effect(mut s: State) -> bool needs { link.CommIo } {
@@ -34,6 +35,11 @@ pub fn chat_scene_for(scene: str, dark: bool) -> State {
         }
         "chat_loading" => {
             provide { link.CommIo.Preview(.Loading) } { let _ = step_chat_with_effect(mut s) }
+        }
+        "chat_far" => {
+            s.start = link.Start { hero: "berlin", accent: hero.core.PickerColor.from_hex("#7C3AED") }
+            s.t = s.start.theme(dark)
+            provide { link.CommIo.Preview(.Populated) } { let _ = step_chat_with_effect(mut s) }
         }
         "chat_error" => {
             provide { link.CommIo.Fault(.ErrorOffline) } { let _ = step_chat_with_effect(mut s) }

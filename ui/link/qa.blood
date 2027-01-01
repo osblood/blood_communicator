@@ -141,6 +141,7 @@ priv fn preview_got(app: str, sc: CommScenario) -> Vec<Got> {
         .Zone(preview_zone()),
         .Clock { now: PREVIEW_NOW, offset: PREVIEW_OFFSET },
         preview_people(empty),
+        .Totals(if empty { Totals {} } else { Totals { chat: 2, mail: 1, calendar: 1, contacts: 1 } }),
     ]
     match app {
         "chat" => {

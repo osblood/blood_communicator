@@ -14,6 +14,8 @@ pub enum Msg {
     Go { box: comm_client.mail.MailBox, label: str }
     Search { text: str }
     SearchGo
+    /// Nothing more was typed for a moment.
+    SearchSoon { text: str }
     Page { next: bool }
     Refresh
     Pick { key: str }
@@ -38,6 +40,8 @@ pub enum Msg {
     To { field: u64, text: str }
     ToPick { field: u64, party: comm_client.mail.Party }
     ToEnter { field: u64 }
+    /// What the one is called whose key was typed.
+    ToName { text: str }
     ToDrop { field: u64, at: u64 }
     ShowCc
     Subject { text: str }
@@ -51,6 +55,9 @@ pub enum Msg {
     Undo
     SnackEnd { no: u64 }
     People { msg: link.PeopleMsg }
+    /// To another of the four programs.
+    Part { part: link.Part }
+    Full
     Dark
     Nothing
 }
@@ -65,6 +72,7 @@ pub struct Draft {
     /// to, cc and bcc: who is chosen, and what is typed.
     pub parties: Vec<Vec<comm_client.mail.Party>> = [[], [], []]
     pub typed: Vec<str> = ["", "", ""]
+    pub key_name: str = ""
     pub show_cc: bool = false
     pub subject: str = ""
     pub body: hero.TextAreaState
@@ -117,6 +125,8 @@ pub struct State {
     pub online: bool = false
     pub why: str = ""
     pub people: link.People = link.People {}
+    pub start: link.Start = link.Start {}
+    pub totals: link.Totals = link.Totals {}
     pub asked: comm_client.mail.MailListReq = comm_client.mail.MailListReq { box: .Inbox, label_sid: "", query: "", offset: 0, limit: 50 }
     pub page: Option<comm_client.mail.MailPage> = .None
     pub search: str = ""
@@ -138,6 +148,8 @@ pub struct State {
     pub snack: Option<Snack> = .None
     pub count: u64 = 0
     pub asks: Vec<link.Ask> = []
+    /// The windows to open.
+    pub goes: Vec<link.Go> = []
 }
 
 pub fn State.new(dark: bool) -> State { State { t: if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() } } }
@@ -158,6 +170,7 @@ fn State.refresh(mut s: State) {
     s.asks.push(.Box(s.asked.clone()))
     s.asks.push(.Counts)
     s.asks.push(.People)
+    s.asks.push(.Totals)
     if s.thread.len() > 0 { s.asks.push(.Mails(s.thread.clone())) }
 }
 
@@ -193,6 +206,7 @@ pub fn State.take(mut s: State, got: link.Got) {
         .Changed => s.refresh(),
         .Clock { now, offset } => s.now = link.Now { secs: now, offset },
         .People { profile, contacts, requests } => s.people.take(profile, contacts, requests),
+        .Totals(all) => s.totals = all,
         .Box { req, page } => if req.box == s.asked.box && req.label_sid == s.asked.label_sid && req.query == s.asked.query && req.offset == s.asked.offset {
             let keys: Vec<str> = [l.thread_key.clone() for l in page.lines]
             s.picked = [k.clone() for k in s.picked if keys.contains(k)]
@@ -318,6 +332,7 @@ fn State.add_party(mut s: State, field: u64, party: comm_client.mail.Party, mut 
         if !all.any({ p => same(p, party) }) { all.push(party.clone()) }
         d.parties[field] = all
         d.typed[field] = ""
+        d.key_name = ""
     }
 }
 
@@ -339,10 +354,16 @@ fn State.party_of(s: State, text: str) -> Option<comm_client.mail.Party> {
     let t = std.text.trim(text)
     if t.len() == 0 { return .None }
     if t.contains("@") { return .Some(comm_client.mail.Party { name: t.clone(), router_key: "" }) }
+    // A key is never a part of a name.
+    let key = std.text.lower(t)
+    if link.is_key(key) {
+        let name = if s.draft is .Some(d) { std.text.trim(d.key_name).clone() } else { "" }
+        if s.people.contacts.find({ c => c.router_key == key }) is .Some(c) { name = c.display_name.clone() }
+        return .Some(comm_client.mail.Party { name, router_key: key })
+    }
     let found = s.people.matching(t)
     if found.len() > 0 { return .Some(comm_client.mail.Party { name: found[0].display_name.clone(), router_key: found[0].router_key.clone() }) }
-    let key = std.text.lower(t)
-    if link.is_key(key) { .Some(comm_client.mail.Party { name: "", router_key: key }) } else { .None }
+    .None
 }
 
 fn State.reply(mut s: State, how: Reply, sid: str) {
@@ -356,9 +377,9 @@ fn State.reply(mut s: State, how: Reply, sid: str) {
     if how == .All {
         for list in [m.to.clone(), m.cc.clone()] { for p in list { if !is_us(p, me, our_address(m)) && !to.any({ x => same(x, p) }) && !cc.any({ x => same(x, p) }) { cc.push(p.clone()) } } }
     }
-    let who = if m.mine { s.people.name.clone() } else { m.author.name.clone() }
+    let who = if m.mine { s.people.name.clone() } else { link.called(m.author.name, m.author.router_key, true) }
     let quote = if how == .Forward {
-        "$FORWARDED\nFrom: $who\nDate: ${s.now.long(m.sent_at.secs)}\nSubject: ${m.subject}\nTo: ${std.text.join([p.name.clone() for p in m.to], ", ")}\n\n${m.text}"
+        "$FORWARDED\nFrom: $who\nDate: ${s.now.long(m.sent_at.secs)}\nSubject: ${m.subject}\nTo: ${std.text.join([link.called(p.name, p.router_key, true) for p in m.to], ", ")}\n\n${m.text}"
     } else { "On ${s.now.long(m.sent_at.secs)}, $who wrote:\n${std.text.join(["> $l" for l in m.text.split("\n")], "\n")}" }
     let no = s.next()
     s.draft = .Some(Draft {
@@ -399,8 +420,14 @@ fn State.act(mut s: State, act: Act, key: str, mut cmds: ui.Cmds<Msg>) {
 pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Go { box, label } => s.go(box, label, ""),
-        .Search(text) => { s.search = text.clone(); if text.len() == 0 && s.asked.box == .Search { s.go(.Inbox, "", "") } },
-        .SearchGo => if std.text.trim(s.search).len() > 0 { let q = s.search.clone(); s.go(.Search, "", q) },
+        .Search(text) => { s.search = text.clone(); if text.len() == 0 { if s.asked.box == .Search { s.go(.Inbox, "", "") } } else { cmds.after(std.time.millis(300), .SearchSoon(text.clone())) } },
+        .SearchSoon(text) => if text == s.search && std.text.trim(text).len() > 0 && !(s.asked.box == .Search && s.asked.query == text) {
+            // The lines of the word before stay until the new ones come.
+            let old: Option<comm_client.mail.MailPage> = if s.asked.box == .Search { s.page.clone() } else { .None }
+            s.go(.Search, "", text)
+            s.page = old
+        },
+        .SearchGo => if std.text.trim(s.search).len() > 0 && !(s.asked.box == .Search && s.asked.query == s.search && s.thread.len() == 0) { let q = s.search.clone(); s.go(.Search, "", q) },
         .Page(next) => {
             let to = if next { s.asked.offset + PAGE } else if s.asked.offset >= PAGE { s.asked.offset - PAGE } else { 0 }
             if s.page is .Some(p) && to < p.total { s.asked.offset = to; s.picked = []; s.cursor = 0; s.asks.push(.Box(s.asked.clone())) }
@@ -451,6 +478,7 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let text = if s.draft is .Some(d) { d.typed[field].clone() } else { "" }
             if s.party_of(text) is .Some(p) { s.add_party(field, p, mut cmds) }
         },
+        .ToName(text) => s.writes(mut cmds) { mut d => d.key_name = text.clone() },
         .ToDrop { field, at } => s.writes(mut cmds) { mut d => let all = d.parties[field].clone(); d.parties[field] = [all[i].clone() for i in 0..all.len() if i != at] },
         .ShowCc => { s.writes(mut cmds) { mut d => d.show_cc = true }; cmds.focus(to_field(s.place(), 1)) },
         .Subject(text) => s.writes(mut cmds) { mut d => d.subject = text.clone() },
@@ -488,7 +516,9 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .SnackEnd(no) => if s.snack is .Some(sn) && sn.no == no { s.snack = .None },
         .People(m) => if s.people.on(m) is .Some(ask) { s.asks.push(ask) },
-        .Dark => s.t = if s.t.is_dark() { hero.theme.Theme.light() } else { hero.theme.Theme.dark() },
+        .Part(part) => s.goes.push(link.Go { part }),
+        .Full => cmds.fullscreen(),
+        .Dark => s.t = s.start.theme(!s.t.is_dark()),
         .Nothing => (),
     }
 }
@@ -520,4 +550,36 @@ test "the bar at the bottom goes away in its time" {
     s.snack = .Some(Snack { no: 1, text: "Message sent", back: .Unsend("0001") })
     assert !s.snack_over(10) && !s.snack_over(5000000009) && s.snack.is_some()
     assert s.snack_over(5000000010) && s.snack.is_none()
+}
+
+test "a search goes by itself when the typing stops, and once" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = State.new(false)
+    s.on(.Search("lu"), mut cmds)
+    s.on(.Search("lunch"), mut cmds)
+    assert s.asks.len() == 0 && cmds.len() == 2
+    // The first of the two comes when more was typed already.
+    s.on(.SearchSoon("lu"), mut cmds)
+    assert s.asks.len() == 0
+    s.on(.SearchSoon("lunch"), mut cmds)
+    assert s.asks.len() == 1 && s.asked.box == .Search && s.asked.query == "lunch" && s.search == "lunch"
+    s.on(.SearchGo, mut cmds)
+    assert s.asks.len() == 1
+    s.on(.Search(""), mut cmds)
+    assert s.asked.box == .Inbox
+}
+
+test "a receiver by key gets the name that is given, or that of the contact" {
+    let (key, ann) = ("ab12".repeat(16), "cd34".repeat(16))
+    let cmds = ui.Cmds.new<Msg>()
+    let s = State.new(false)
+    s.people.contacts = [comm_client.contacts.Contact { display_name: "Ann", router_key: ann.clone(), trust: .Allowed, sid: .Some("a") }]
+    s.on(.Compose, mut cmds)
+    s.on(.To { field: 0, text: key.clone() }, mut cmds)
+    s.on(.ToName(" Bob "), mut cmds)
+    s.on(.ToEnter(0), mut cmds)
+    s.on(.To { field: 0, text: ann.clone() }, mut cmds)
+    s.on(.ToEnter(0), mut cmds)
+    let .Some(d) = s.draft else { assert false; return }
+    assert d.parties[0].len() == 2 && d.parties[0][0].name == "Bob" && d.parties[0][0].router_key == key && d.parties[0][1].name == "Ann" && d.key_name == ""
 }

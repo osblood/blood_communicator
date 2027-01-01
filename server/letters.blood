@@ -103,16 +103,19 @@ pub fn snippet(text: str) -> str {
     if out.len() > 200 { out[0..out.floor_char_boundary(200)].clone() } else { out }
 }
 
+priv fn name_or_key(p: comm.mail.Party) -> str { if p.name.len() > 0 { p.name.clone() } else { p.router_key.clone() } }
+
 /// One thread as a line. `all` is what is kept of it, oldest first and drafts last.
 priv fn line_of(key: str, all: Vec<comm.mail.Mail>) -> comm.mail.MailLine {
     let line = comm.mail.MailLine { thread_key: key.clone(), who: [], to: [], subject: "", snippet: "", last_at: at(0), count: 0, unread: false, starred: false, in_inbox: false, draft_sid: "", label_sids: [], trouble: "" }
     for m in all {
         if m.draft { line.draft_sid = (m.sid ?? "").clone() } else {
-            let name = if m.mine { "" } else { m.author.name.clone() }
+            // "" is the owner: who gave no name is known by the key.
+            let name = if m.mine { "" } else { name_or_key(m.author) }
             if !line.who.contains(name) { line.who.push(name) }
             line.count += 1
         }
-        if m.mine { for list in [m.to.clone(), m.cc.clone(), m.bcc.clone()] { for p in list { if !line.to.contains(p.name) { line.to.push(p.name.clone()) } } } }
+        if m.mine { for list in [m.to.clone(), m.cc.clone(), m.bcc.clone()] { for p in list { if !line.to.contains(name_or_key(p)) { line.to.push(name_or_key(p)) } } } }
         if line.subject.len() == 0 { line.subject = m.subject.clone() }
         line.snippet = snippet(m.text)
         if m.sent_at.secs >= line.last_at.secs { line.last_at = m.sent_at }
@@ -165,4 +168,13 @@ test "a search has words, words in quotes, and fields" {
 test "a line shows what is new in a mail, not what it answers" {
     assert snippet("Yes,\n\nfine.\n\nOn 3 Jan 2027, Ann wrote:\n> can you?") == "Yes, fine."
     assert snippet("> can you?\nyes") == "yes"
+}
+
+test "in a list who has no name is known by the key, and only the owner by nothing" {
+    let key = "ab12".repeat(16)
+    let m = comm.mail.Mail { thread_key: "t", author: comm.mail.Party { name: "", router_key: key.clone() }, to: [comm.mail.Party { name: "", router_key: key.clone() }], sent_at: at(5), errand_at: at(0), place: .Inbox }
+    assert line_of("t", [m.clone()]).who == [key.clone()]
+    m.mine = true
+    let l = line_of("t", [m])
+    assert l.who == [""] && l.to == [key.clone()]
 }

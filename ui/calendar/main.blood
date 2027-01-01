@@ -13,14 +13,17 @@ pub fn main() -> u8 {
                 { s => .Some(s.t.is_dark()) },
             ) { o => cal_scene(o) }
         }
-        let about = command_line.About { name: "hcal", version: "0.1.0", line: "Events, and invitations from people on other Heroes, in a window.", serves: false, window: true }
+        let about = command_line.About { name: "hcal", version: "0.1.0", line: "Events, and invitations from people on other Heroes, in a window.", own: link.OPTIONS, serves: false, window: true }
         if command_line.standard(about, args) is .Some(code) && args.len() > 0 { return code }
+        let .Some(start) = link.begin(args, about.name) else { return 1 }
         // Before the first task: one that was made earlier is ended by a signal, and all with it.
         let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
         let asks = std.sync.Channel.unbounded<link.Ask>()
         let news = std.sync.Channel.unbounded<link.Got>()
         let shade = command_line.Shade.of(args)
         let s = State.new(shade.dark)
+        s.t = start.theme(shade.dark)
+        s.start = start
         let code = with_calls(mut s, move shade, asks, news, watch)
         std.sync.Channel.release(move asks)
         std.sync.Channel.release(move news)
@@ -30,20 +33,21 @@ pub fn main() -> u8 {
 }
 
 priv fn with_calls(mut s: State, move shade: command_line.Shade, asks: std.sync.Channel<link.Ask>, news: std.sync.Channel<link.Got>, watch: std.sys.SignalWatcher) -> u8
-    needs { std.os.Libc, ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Process, std.tasks.Tasks }
 {
-    let way = link.way()
+    let way = link.way(s.start.hero)
     scope {
         let calls = fork { link.work(way, asks, news) }
         let code = ui_debug.run_with(
-            "Calendar", 1360.0, 860.0, if s.t.is_dark() { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, watch, mut s, { s, mut v => s.draw(mut v) },
+            s.start.title(.Calendar), 1360.0, 860.0, if s.t.is_dark() { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, watch, mut s, { s, mut v => s.draw(mut v) },
             { mut s, move msg, move cmds => { s.on(move msg, mut cmds); cmds } },
             { mut s =>
                 let new = false
                 let was = shade.dark
-                if shade.turn(s.t.is_dark()) is .Some(dark) { s.t = if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() }; new = true }
+                if shade.turn(s.t.is_dark()) is .Some(dark) { s.t = s.start.theme(dark); new = true }
                 while news.try_recv() is .Ok(g) { s.take(g); new = true }
                 for a in move std.mem.take(mut s.asks) { let _ = asks.send(a) }
+                for g in move std.mem.take(mut s.goes) { let why = s.start.open(g, s.t.is_dark()); if why.len() > 0 { s.take(.Trouble { text: why, compose: 0 }); new = true } }
                 if s.snack_over(std.perf.now_ns()) { new = true }
                 // A day begins at midnight, and people a bit later: a wheel over the hours brings the morning in sight.
                 let then: Option<ui.Input> = if s.fall && s.got.is_some() { .Some(.Wheel { x: SIDE + 200.0, y: 500.0, dy: HOUR * 7.0 - 12.0 }) } else { .None }

@@ -40,7 +40,13 @@ pub enum Msg {
     GroupPick { sid: str }
     GroupMake
     Bottom
+    /// Tell them now that it was read, and whether that goes by itself.
+    Read
+    Quiet
     People { msg: link.PeopleMsg }
+    /// To another of the four programs.
+    Part { part: link.Part }
+    Full
     Dark
     TroubleOff
     Nothing
@@ -56,8 +62,14 @@ pub struct State {
     pub online: bool = false
     pub why: str = ""
     pub people: link.People = link.People {}
+    pub start: link.Start = link.Start {}
+    pub totals: link.Totals = link.Totals {}
     pub chats: Vec<comm_client.messages.Conversation> = []
     pub loaded: bool = false
+    /// The chat to open when the chats come: `--chat SID`.
+    pub wanted: str = ""
+    /// An open chat stays unread here, and the other side hears nothing, until `Read`.
+    pub quiet: bool = false
     pub search: str = ""
     pub found: Vec<comm_client.messages.Message> = []
     /// The chat that is open, or "".
@@ -82,6 +94,8 @@ pub struct State {
     pub res_sync_note: str = ""
     pub trouble: str = ""
     pub asks: Vec<link.Ask> = []
+    /// The windows to open.
+    pub goes: Vec<link.Go> = []
 }
 
 pub fn State.new(dark: bool) -> State { State { t: if dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() }, text: hero.TextAreaState.new(""), kept: Map.new() } }
@@ -120,6 +134,7 @@ pub fn State.others(s: State) -> Vec<comm_client.contacts.Contact> { [p.clone() 
 fn State.refresh(mut s: State) {
     s.asks.push(.Chats)
     s.asks.push(.People)
+    s.asks.push(.Totals)
     if s.sid.len() > 0 { s.asks.push(.Talk { sid: s.sid.clone(), limit: s.limit }) }
 }
 
@@ -138,8 +153,8 @@ fn State.open(mut s: State, sid: str) {
     s.read_it()
 }
 
-/// The other side hears that it was read: only while the chat is open.
-fn State.read_it(mut s: State) { if s.chat() is .Some(c) && c.unread > 0 { s.asks.push(.ChatRead(s.sid.clone())) } }
+/// The other side hears that it was read: only while the chat is open, and not when that is kept quiet.
+fn State.read_it(mut s: State) { if !s.quiet && s.chat() is .Some(c) && c.unread > 0 { s.asks.push(.ChatRead(s.sid.clone())) } }
 
 /// Takes in what the server said.
 pub fn State.take(mut s: State, got: link.Got) {
@@ -149,7 +164,13 @@ pub fn State.take(mut s: State, got: link.Got) {
         .Changed => s.refresh(),
         .Clock { now, offset } => s.now = link.Now { secs: now, offset },
         .People { profile, contacts, requests } => s.people.take(profile, contacts, requests),
-        .Chats(all) => { s.chats = all.clone(); s.loaded = true; s.read_it() },
+        .Totals(all) => s.totals = all,
+        .Chats(all) => {
+            s.chats = all.clone()
+            s.loaded = true
+            let sid = std.mem.take(mut s.wanted)
+            if sid.len() == 0 { s.read_it() } else if s.chats.any({ c => (c.sid ?? "") == sid }) { s.open(sid) } else { s.trouble = "There is no chat $sid here" }
+        },
         .Chat(c) => {
             if !s.chats.any({ x => x.sid == c.sid }) { s.chats.push(c.clone()) }
             s.search = ""
@@ -261,9 +282,51 @@ pub fn State.on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(writing())
         },
         .Bottom => s.fall = true,
+        .Read => s.asks.push(.ChatRead(s.sid.clone())),
+        .Quiet => { s.quiet = !s.quiet; s.read_it() },
         .People(m) => if s.people.on(m) is .Some(ask) { s.asks.push(ask) },
-        .Dark => s.t = if s.t.is_dark() { hero.theme.Theme.light() } else { hero.theme.Theme.dark() },
+        .Part(part) => s.goes.push(link.Go { part }),
+        .Full => cmds.fullscreen(),
+        .Dark => s.t = s.start.theme(!s.t.is_dark()),
         .TroubleOff => s.trouble = "",
         .Nothing => (),
     }
+}
+
+priv fn written(s: State) -> bool { s.asks.any({ a => a is .ChatRead(_) }) }
+
+test "a chat that is opened is read, and when that is quiet only after it is said" {
+    let cmds = ui.Cmds.new<Msg>()
+    let one = comm_client.messages.Conversation { account_sid: "", outside_id: "", admin_key: "", last_at: rpcbin.Time { secs: 5 }, read_at: rpcbin.Time { secs: 0 }, their_read_at: rpcbin.Time { secs: 0 }, unread: 3, sid: .Some("a") }
+    let s = State.new(false)
+    s.take(.Chats([one.clone()]))
+    s.on(.Open("a"), mut cmds)
+    assert written(s)
+    let q = State.new(false)
+    q.quiet = true
+    q.take(.Chats([one.clone()]))
+    q.on(.Open("a"), mut cmds)
+    q.take(.Chats([one.clone()]))
+    assert q.sid == "a" && !written(q)
+    q.on(.Read, mut cmds)
+    assert written(q) && q.quiet
+    q.asks = []
+    q.on(.Quiet, mut cmds)
+    assert !q.quiet && written(q)
+}
+
+test "the chat that was asked on the command line opens when the chats come, once" {
+    let one = comm_client.messages.Conversation { account_sid: "", outside_id: "", admin_key: "", last_at: rpcbin.Time { secs: 5 }, read_at: rpcbin.Time { secs: 0 }, their_read_at: rpcbin.Time { secs: 0 }, sid: .Some("a") }
+    let s = State.new(false)
+    s.wanted = "a"
+    s.take(.Chats([one.clone()]))
+    assert s.sid == "a" && s.wanted == "" && s.trouble == ""
+    let cmds = ui.Cmds.new<Msg>()
+    s.on(.Leave, mut cmds)
+    s.take(.Chats([one.clone()]))
+    assert s.sid == ""
+    let no = State.new(false)
+    no.wanted = "zz"
+    no.take(.Chats([one.clone()]))
+    assert no.sid == "" && no.trouble.contains("zz")
 }

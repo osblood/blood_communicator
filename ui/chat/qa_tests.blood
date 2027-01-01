@@ -92,3 +92,20 @@ test "chat_app 4-state x theme x size harness matrix with keyboard navigation an
         }
     }
 }
+
+test "hchat of another Hero says so above all, and opens the others for the same Hero" {
+    for dark in [false, true] {
+        let far = chat_scene_for("chat_far", dark)
+        let h = hero.scene.Harness.open<State, Msg>(move far, 1160.0, 820.0, dark)
+        h.redraw()
+        assert h.settle(480)
+        assert h.find("root/hero_strip") is .Some(strip) && strip.y == 0.0 && strip.w == 1160.0 && h.find("root/all/left") is .Some(side) && side.y >= strip.h
+        assert h.speak("root/all/left/others/parts/hchat").contains("Chat") && h.speak("root/all/left/others/parts/hmail").contains("Open Mail")
+        assert h.click("root/all/left/others/parts/hmail") && h.settle(480)
+        assert h.model.goes.len() == 1 && h.model.start.args(h.model.goes[0], dark) == ["--hero", "berlin", "--accent", "#7C3AED"]
+        h.model = chat_scene_for("chat_populated", dark)
+        h.redraw()
+        assert h.settle(480)
+        assert h.find("root/hero_strip") is .None
+    }
+}

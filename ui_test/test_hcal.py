@@ -3,6 +3,7 @@
 
 What it makes is called test_… with the number of this run, in a calendar of its own, and is taken away again.
 """
+import re
 from window import RUN, Window, run
 
 w, people = Window("hcal"), Window("hcontacts")
@@ -40,6 +41,8 @@ def steps():
     w.sees(f"Hide {WORK}")
     # Next week: nothing is over there, and what is there of others is not in the way of the mouse.
     w.key("j")
+    # Its Monday: the steps below count from there, on whatever day of the week this runs.
+    w.click("Pick " + re.search(r'New whole day on (Mon[^"]*)"', w.do("ui_elements", find="New whole day on Mon"))[1])
 
     print("2. a press on Wednesday makes an event, with a guest")
     w.do("ui_click", x=column(2), y=500)

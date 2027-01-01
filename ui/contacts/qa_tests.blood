@@ -93,3 +93,20 @@ test "contacts_app 4-state x theme x size harness matrix with keyboard navigatio
         }
     }
 }
+
+test "hcontacts of another Hero says so above all, and opens the others for the same Hero" {
+    for dark in [false, true] {
+        let far = contacts_scene_for("contacts_far", dark)
+        let h = hero.scene.Harness.open<State, Msg>(move far, 1160.0, 820.0, dark)
+        h.redraw()
+        assert h.settle(480)
+        assert h.find("root/hero_strip") is .Some(strip) && strip.y == 0.0 && strip.w == 1160.0 && h.find("root/all/side") is .Some(side) && side.y >= strip.h
+        assert h.speak("root/all/side/parts/hcontacts").contains("Contacts") && h.speak("root/all/side/parts/hchat").contains("Open Chat")
+        assert h.click("root/all/side/parts/hchat") && h.settle(480)
+        assert h.model.goes.len() == 1 && h.model.start.args(h.model.goes[0], dark) == ["--hero", "berlin", "--accent", "#7C3AED"]
+        h.model = contacts_scene_for("contacts_populated", dark)
+        h.redraw()
+        assert h.settle(480)
+        assert h.find("root/hero_strip") is .None
+    }
+}

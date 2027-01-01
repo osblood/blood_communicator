@@ -4,31 +4,11 @@
 The two others in the group are Heroes that do not exist. The contacts, the group and what the router was told of them
 are taken away again.
 """
-import json, os, socket, sys
-from pathlib import Path
+from service import ours, router
 from window import RUN, Window, run
 
-ROUTER = Path(os.environ.get("PATH_SOCKETS", Path.home() / "hero/var/sockets")) / "local/hero_router/rpc.sock"
 EVE, BOX, CLUB = f"test_ Eve {RUN}", f"test_ Box {RUN}", f"test_ club {RUN}"
 KEYS = {EVE: f"{RUN:0>8}".ljust(64, "e"), BOX: f"{RUN:0>8}".ljust(64, "b")}
-
-
-def ask(path, method, **params):
-    """As the owner: JSON through hero_router."""
-    with socket.socket(socket.AF_UNIX) as s:
-        s.settimeout(20)
-        s.connect(str(ROUTER))
-        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
-        s.sendall(f"POST /{path}/rpc HTTP/1.0\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
-        rest = s.makefile("rb").read().partition(b"\r\n\r\n")[2]
-    got = json.loads(rest)
-    if "error" in got: raise AssertionError(f"{method}: {got['error']['message']}")
-    return got["result"]
-
-
-def ours(domain, method, **params): return ask(f"local/blood_communicator/api/{domain}", method, **params)
-def router(method, **params): return ask("api/remoting", method, **params)
-
 
 # Before the window opens: it shows them from the start.
 for name, key in KEYS.items():

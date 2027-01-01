@@ -1,4 +1,4 @@
-"""One window of this repo, used from a test as a person does. For test_hcal.py and test_hcontacts.py."""
+"""One window of this repo, used from a test as a person does. For the test_*.py beside it."""
 import os, re, sys, time
 from pathlib import Path
 
@@ -12,9 +12,11 @@ RUN = f"{int(time.time()) % 10000:04}{os.getpid() % 1000:03}"     # two tests at
 
 
 class Window:
-    def __init__(self, program):
-        self.program, self.name, self.ui = program, f"test_{program}_{RUN}", Ui()
-        self.do("ui_start", command=[str(REPO / "target" / program)])
+    def __init__(self, program, *args, opened_by=None, file=None):
+        """`opened_by`: the window that opened this one. It runs already. `file`: a program that is not of this repo."""
+        self.program, self.name, self.ui = program, f"{opened_by.name}_{program}" if opened_by else f"test_{program}_{RUN}", Ui()
+        self.stopped = False
+        if not opened_by: self.do("ui_start", command=[file or str(REPO / "target" / program), *args])
 
     def do(self, tool, **a): return self.ui(tool, window=self.name, **a)
 
@@ -52,6 +54,8 @@ class Window:
             (PICTURES / f"{self.program}_{name}.png").write_bytes(self.ui.picture("ui_screenshot", window=self.name))
 
     def stop(self):
+        if self.stopped: return
+        self.stopped = True
         try: self.do("ui_stop")
         except Refused as e: print(f"   {self.name}: {e}")
         self.ui.__exit__()
