@@ -1,5 +1,21 @@
 # Data, Keys and Limits
 
+## What Is Pulled In
+
+- **The first time:** the 30 chats where something was said last, with the last 50 messages of each.
+- **After that:** everything that is new in these chats. A chat that was not here comes in when it is among your first 30.
+- Chats with one person, groups, and large groups.
+- The text of each message, who wrote it, when, and what it replies to.
+- How far the others have read your messages.
+
+Of a photo, a file, or a voice message only a word comes in, such as `[photo]` or `[file: plan.pdf]`.
+
+Channels that only send news are left out. Secret chats are only on the phone where they began, so they are never here.
+
+## What Is Sent
+
+Only what you write, and how far you have read. A message has its own number. When the line breaks and your Hero sends it again, Telegram sees that number and shows the message once.
+
 ## Where It Is Kept
 
 | What | Where |

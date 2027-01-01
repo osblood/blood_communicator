@@ -1,5 +1,20 @@
 # Data, Keys and Limits
 
+## What Is Pulled In
+
+- **The first time:** the newest 1000 mails. Older mails stay only in Gmail.
+- **After that:** everything that is new, and every change of a label, a star or a place.
+- **Of each mail:** who wrote it, who got it, the subject, the time, the text, the labels, and the names of the files.
+- Your own labels of Gmail become labels in `hmail`. A label with the same name is the same label.
+
+Drafts and chats of Gmail are not pulled in.
+
+## What Is Sent
+
+Only what you do yourself. A mail waits 5 seconds, so you can still undo it. Then Gmail sends it, in the name of your account.
+
+A mail is never sent twice. When the line breaks at the wrong moment, `hmail` says that it is not sure. Then look in Sent in Gmail before you send it again.
+
 ## Where It Is Kept
 
 | What | Where |

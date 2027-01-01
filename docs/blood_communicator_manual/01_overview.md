@@ -1,43 +1,75 @@
 # Overview
 
-**Blood Communicator holds the calendar, contacts, mail, and chats of one person on their own Hero. Heroes talk to each other directly over `hero_router` — there is no central server in the middle.**
+**Blood Communicator keeps your mail, chats, calendar and contacts on your own machine, and brings what you write straight to the machine of the other person.** No company in between keeps a copy.
 
-> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hcommunicator` is one of them, and so are its windows `hmail`, `hchat`, `hcal` and `hcontacts`.
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. Such a machine is called a *Hero*. `hcommunicator` is one of the apps, and so are its windows `hmail`, `hchat`, `hcal` and `hcontacts`.
 
-| App | Works like | Role | Ch. |
-|---|---|---|---|
-| `hcal` | Google Calendar | Day, week, month, schedule; invites and repeats | 2 |
-| `hcontacts` | Google Contacts | Address book, labels, Hero pairing, trust gate | 3 |
-| `hmail` | Gmail | Threaded Hero mail, labels, drafts, search | 4 |
-| `hchat` | Telegram | Direct chats, reliable groups, shared resources | 5 |
-| `hcommunicator` | Daemon | Serves all RPC domains, outbox, and group sync | 6, 7, 12 |
+## Why we made it
 
-## The Communicator Suite
+You write to Ann. Your words go to a company first, which keeps them and passes them on. It is the same for your calendar and your address book, and often each is with another company. So they hold your letters, and they know whom you meet and when.
 
-Every desktop app is a native BloodHeroUI window backed by the single `hcommunicator` daemon running on your Hero.
+If you and Ann each have a machine of your own, nobody has to stand in between. But then somebody must do the work that the company did. Keep a letter when Ann is off. Make sure that it is really you who writes. Keep strangers out. See that all members of a group have the same messages. That is what this app does.
 
-```mindmap
-# Blood Communicator
-- hcal (Calendar)
-  - Day, week, month, schedule
-  - Invitations & repeats
-- hcontacts (Contacts)
-  - Address book & labels
-  - Hero trust & blocking
-- hmail (Mail)
-  - Threaded inbox & labels
-  - 5-second Undo & search
-- hchat (Chat & Groups)
-  - 1:1 & reliable groups
-  - Delivery ticks & Foundry links
-- hcommunicator (Service)
-  - Foundry + SQLite store
-  - Outbox & peer group sync
-```
+## What it does
 
-## Five-Minute Walkthrough
+| Window | Works like | What you do with it |
+|---|---|---|
+| [`hmail`](04_mail.md) | Gmail | write letters, with labels, drafts and search |
+| [`hchat`](05_chat.md) | Telegram | chat with one person, or with a group of up to 200 |
+| [`hcal`](02_calendar.md) | Google Calendar | plan your week, and invite others |
+| [`hcontacts`](03_contacts.md) | Google Contacts | keep your people, and say who may write to you |
 
-Follow these five steps to start the service, pair with another Hero, and try all four desktop apps.
+You can close these windows. The service `hcommunicator` stays, and goes on with the work. A person is one person for all four: let Ann in once, and she can write, mail and invite you.
+
+## How it fits together
+
+<!-- mdbooklet:image width="100%" align="center" caption="From your window to hers. Gmail and Telegram are another way, which still has to be tried with real accounts" -->
+![Your windows, your router, hcommunicator and your data, and the same at the Hero of Ann](svg/parts.svg)
+
+1. You press Send. The window calls `hcommunicator`, which first keeps your message on your own disk.
+2. It then calls the Hero of Ann, from your router to hers. Her router proves that it is you.
+3. Her `hcommunicator` looks whether she lets you in. If so, it keeps the message and says that it has it. You see *delivered*.
+4. Is her Hero off? Then a note in your *outbox* says what she must still hear. Your Hero tries again, for seven days.
+5. Your data is in Foundry, our store for files and their history. A database, SQLite, is the working copy.
+
+In a group each member passes the messages on to the others. More in [Between Heroes](06_between_heroes.md) and [Groups that reach everyone](07_reliable_groups.md).
+
+## What makes it different
+
+- **A group has no server, and no member that it depends on.** One tick means that three Heroes have your message on disk. Then you can close your laptop, and the others bring it further.
+- **Nothing goes missing in silence.** Each member numbers their own messages in a group. So two Heroes that compare their lists see exactly what is missing.
+- **The door is yours.** Strangers wait outside until you accept them. Somebody whom you block gets the same answer as a stranger.
+- **A shared calendar is asked for, and not copied.** Take the right away, and the next look is refused. The service does this today. The windows have no page for it yet.
+- **Apps and agents use the same calls as the windows,** when you allow them.
+
+Others do other things better. With Gmail and Telegram you reach nearly everybody, and you can send files and pictures. Here you cannot do that yet.
+
+## How far it is
+
+- **It works between Heroes:** mail, chats, groups, calendar and contacts. Each chapter ends with what is missing.
+- **Groups were tested hard:** four Heroes in containers, on one machine. We cut their network, killed them while they wrote, and let three of them write 400 messages each at the same time. In the end all had the same list. See [Tested between real Heroes](10_real_heroes.md).
+- **Never tried:** two machines far apart, and a real loss of power.
+- **Gmail and Telegram are not tried with a real account.** They pass their tests, with answers that are kept in the tests. WhatsApp is not there. Nor is other mail on the internet.
+- **Missing:** files and pictures, reminders, and a sign on your screen when the window is closed.
+- **The routers can read what passes through them,** yours and that of the other. And for two people who are in no group together, both owners must first open their router by hand.
+
+The whole list is in [All features](09_all_features.md).
+
+## Where to go
+
+| You want to | Read |
+|---|---|
+| start it now | [Start in five minutes](#start-in-five-minutes), below |
+| use one of the windows | [Calendar](02_calendar.md), [Contacts](03_contacts.md), [Mail](04_mail.md), [Chat](05_chat.md) |
+| connect two Heroes | [Between Heroes](06_between_heroes.md) |
+| know how groups work | [Groups that reach everyone](07_reliable_groups.md) |
+| use it from an app or an agent | [Signals and agents](08_signals_and_agents.md), which is mostly a plan, and the schemas at the end of this book |
+| see what is there, and how it is tested | [All features](09_all_features.md), [Tested between real Heroes](10_real_heroes.md) |
+| bring in Gmail | [Gmail in Your Hero](https://publisher.twin.tf/osblood/gmail/) |
+| bring in Telegram | [Telegram in Your Hero](https://publisher.twin.tf/osblood/telegram/) |
+| know about WhatsApp | [WhatsApp and Your Hero](https://publisher.twin.tf/osblood/whatsapp/) |
+
+## Start in five minutes
 
 ### 1. Install and Start the Service
 
@@ -84,28 +116,7 @@ Before two Heroes can exchange messages, both routers must know each other (Chap
 - **Offline peers never lose messages.** Direct chats, mail, and calendar invitations queue in your local `outbox` and retry automatically for up to 7 days.
 - **Group messages survive offline writers.** As soon as a group message shows one tick, it is persisted on disk on three Heroes and keeps syncing even if you close your laptop.
 
-## Gmail, Telegram and WhatsApp
-
-Each has a book of its own:
-
-| Book | Status |
-|---|---|
-| [Gmail in Your Hero](../blood_communicator_gmail_manual/01_gmail.md) | Partly ready: read and answer Gmail in `hmail`. Not used with a real account yet |
-| [Telegram in Your Hero](../blood_communicator_telegram_manual/01_telegram.md) | Partly ready: text chats in `hchat`. Not used with a real account yet |
-| [WhatsApp and Your Hero](../blood_communicator_whatsapp_manual/01_whatsapp.md) | Coming soon: nothing in this program yet |
-
-## What Is Built, and What Is a Plan
-
-| Chapters | Scope |
-|---|---|
-| 2 to 6 | What works today across `hcal`, `hcontacts`, `hmail`, `hchat`, and Hero-to-Hero RPC. Each chapter notes what is still missing |
-| 7 | Reliable peer-to-peer groups: **built** for messages, admins, keepers, and automatic router gates; files are planned next |
-| 8 | **Proposal**: structured group signals and an event feed for local AI agents |
-| 9 | Complete feature matrix and automated test summary |
-| 10 to 11 | Multi-Hero container integration tests (`groups_boxes`) and `hflow` test scripts |
-| 12 | Generated OSchema SVG diagrams for all 10 service domains |
-
-## Words
+## The words
 
 | Word | Means |
 |---|---|

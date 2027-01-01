@@ -40,7 +40,7 @@ Press **Escape** at any time to cancel a reply, edit, or open dialog.
 
 ## Chats of Telegram
 
-Text chats of your Telegram account show in `hchat` too, beside those between Heroes: see [Telegram in Your Hero](../blood_communicator_telegram_manual/01_telegram.md). WhatsApp does not work yet: see [WhatsApp and Your Hero](../blood_communicator_whatsapp_manual/01_whatsapp.md).
+Text chats of your Telegram account show in `hchat` too, beside those between Heroes: see [Telegram in Your Hero](https://publisher.twin.tf/osblood/telegram/). WhatsApp does not work yet: see [WhatsApp and Your Hero](https://publisher.twin.tf/osblood/whatsapp/).
 
 ## Missing
 

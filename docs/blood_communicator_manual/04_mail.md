@@ -1,6 +1,6 @@
 # Mail
 
-**`hmail` is threaded, Gmail-style mail delivered directly between Heroes. It can also read and answer your Gmail: see [Gmail in Your Hero](../blood_communicator_gmail_manual/01_gmail.md). It does not speak SMTP or IMAP.**
+**`hmail` is threaded, Gmail-style mail delivered directly between Heroes. It can also read and answer your Gmail: see [Gmail in Your Hero](https://publisher.twin.tf/osblood/gmail/). It does not speak SMTP or IMAP.**
 
 <!-- mdbooklet:image width="100%" align="center" caption="hmail inbox in light theme: Compose button, standard boxes (Inbox, Starred, Sent, Drafts, All mail, Spam, Trash), custom color labels (Release, Urgent), and operator-aware search bar." -->
 ![hmail inbox in light theme with folders, Release and Urgent labels, and message list](img/mail_inbox_light.png)
