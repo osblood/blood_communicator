@@ -16,9 +16,9 @@ GroupResource = {
 # Conversation [rootobject]
 # All that was said with one contact, or in one group. Each Hero keeps its own.
 Conversation = {
-  contact_sid?:  str @index @unique @ref(contacts:Contact, restrict)  # ?=a group
-  group_key:     str @index     # 32 hex, the same on every Hero; ""=with one contact
-  title:         str            # of a group; ""=with one contact
+  contact_sid?:  str @index @unique @ref(contacts:Contact, restrict)  # ?=a group, or a chat outside
+  group_key:     str @index     # 32 hex, the same on every Hero; ""=with one contact, or outside
+  title:         str            # of a group and of a chat outside; ""=with one contact
   admin_key:     str            # router key of who made the group
   admin_keys:    [str]          # router keys of who may change the group; []=an old group, where only admin_key may
   keepers:       [str]          # router keys of members that only keep copies
@@ -33,4 +33,10 @@ Conversation = {
   their_read_at: otime          # how far they have read; of a group: the one who read least; of an old group: who read most
   muted:         bool
   pinned:        bool
+  account_sid:   str @index     # a chat outside, over this account of the owner; ""=between Heroes
+  outside_id:    str @index     # what it is there: user/7, chat/8 or channel/9
+  outside_hash:  i64            # what they want to see beside that
+  outside_top:   i64            # the newest id there that we have
+  outside_group: bool
+  tell_read:     bool           # they must still hear that the owner has read it
 }

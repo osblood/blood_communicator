@@ -1,0 +1,139 @@
+/// What the domain `accounts` does. No transaction is open while the other side is asked: see `App` in main.blood.
+namespace comm.accounts
+
+/// So long a sign-in waits for the owner.
+priv const WAITS: i64 = 900
+
+pub layer AccountsApi.Live: AccountsApi needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, http.Client, comm.Secrets, comm.Memory, comm.Telegram } {
+    fn gmail_connect_start(req: ConnectReq) -> ConnectPage fails { rpcbin.Fault } {
+        let app = comm.google_app() catch { gmail.Trouble.Refused(why) => fail store.refused(why), rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail said(e) }
+        let w = gmail.Waiting.new(std.sys.Random.bytes(64) catch { _ => fail rpcbin.Fault { status: 2, code: -32603, text: "no random numbers" } }, req.may_write)
+        comm.Memory.begin(w, comm.now() + WAITS)
+        ConnectPage { page: w.page(app) }
+    }
+    fn gmail_connect_finish(address: str) -> Account fails { rpcbin.Fault } {
+        try { finish(address)? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, t => fail said(t) }
+    }
+    fn account_look(account_sid: str) -> Account fails { rpcbin.Fault } {
+        let a = store.get<Account>(account_sid)?
+        if a.state == .SignIn { fail store.refused("${a.address}: connect it again. ${a.trouble}") }
+        comm.Memory.look_at(account_sid, 0)
+        a
+    }
+
+    fn telegram_code_send(phone: str) -> TelegramStep fails { rpcbin.Fault } {
+        let number = phone.replace(" ", "")
+        if !number.starts_with("+") || number.len() < 8 { fail store.refused("phone: with + and the country, such as +32 470 00 00 00") }
+        let app = comm.telegram_app()?
+        let (session, sent) = comm.Telegram.send_code(app, number) catch { t => fail told(t) }
+        comm.Memory.keep_telegram(.Some(comm.TelegramBegun { session, phone: number, hash: sent.hash.clone(), until: comm.now() + WAITS }))
+        TelegramStep { place: sent.place.clone(), password: false }
+    }
+    fn telegram_code_enter(code: str) -> TelegramStep fails { rpcbin.Fault } {
+        let b = begun()?
+        let app = comm.telegram_app()?
+        let who = comm.Telegram.enter_code(app, b.session, b.phone, b.hash, code.replace(" ", "")) catch { t => fail told(t) }
+        if who is .Some(o) { TelegramStep { place: "", password: false, account: .Some(joined(b, o)?) } } else { TelegramStep { place: "", password: true } }
+    }
+    fn telegram_password_enter(password: str) -> TelegramStep fails { rpcbin.Fault } {
+        let b = begun()?
+        let app = comm.telegram_app()?
+        let o = comm.Telegram.enter_password(app, b.session, password) catch { t => fail told(t) }
+        TelegramStep { place: "", password: false, account: .Some(joined(b, o)?) }
+    }
+
+    fn account_disconnect(req: DisconnectReq) -> Disconnected fails { rpcbin.Fault } {
+        let a = store.get<Account>(req.account_sid)?
+        let lasting = comm.Secrets.look(a.secret_key)?
+        let why = if lasting.is_empty() { "the key was not there any more" } else { match a.kind {
+            .Gmail => try { gmail.revoke(lasting)?; "" } catch { t => t.text() },
+            .Telegram => try { comm.Telegram.leave(comm.telegram_app()?, comm.session_for(a)?)?; "" } catch { rpcbin.Fault { text, .. } => text.clone(), t => t.text() },
+        } }
+        // Gone here in any case: an owner who wants it off must not have to wait for the other side.
+        comm.Secrets.forget(a.secret_key)?
+        comm.Memory.keep_token(a.secret_key, "", 0)
+        let erased = try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { leave(a, req.erase)? } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+        Disconnected { revoked: why.is_empty(), why, erased }
+    }
+    fn account_file(req: FileReq) -> FileData fails { rpcbin.Fault } {
+        let m = store.get<comm.mail.Mail>(req.mail_sid)?
+        for f in m.files {
+            if f.part != req.part { continue }
+            let a = store.get<Account>(m.account_sid)?
+            let id = m.their_sid[(m.their_sid.rfind("/") ?? 0) + 1..m.their_sid.len()].clone()
+            let data = try { gmail.file(comm.token_for(a)?, id, f.part)? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, t => fail said(t) }
+            return FileData { name: f.name.clone(), mime: f.mime.clone(), data: rpcbin.Bin { bytes: data } }
+        }
+        fail comm.missing("the file ${req.part}")
+    }
+}
+
+priv fn begun() -> comm.TelegramBegun needs { std.sys.Clock, comm.Memory } fails { rpcbin.Fault } { comm.Memory.telegram(comm.now()) ?? { fail store.refused("no sign-in waits (it waits 15 minutes): ask for a code first") } }
+
+/// What Telegram said, as an answer of ours.
+priv fn told(t: telegram.Trouble) -> rpcbin.Fault { match t { .Later { .. } | .Wait(_) => rpcbin.Fault { status: 8, code: -32058, text: t.text() }, _ => store.refused(t.text()) } }
+
+/// Signed in: the key goes to the secrets, and the account into the rows.
+priv fn joined(b: comm.TelegramBegun, o: telegram.Owner) -> Account needs { sql.Db, store.Place, std.sys.Clock, comm.Secrets, comm.Memory } fails { rpcbin.Fault } {
+    let user = "${o.id}"
+    let key = comm.telegram_secret(user)
+    comm.Secrets.keep(key, comm.session_line(b.session), "blood_communicator: the key of the Telegram account ${b.phone}")?
+    comm.Memory.keep_telegram(.None)
+    let a = try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        let a = Account { kind: .Telegram, address: b.phone.clone(), outside_id: user.clone(), state: .On, may_write: true, secret_key: key.clone(), cursor: "", trouble: "" }
+        for x in store.having<Account>([store.word_cell("outside_id", user)])? { if x.kind == .Telegram { a = x.clone(); a.state = .On; a.address = b.phone.clone(); a.trouble = "" } }
+        let a = store.put(a)?
+        comm.take_back(a)?
+        a
+    } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+    comm.Memory.look_at(a.sid ?? "", 0)
+    a
+}
+
+/// What the other side said, as an answer of ours.
+priv fn said(t: gmail.Trouble) -> rpcbin.Fault { match t { .Later { why, .. } => rpcbin.Fault { status: 8, code: -32058, text: why.clone() }, .Gone => comm.missing("this"), _ => store.refused(t.text()) } }
+
+priv fn finish(address: str) -> Account needs { sql.Db, store.Place, std.sys.Clock, http.Client, comm.Secrets, comm.Memory } fails { rpcbin.Fault, gmail.Trouble } {
+    let .Some(w) = comm.Memory.begun(comm.now()) else { fail store.refused("no sign-in waits (it waits 15 minutes): start again") }
+    let code = w.code_in(address)?
+    // A code works once.
+    comm.Memory.end()
+    let t = comm.google_app()?.take_code(w, code)?
+    let who = std.text.lower(gmail.owner(t.token)?.mail)
+    let key = comm.secret_for(who)
+    comm.Secrets.keep(key, t.lasting, "blood_communicator: the key of the Gmail account $who")?
+    comm.Memory.keep_token(key, t.token, comm.now() + t.seconds)
+    let a = try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        let a = Account { kind: .Gmail, address: who.clone(), outside_id: who.clone(), state: .On, may_write: t.write, secret_key: key.clone(), cursor: "", trouble: "" }
+        // Connected again: it goes on where it was.
+        for x in store.having<Account>([store.word_cell("address", who)])? { if x.kind == .Gmail { a = x.clone(); a.state = .On; a.may_write = t.write; a.trouble = "" } }
+        store.put(a)?
+    } }? } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+    comm.Memory.look_at(a.sid ?? "", 0)
+    a
+}
+
+/// Takes the account out of the rows. Gives how many mails and messages went along.
+priv fn leave(a: Account, erase: bool) -> u32 needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let sid = (a.sid ?? "").clone()
+    let n: u32 = 0
+    for m in store.having<comm.mail.Mail>([store.word_cell("account_sid", sid)])? {
+        if erase { let _ = store.delete<comm.mail.Mail>(m.sid ?? "")?; n += 1; continue }
+        if m.errand is .None { continue }
+        let x = m.clone()
+        // What did not leave is a draft again.
+        if m.errand is .Some(.Send) { x.draft = true; x.deliveries = [] }
+        x.errand = .None
+        let _ = store.set(x)?
+    }
+    for c in store.having<comm.messages.Conversation>([store.word_cell("account_sid", sid)])? {
+        // Without its account nobody can write in it any more.
+        // One where nothing is to read would only be in the way.
+        if !erase && c.last_at.secs > 0 { let x = c.clone(); x.left = true; x.tell_read = false; let _ = store.set(x)?; continue }
+        for m in store.having<comm.messages.Message>([store.word_cell("conversation_sid", c.sid ?? "")])? { let _ = store.delete<comm.messages.Message>(m.sid ?? "")?; n += 1 }
+        let _ = store.delete<comm.messages.Conversation>(c.sid ?? "")?
+    }
+    for l in store.having<OutsideLabel>([store.word_cell("account_sid", sid)])? { let _ = store.delete<OutsideLabel>(l.sid ?? "")? }
+    let _ = store.delete<Account>(sid)?
+    n
+}

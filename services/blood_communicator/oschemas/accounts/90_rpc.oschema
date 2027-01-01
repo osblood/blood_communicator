@@ -1,0 +1,59 @@
+# blood_communicator.accounts — custom RPCs
+
+ConnectReq = {
+  may_write: bool         # false=only reading
+}
+
+# The owner opens `page`, says yes, and gives the address where the browser ends to gmail_connect_finish
+ConnectPage = {
+  page: str
+}
+
+DisconnectReq = {
+  account_sid: str
+  erase:       bool  # also what was pulled in
+}
+
+Disconnected = {
+  revoked: bool  # false=the other side could not be told: take the right away there
+  why:     str   # ""=revoked
+  erased:  u32
+}
+
+FileReq = {
+  mail_sid: str
+  part:     str
+}
+
+# A file of a mail, asked from where the mail is
+FileData = {
+  name: str
+  mime: str
+  data: obin
+}
+
+# Where a sign-in at Telegram is now
+TelegramStep = {
+  place:    str        # where the owner finds the code; ""=it was entered
+  password: bool       # the account has a password too: telegram_password_enter
+  account?: Account    # done
+}
+
+service AccountsService {
+  version:     "0.1.0"
+  description: "Accounts of the owner outside the Heroes, such as Gmail and Telegram: connect, disconnect, and what is not pulled in by itself."
+
+  # ── Gmail ────────────────────────────────────────────────────────────────
+  gmail_connect_start(req: ConnectReq)       -> ConnectPage   # a sign-in waits 15 minutes
+  gmail_connect_finish(address: str)         -> Account       # the whole address where the browser ended
+
+  # ── Telegram ─────────────────────────────────────────────────────────────
+  telegram_code_send(phone: str)             -> TelegramStep  # with + and the country; waits 15 minutes
+  telegram_code_enter(code: str)             -> TelegramStep
+  telegram_password_enter(password: str)     -> TelegramStep
+
+  # ── all ──────────────────────────────────────────────────────────────────
+  account_look(account_sid: str)             -> Account       # look now, not in a minute
+  account_disconnect(req: DisconnectReq)     -> Disconnected
+  account_file(req: FileReq)                 -> FileData
+}

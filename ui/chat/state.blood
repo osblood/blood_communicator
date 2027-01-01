@@ -96,9 +96,14 @@ pub fn State.message(s: State, sid: str) -> Option<comm_client.messages.Message>
     .None
 }
 
+/// A chat over an account of the owner elsewhere, such as Telegram.
+pub fn outside(c: comm_client.messages.Conversation) -> bool { c.account_sid.len() > 0 }
+/// Whether more than one other person talks in it.
+pub fn many(c: comm_client.messages.Conversation) -> bool { c.group_key.len() > 0 || c.outside_group }
+
 /// What a chat is called.
 pub fn State.title(s: State, c: comm_client.messages.Conversation) -> str {
-    if c.group_key.len() > 0 { return c.title.clone() }
+    if c.group_key.len() > 0 || outside(c) { return c.title.clone() }
     for p in s.people.contacts { if p.sid == c.contact_sid { return p.display_name.clone() } }
     "Somebody"
 }

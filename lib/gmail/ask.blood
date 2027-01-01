@@ -1,0 +1,93 @@
+/// One question to Google, and what its refusals mean for who asks.
+namespace gmail
+
+pub enum Trouble {
+    /// Google does not accept us any more: the owner has to connect again.
+    SignIn { why: str }
+    /// It can go well later. `done`: Google may have done it all the same, so a mail must not be sent again.
+    Later { why: str, done: bool }
+    /// It will not go well by trying again.
+    Refused { why: str }
+    /// What was asked for is not there.
+    Gone
+}
+
+pub fn Trouble.text(t: Trouble) -> str {
+    match t { .SignIn(why) => why.clone(), .Later { why, .. } => why.clone(), .Refused(why) => why.clone(), .Gone => "Google does not have it (any more)" }
+}
+
+/// The largest answer: a mail of Gmail is at most 25 MB with its files, which base64 makes a third larger.
+priv const MOST_BYTES: u64 = 40_000_000
+
+@derive(std.Json)
+priv struct Reason { priv reason: str = "" }
+@derive(std.Json)
+priv struct ErrorBody { priv message: str = "", priv errors: Vec<Reason> = [] }
+@derive(std.Json)
+priv struct ApiError { priv error: ErrorBody }
+@derive(std.Json)
+priv struct TokenError { priv error: str = "", priv error_description: str = "" }
+
+priv fn no_header<T>() -> T fails { Trouble } { fail Trouble.Refused("a header that is none") }
+
+/// What an answer that is no success means.
+pub fn trouble_of(status: u16, body: str) -> Trouble {
+    let api: Option<ApiError> = try std.json.decode<ApiError>(body)
+    if api is .Some(x) {
+        let why = if x.error.message.is_empty() { "Google answered $status" } else { "Google: ${x.error.message}" }
+        let slow = x.error.errors.any({ r => r.reason == "rateLimitExceeded" || r.reason == "userRateLimitExceeded" || r.reason == "dailyLimitExceeded" })
+        return sort_out(status, why, slow)
+    }
+    let token: Option<TokenError> = try std.json.decode<TokenError>(body)
+    if token is .Some(x) && !x.error.is_empty() {
+        let why = "Google: ${if x.error_description.is_empty() { x.error.clone() } else { "${x.error_description} (${x.error})" }}"
+        // The owner took our right away, or it ran out.
+        if x.error == "invalid_grant" { return .SignIn(why) }
+        return sort_out(status, why, false)
+    }
+    sort_out(status, "Google answered $status", false)
+}
+
+priv fn sort_out(status: u16, why: str, slow: bool) -> Trouble {
+    if status == 401 { return .SignIn(why.clone()) }
+    if status == 404 { return .Gone }
+    if status == 429 || slow { return .Later { why: why.clone(), done: false } }
+    if status >= 500 { return .Later { why: why.clone(), done: true } }
+    .Refused(why.clone())
+}
+
+/// No answer came. Only when we never reached Google is it sure that nothing was done.
+priv fn not_reached(e: http.ClientError) -> Trouble {
+    let done = match e {
+        .Request { kind: .Connect { .. }, .. } | .Request { kind: .Dns { .. }, .. } | .Request { kind: .Tls { .. }, .. } | .Request { kind: .Timeout { phase: .Connect }, .. } => false,
+        _ => true,
+    }
+    .Later { why: "Google is not reached: ${e.describe()}", done }
+}
+
+priv fn answer_of(r: Result<http.ClientResponse, http.ClientError>) -> str fails { Trouble } {
+    match r {
+        .Ok(a) => {
+            let text = std.text.from_utf8(a.body) catch { _ => fail Trouble.Refused("Google answered something that is no text") }
+            if a.status >= 300 { fail trouble_of(a.status, text) }
+            text
+        },
+        .Err(e) => fail not_reached(e),
+    }
+}
+
+/// Without a header that says who we are beyond the token: nothing of the owner goes along.
+priv fn with_token(move r: http.ClientRequest, token: str) -> http.ClientRequest fails { Trouble } {
+    let q = r.with_bearer(token) catch { _ => return no_header()? }
+    q.with_max_response_bytes(MOST_BYTES)
+}
+
+priv fn ask(r: http.ClientRequest) -> str needs { http.Client } fails { Trouble } {
+    let all = http.Client.execute_all([r.clone()], 1)
+    if all.is_empty() { fail Trouble.Later { why: "no answer", done: true } }
+    answer_of(all[0])?
+}
+
+priv fn read<T: std.Json>(text: str) -> T fails { Trouble } {
+    std.json.decode<T>(text) catch { e => fail Trouble.Refused("Google answered something else than we know: ${e.format()}") }
+}

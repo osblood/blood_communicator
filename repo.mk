@@ -16,6 +16,10 @@ gen-check lint test build release windows: client
 client: gen
 	@scripts/client.sh
 
+.PHONY: clients
+clients: ## The calls that we make to the secrets of hero_router, from its schemas (only when these changed)
+	@python3 ../blood_lib/scripts/calls.py server/clients/secrets.blood comm.router_secrets hero_router/services/hero_router/oschemas hero_router secrets:secret_exists,secret_get_by_key,secret_set,secret_delete
+
 ##@ Windows
 windows: ## Build hmail, hchat, hcal and hcontacts (on Linux once before: make setup in ../blood_lib)
 	@../blood_lib/scripts/build_window.py mail_app.main target/hmail

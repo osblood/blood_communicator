@@ -38,6 +38,10 @@ Press **Escape** at any time to cancel a reply, edit, or open dialog.
 
 **Group membership opens router gates automatically.** When you join a group, `hcommunicator` registers the other members on your router for the `guest` domain only. Only your initial 1:1 pairing with a person requires manual router setup (Chapter 6).
 
+## Chats of Telegram
+
+Text chats of your Telegram account show in `hchat` too, beside those between Heroes: see [Telegram in Your Hero](../blood_communicator_telegram_manual/01_telegram.md). WhatsApp does not work yet: see [WhatsApp and Your Hero](../blood_communicator_whatsapp_manual/01_whatsapp.md).
+
 ## Missing
 
 | Feature | Current status |

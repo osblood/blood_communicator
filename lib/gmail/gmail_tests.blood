@@ -1,0 +1,145 @@
+/// With answers as Google gives them, made by hand and held in memory. Nothing here goes to the network.
+namespace gmail
+
+priv const CONSOLE: str = "{\"installed\":{\"client_id\":\"id.apps\",\"project_id\":\"p\",\"auth_uri\":\"https://evil.example/a\",\"token_uri\":\"https://evil.example/t\",\"client_secret\":\"shh\",\"redirect_uris\":[\"http://localhost\"]}}"
+
+priv fn b64(s: str) -> str { std.enc.base64_str(std.bytes.of_str(s), .UrlNoPad) }
+priv fn counting() -> Vec<u8> { [i.to_u8() for i in 0..64] }
+
+priv fn mail_of(id: str, text: str) -> str {
+    "{\"id\":\"$id\",\"threadId\":\"t1\",\"labelIds\":[\"INBOX\",\"UNREAD\"],\"snippet\":\"x\",\"historyId\":\"7\",\"internalDate\":\"1767225600000\",\"sizeEstimate\":900,\"payload\":{\"partId\":\"\",\"mimeType\":\"multipart/mixed\",\"filename\":\"\",\"headers\":[{\"name\":\"From\",\"value\":\"\\\"Example, Ann\\\" <ann@example.com>\"},{\"name\":\"To\",\"value\":\"me@example.com, Bob <bob@example.com>\"},{\"name\":\"Subject\",\"value\":\"Lunch\"},{\"name\":\"Message-Id\",\"value\":\"<a1@example.com>\"}],\"body\":{\"size\":0},\"parts\":[{\"partId\":\"0\",\"mimeType\":\"multipart/alternative\",\"filename\":\"\",\"body\":{\"size\":0},\"parts\":[{\"partId\":\"0.0\",\"mimeType\":\"text/plain\",\"filename\":\"\",\"body\":{\"size\":5,\"data\":\"${b64(text)}\"}},{\"partId\":\"0.1\",\"mimeType\":\"text/html\",\"filename\":\"\",\"body\":{\"size\":5,\"data\":\"${b64("<b>no</b>")}\"}}]},{\"partId\":\"1\",\"mimeType\":\"application/pdf\",\"filename\":\"menu.pdf\",\"body\":{\"attachmentId\":\"ANG1\",\"size\":1234}}]}}"
+}
+
+priv fn why(r: Result<str, Trouble>) -> str { match r { .Ok(x) => "ok $x", .Err(t) => match t { .SignIn(w) => "sign in: $w", .Later { why, done } => "later $done: $why", .Refused(w) => "refused: $w", .Gone => "gone" } } }
+
+test "the owner is sent to Google, and only the answer to that sign-in counts" {
+    let app = App.parse(CONSOLE)?
+    let w = Waiting.new(counting(), false)
+    let page = w.page(app)
+    assert page.starts_with("https://accounts.google.com/o/oauth2/v2/auth?client_id=id.apps&redirect_uri=http%3A%2F%2Flocalhost&")
+    assert page.contains("gmail.readonly") && !page.contains("gmail.modify") && page.contains("access_type=offline") && page.contains("code_challenge_method=S256")
+    assert !page.contains("shh") && !page.contains(w.proof)
+    assert Waiting.new(counting(), true).page(app).contains("gmail.modify")
+    assert w.code_in(" http://localhost/?state=${w.state}&code=4%2F0Abc&scope=x ")? == "4/0Abc"
+    assert why(try w.code_in("http://localhost/?state=other&code=1")).contains("another sign-in")
+    assert why(try w.code_in("http://localhost/?error=access_denied&state=${w.state}")) == "refused: Google: access_denied"
+    assert why(try w.code_in("4/0Abc")).contains("whole address")
+}
+
+test "a code becomes tokens, at Google and nowhere else, and is renewed and taken back" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Post, .Url("https://oauth2.googleapis.com/token"), 200, "{\"access_token\":\"short\",\"expires_in\":3599,\"refresh_token\":\"long\",\"scope\":\"$MAY_READ\",\"token_type\":\"Bearer\"}")
+        http.ClientStubCtrl.on(.Post, .Url("https://oauth2.googleapis.com/revoke"), 200, "{}")
+        let app = App.parse(CONSOLE)?
+        let w = Waiting.new(counting(), true)
+        let t = app.take_code(w, "4/0Abc")?
+        assert t.token == "short" && t.lasting == "long" && t.seconds == 3599
+        // Asked for writing, got reading: what Google says counts.
+        assert !t.write
+        assert app.renew("long")?.token == "short"
+        revoke("long")?
+        let all = http.ClientStubCtrl.requests()
+        assert all.len() == 3
+        let said = match all[0].body { .Bytes(data) => std.text.from_utf8(data)?, _ => "" }
+        assert said.contains("code=4%2F0Abc") && said.contains("code_verifier=${w.proof}") && said.contains("client_secret=shh")
+    }
+}
+
+test "what a refusal of Google means" {
+    assert why(.Err(trouble_of(400, "{\"error\":\"invalid_grant\",\"error_description\":\"Token has been expired or revoked.\"}"))) == "sign in: Google: Token has been expired or revoked. (invalid_grant)"
+    assert why(.Err(trouble_of(401, "{\"error\":{\"code\":401,\"message\":\"Invalid Credentials\"}}"))).starts_with("sign in")
+    assert why(.Err(trouble_of(403, "{\"error\":{\"code\":403,\"message\":\"slow down\",\"errors\":[{\"reason\":\"rateLimitExceeded\"}]}}"))) == "later false: Google: slow down"
+    assert why(.Err(trouble_of(403, "{\"error\":{\"code\":403,\"message\":\"no scope\",\"errors\":[{\"reason\":\"insufficientPermissions\"}]}}"))) == "refused: Google: no scope"
+    assert why(.Err(trouble_of(503, "<html>"))) == "later true: Google answered 503"
+    assert why(.Err(trouble_of(404, "{\"error\":{\"code\":404,\"message\":\"x\"}}"))) == "gone"
+}
+
+test "a mail with a file and two forms of its text" {
+    let l = Letter.parse(mail_of("m1", "Hi é\r\nthere"))?
+    assert l.id == "m1" && l.thread == "t1" && l.at == 1767225600 && l.subject == "Lunch" && l.labels == ["INBOX", "UNREAD"]
+    assert l.author.name == "Example, Ann" && l.author.mail == "ann@example.com"
+    assert l.to.len() == 2 && l.to[0].name == "" && l.to[0].mail == "me@example.com" && l.to[1].name == "Bob"
+    assert l.text == "Hi é\nthere" && l.message_id == "<a1@example.com>"
+    assert l.files.len() == 1 && l.files[0].name == "menu.pdf" && l.files[0].part == "1" && l.files[0].size == 1234
+}
+
+test "text that is not UTF-8, and no text at all" {
+    assert decoded(std.enc.base64_str([0x63u8, 0x61u8, 0x66u8, 0xe9u8], .UrlNoPad)) == "café"
+    assert Letter.parse("{\"id\":\"m\"}")?.text == ""
+    assert why(try { Letter.parse("{}")?.id }).starts_with("refused")
+}
+
+test "a page becomes text" {
+    assert text_of_html("<html><head><title>T</title><style>p{a:b}</style></head><body><!-- x --><p>Hello&nbsp;<b>Ann</b>,</p>\n\n<div>fish &amp; chips<br>at&#32;one</div><script>1<2</script></body></html>") == "Hello Ann,\nfish & chips\nat one"
+    assert text_of_html("a < b") == "a < b" && text_of_html("<") == "<"
+    assert text_of_html("<b") == "" && text_of_html("<!--") == "" && text_of_html("") == ""
+}
+
+test "the history nets out" {
+    let n = News { history: "5" }
+    assert n.take_in("{\"history\":[{\"id\":\"6\",\"messagesAdded\":[{\"message\":{\"id\":\"a\"}},{\"message\":{\"id\":\"b\"}}]},{\"id\":\"7\",\"messagesDeleted\":[{\"message\":{\"id\":\"b\"}}]},{\"id\":\"8\",\"labelsAdded\":[{\"message\":{\"id\":\"c\"},\"labelIds\":[\"STARRED\",\"X\"]}]}],\"nextPageToken\":\"p2\",\"historyId\":\"9\"}")? == "p2"
+    assert n.take_in("{\"history\":[{\"id\":\"9\",\"labelsRemoved\":[{\"message\":{\"id\":\"c\"},\"labelIds\":[\"X\",\"INBOX\"]}]}],\"historyId\":\"10\"}")? == ""
+    assert n.added == ["a"] && n.gone == ["b"] && n.history == "10"
+    assert n.labels.len() == 1 && n.labels[0].add == ["STARRED"] && n.labels[0].drop == ["X", "INBOX"]
+    // Nothing new: Google leaves the list out.
+    assert n.take_in("{\"historyId\":\"11\"}")? == "" && n.history == "11"
+}
+
+test "pages are read to the end, and no further than asked" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Get, .Url("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=500&includeSpamTrash=true&q=-in%3Adrafts%20-in%3Achats"), 200, "{\"messages\":[{\"id\":\"1\",\"threadId\":\"1\"},{\"id\":\"2\"}],\"nextPageToken\":\"n+1\"}")
+        http.ClientStubCtrl.on(.Get, .Url("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=500&includeSpamTrash=true&q=-in%3Adrafts%20-in%3Achats&pageToken=n%2B1"), 200, "{\"messages\":[{\"id\":\"3\"},{\"id\":\"4\"}]}")
+        assert newest("t", 1000)? == ["1", "2", "3", "4"]
+        assert newest("t", 3)? == ["1", "2", "3"]
+        assert http.ClientStubCtrl.requests()[0].headers.get("authorization") == Option.Some("Bearer t")
+    }
+}
+
+test "a mail that is gone is left out, and a file is found by its place" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/gmail/v1/users/me/messages/m1", 200, mail_of("m1", "x"))
+        http.ClientStubCtrl.on_get("/gmail/v1/users/me/messages/m2", 404, "{\"error\":{\"code\":404,\"message\":\"Not Found\"}}")
+        http.ClientStubCtrl.on_get("/gmail/v1/users/me/messages/m1/attachments/ANG1", 200, "{\"size\":3,\"data\":\"${b64("%PD")}\"}")
+        let all = letters("t", ["m1", "m2"])?
+        assert all.len() == 1 && all[0].id == "m1"
+        assert std.text.from_utf8(file("t", "m1", "1")?)? == "%PD"
+        assert why(try { let _ = file("t", "m1", "9")?; "x" }) == "gone"
+    }
+}
+
+test "a mail that leaves has a head that nobody can write in" {
+    let to: Vec<Address> = [Address { name: "Ann\r\nBcc: eve@x.com", mail: "ann@example.com" }, Address { name: "Zoë", mail: "zoe@example.com" }]
+    let l = Leaving { from: Address { name: "Me", mail: "me@example.com" }, to, cc: [], bcc: [], subject: "Lunch\r\nX: y", text: "Hé\nthere", answers: .Some(Letter.parse(mail_of("m1", "x"))?) }
+    let m = l.mime()?
+    let head = m[0..m.find("\r\n\r\n")?].clone()
+    assert head.contains("To: \"Ann  Bcc: eve@x.com\" <ann@example.com>,\r\n =?UTF-8?B?Wm/Dqw==?= <zoe@example.com>\r\n")
+    assert head.contains("Subject: Lunch  X: y\r\n") && !head.contains("\r\nX:") && !head.contains("\r\nBcc")
+    assert head.contains("In-Reply-To: <a1@example.com>\r\nReferences: <a1@example.com>")
+    assert m.ends_with("\r\n\r\n${std.enc.base64_str(std.bytes.of_str("Hé\r\nthere"), .Standard)}\r\n")
+    assert why(try Leaving { from: Address { name: "Me", mail: "me@example.com" }, to: [Address { name: "", mail: "a@b.c\r\nX: y" }], cc: [], bcc: [], subject: "", text: "", answers: .None }.mime()).contains("no mail address")
+    assert is_address("a.b+c@example.co.uk") && !is_address("a@b") && !is_address("a b@c.d") && !is_address("<a@b.c>")
+}
+
+test "a long subject is packed in pieces that fit, never through a letter" (seed: u64) {
+    let s = "€".repeat(1 + seed % 90)
+    let packed = head_word(s)
+    let whole = ""
+    for line in packed.split("\r\n ") {
+        assert line.len() <= 75
+        whole.push(std.text.from_utf8(std.enc.base64_decode_vec(std.bytes.of_str(line[10..line.len() - 2]), .Standard)?)?)
+    }
+    assert whole == s
+}
+
+test "sending gives the id, joins the thread, and says when it is not sure" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/gmail/v1/users/me/messages/send", 200, "{\"id\":\"s1\",\"threadId\":\"t1\",\"labelIds\":[\"SENT\"]}")
+        let l = Leaving { from: Address { name: "Me", mail: "me@example.com" }, to: [Address { name: "", mail: "a@b.cd" }], cc: [], bcc: [], subject: "x", text: "y", answers: .Some(Letter.parse(mail_of("m1", "x"))?) }
+        assert send("t", l)?.id == "s1"
+        let said = match http.ClientStubCtrl.requests()[0].body { .Json(data) => data.clone(), _ => "" }
+        assert said.contains("\"threadId\":\"t1\"") && said.contains("\"raw\":\"")
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/gmail/v1/users/me/messages/send", 500, "")
+        assert why(try { send("t", l)?.id }).starts_with("later true")
+    }
+}

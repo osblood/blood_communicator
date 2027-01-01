@@ -33,6 +33,7 @@ reach everyone, files, signals and agents.
 | `calendar` | we | calendars, events, invitations, when others may book |
 | `messages` | we | conversations with a contact or a group, and what is said in them |
 | `mail` | we | mail between Heroes: threads, labels, drafts, archive, spam, trash, search |
+| `accounts` | we | the Gmail and Telegram accounts of the owner: connect, state, disconnect |
 | `outbox` | we | what other Heroes must still hear |
 | `people` | we | the methods of `guest`, asked at the Hero of a contact |
 | **`guest`** | **everybody** | all that another Hero can do here |
@@ -135,13 +136,17 @@ make test-two-heroes    # two people on two Heroes use hmail and hchat: this acc
 
 ## Not there yet
 
-- **Only between Heroes.** `mail` does not reach an address on the internet.
+- **Gmail and Telegram were not used with a real account yet.** `hcommunicator account` connects them. The tests keep the
+  answers of both sides in memory. What works and what not: [Gmail](docs/blood_communicator_gmail_manual/01_gmail.md),
+  [Telegram](docs/blood_communicator_telegram_manual/01_telegram.md).
+- **No WhatsApp:** [why, and what can be done](docs/blood_communicator_whatsapp_manual/01_whatsapp.md).
+- Other mail on the internet than Gmail is not reached: no SMTP, no IMAP.
 - Between two real Heroes it was used on one machine. Not over the network between two.
 - No files with a mail or a message, no formatted text, no reactions, no "is typing", no notification outside the window.
 - `hcal`: a repeating event is changed as a whole series, or ended from one day on. One single time of it cannot be moved or
   deleted: the contract has no exceptions. When others may book, and the calendars of others, are in the contract and not in the window.
 - `hcontacts`: no import, no pictures, no search for doubles.
-- From `hero_communicator`: channels, internet mail, Telegram and WhatsApp, notes, tasks, import of contacts and calendars,
+- From `hero_communicator`: channels, internet mail over SMTP and IMAP, WhatsApp, notes, tasks, import of contacts and calendars,
   search by ledger name.
 - Mail and chat read all rows at each change. That is fast for thousands, and was not measured for more.
 - **Repeating events:** daily and weekly only, in UTC. So a weekly event moves an hour with summer time, and so do the

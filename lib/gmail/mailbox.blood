@@ -1,0 +1,175 @@
+/// The mailbox: who it is of, its labels, what is new, mails, changes, sending.
+namespace gmail
+
+priv const AT: str = "https://gmail.googleapis.com/gmail/v1/users/me"
+/// So many questions at the same time.
+priv const SIDE_BY_SIDE: u64 = 5
+
+@derive(std.Json)
+pub struct Owner { @std.Json(rename: "emailAddress") pub mail: str = "", @std.Json(rename: "historyId") pub history: str = "" }
+
+/// Whose mailbox it is, and how far its history is now.
+pub fn owner(token: str) -> Owner needs { http.Client } fails { Trouble } {
+    let o = read<Owner>(ask(with_token(http.ClientRequest.get("$AT/profile"), token)?)?)?
+    if o.mail.is_empty() || o.history.is_empty() { fail Trouble.Refused("Google did not say whose mailbox it is") }
+    o
+}
+
+@derive(std.Json)
+pub struct Label { pub id: str = "", pub name: str = "", @std.Json(rename: "type") pub kind: str = "" }
+@derive(std.Json)
+priv struct LabelPage { priv labels: Vec<Label> = [] }
+
+/// The labels that the owner made.
+pub fn labels(token: str) -> Vec<Label> needs { http.Client } fails { Trouble } {
+    let all = read<LabelPage>(ask(with_token(http.ClientRequest.get("$AT/labels"), token)?)?)?.labels
+    [l.clone() for l in all if l.kind == "user" && !l.id.is_empty() && !l.name.is_empty()]
+}
+
+@derive(std.Json)
+priv struct NewLabel { priv name: str }
+
+/// Makes a label for the owner.
+pub fn make_label(token: str, name: str) -> Label needs { http.Client } fails { Trouble } {
+    let l = read<Label>(ask(with_token(http.ClientRequest.post("$AT/labels").with_json_body(std.json.encode(NewLabel { name: name.clone() })), token)?)?)?
+    if l.id.is_empty() { fail Trouble.Refused("Google made a label without an id") }
+    l
+}
+
+@derive(std.Json)
+priv struct Ref { priv id: str = "", @std.Json(rename: "threadId") priv thread: str = "", @std.Json(rename: "labelIds") priv labels: Vec<str> = [] }
+@derive(std.Json)
+priv struct RefPage { priv messages: Vec<Ref> = [], @std.Json(rename: "nextPageToken") priv next: str = "" }
+
+priv fn page_word(next: str) -> str { let out = ""; if !next.is_empty() { out.push("&pageToken="); std.url.encode_component(mut out, next) }; out }
+
+/// The newest mails, newest first, `most` of them. Also what lies in spam and trash; no drafts and no chats.
+pub fn newest(token: str, most: u64) -> Vec<str> needs { http.Client } fails { Trouble } {
+    let out: Vec<str> = []
+    let next = ""
+    while true {
+        let page = read<RefPage>(ask(with_token(http.ClientRequest.get("$AT/messages?maxResults=500&includeSpamTrash=true&q=-in%3Adrafts%20-in%3Achats${page_word(next)}"), token)?)?)?
+        for m in page.messages { if out.len() == most { return out }; out.push(m.id.clone()) }
+        if page.next.is_empty() || page.next == next { return out }
+        next = page.next.clone()
+    }
+    out
+}
+
+pub struct LabelChange { pub id: str, pub add: Vec<str>, pub drop: Vec<str> }
+/// What happened since a moment.
+pub struct News { pub added: Vec<str> = [], pub gone: Vec<str> = [], pub labels: Vec<LabelChange> = [], pub history: str = "" }
+
+@derive(std.Json)
+priv struct Put { priv message: Ref, @std.Json(rename: "labelIds") priv labels: Vec<str> = [] }
+@derive(std.Json)
+priv struct Step {
+    @std.Json(rename: "messagesAdded") priv added: Vec<Put> = [], @std.Json(rename: "messagesDeleted") priv gone: Vec<Put> = [],
+    @std.Json(rename: "labelsAdded") priv on: Vec<Put> = [], @std.Json(rename: "labelsRemoved") priv off: Vec<Put> = [],
+}
+@derive(std.Json)
+priv struct StepPage { priv history: Vec<Step> = [], @std.Json(rename: "nextPageToken") priv next: str = "", @std.Json(rename: "historyId") priv last: str = "" }
+
+priv fn News.relabel(mut n: News, id: str, labels: Vec<str>, on: bool) {
+    let at = n.labels.len()
+    for i in 0..n.labels.len() { if n.labels[i].id == id { at = i } }
+    if at == n.labels.len() { n.labels.push(LabelChange { id: id.clone(), add: [], drop: [] }) }
+    let (add, drop) = (n.labels[at].add.clone(), n.labels[at].drop.clone())
+    // The last word on a label counts.
+    for l in labels {
+        add = [x.clone() for x in add if x != l]
+        drop = [x.clone() for x in drop if x != l]
+        if on { add.push(l.clone()) } else { drop.push(l.clone()) }
+    }
+    n.labels[at].add = add
+    n.labels[at].drop = drop
+}
+
+/// Takes in one page of the history, which is oldest first. Gives the word for the next page, or "".
+pub fn News.take_in(mut n: News, text: str) -> str fails { Trouble } {
+    let page = read<StepPage>(text)?
+    if !page.last.is_empty() { n.history = page.last.clone() }
+    for s in page.history {
+        for m in s.added { if !n.added.contains(m.message.id) { n.added.push(m.message.id.clone()) } }
+        for m in s.gone { let id = m.message.id.clone(); n.added = [x.clone() for x in n.added if x != id]; if !n.gone.contains(id) { n.gone.push(id) } }
+        for m in s.on { n.relabel(m.message.id, m.labels, true) }
+        for m in s.off { n.relabel(m.message.id, m.labels, false) }
+    }
+    page.next
+}
+
+/// What is new since `history`. `.Gone` when that is too long ago for Google: about a week.
+pub fn news(token: str, history: str) -> News needs { http.Client } fails { Trouble } {
+    let n = News { history: history.clone() }
+    let next = ""
+    while true {
+        let got = ask(with_token(http.ClientRequest.get("$AT/history?maxResults=500&startHistoryId=$history${page_word(next)}"), token)?)?
+        let after = n.take_in(got)?
+        if after.is_empty() || after == next { return n }
+        next = after
+    }
+    n
+}
+
+/// These mails. One that is gone meanwhile is left out; any other trouble ends it.
+pub fn letters(token: str, ids: Vec<str>) -> Vec<Letter> needs { http.Client } fails { Trouble } {
+    let all: Vec<http.ClientRequest> = []
+    for id in ids { all.push(with_token(http.ClientRequest.get("$AT/messages/$id?format=full"), token)?) }
+    let out: Vec<Letter> = []
+    for r in http.Client.execute_all(all, SIDE_BY_SIDE) {
+        let text = answer_of(r) catch { Trouble.Gone => "", t => fail t }
+        if !text.is_empty() { out.push(Letter.parse(text)?) }
+    }
+    out
+}
+
+/// Only what is needed to answer it.
+pub fn heads(token: str, id: str) -> Letter needs { http.Client } fails { Trouble } {
+    Letter.parse(ask(with_token(http.ClientRequest.get("$AT/messages/$id?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References"), token)?)?)?
+}
+
+@derive(std.Json)
+priv struct Relabel { @std.Json(rename: "addLabelIds") priv add: Vec<str>, @std.Json(rename: "removeLabelIds") priv drop: Vec<str> }
+
+/// Gives the labels that it has then.
+pub fn relabel(token: str, id: str, add: Vec<str>, drop: Vec<str>) -> Vec<str> needs { http.Client } fails { Trouble } {
+    let body = std.json.encode(Relabel { add: add.clone(), drop: drop.clone() })
+    read<Ref>(ask(with_token(http.ClientRequest.post("$AT/messages/$id/modify").with_json_body(body), token)?)?)?.labels
+}
+
+/// To the trash of Gmail, or out of it. Gives the labels that it has then.
+pub fn trash(token: str, id: str, on: bool) -> Vec<str> needs { http.Client } fails { Trouble } {
+    read<Ref>(ask(with_token(http.ClientRequest.post("$AT/messages/$id/${if on { "trash" } else { "untrash" }}").with_json_body("{}"), token)?)?)?.labels
+}
+
+@derive(std.Json)
+priv struct Send { priv raw: str, @std.Json(rename: "threadId", omit_empty: true) priv thread: str = "" }
+
+/// Where a mail of ours is in Gmail. A mail with another subject can begin a thread of its own.
+pub struct Sent { pub id: str, pub thread: str, pub labels: Vec<str> }
+
+/// Sends it now.
+pub fn send(token: str, l: Leaving) -> Sent needs { http.Client } fails { Trouble } {
+    let thread = if l.answers is .Some(a) { a.thread.clone() } else { "" }
+    let body = std.json.encode(Send { raw: url_word(std.bytes.of_str(l.mime()?)), thread })
+    let text = ask(with_token(http.ClientRequest.post("$AT/messages/send").with_json_body(body), token)?)?
+    // From here it is sent, whatever Google says about it.
+    let r: Option<Ref> = try std.json.decode<Ref>(text)
+    let .Some(x) = r else { fail Trouble.Later { why: "Google did not say under which id it was sent", done: true } }
+    if x.id.is_empty() || x.thread.is_empty() { fail Trouble.Later { why: "Google did not say under which id it was sent", done: true } }
+    Sent { id: x.id.clone(), thread: x.thread.clone(), labels: x.labels.clone() }
+}
+
+/// What is in the file at `part` of a mail. Google gives a file another id each time, so the mail is asked for first.
+pub fn file(token: str, id: str, part: str) -> Vec<u8> needs { http.Client } fails { Trouble } {
+    let raw = read<Raw>(ask(with_token(http.ClientRequest.get("$AT/messages/$id?format=full"), token)?)?)?
+    let .Some(body) = body_at(raw.payload.clone() ?? Part {}, part, 0) else { fail Trouble.Gone }
+    let data = if body.file.is_empty() { body.data.clone() } else { read<PartBody>(ask(with_token(http.ClientRequest.get("$AT/messages/$id/attachments/${body.file}"), token)?)?)?.data }
+    std.enc.base64_decode_vec_with(std.bytes.of_str(data), .UrlNoPad, .Lenient) catch { _ => fail Trouble.Refused("Google gave a file that cannot be unpacked") }
+}
+
+priv fn body_at(p: Part, part: str, depth: u64) -> Option<PartBody> {
+    if p.place == part && p.body is .Some(b) && (!p.filename.is_empty() || !b.file.is_empty()) { return .Some(b.clone()) }
+    if depth < 30 { for x in p.parts { if body_at(x, part, depth + 1) is .Some(b) { return .Some(b.clone()) } } }
+    .None
+}

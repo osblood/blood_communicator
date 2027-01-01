@@ -1,0 +1,142 @@
+/// How we and Telegram come to a key that nobody else has, and how the password of an account is shown without giving it.
+/// https://core.telegram.org/mtproto/auth_key and https://core.telegram.org/api/srp
+namespace telegram
+
+/// The public keys of Telegram: of the real one, and of the one for tests.
+priv const KEYS: [(i64, str); 2] = [
+    (-3414540481677951611, "e8bb3305c0b52c6cf2afdf7637313489e63e05268e5badb601af417786472e5f93b85438968e20e6729a301c0afc121bf7151f834436f7fda680847a66bf64accec78ee21c0b316f0edafe2f41908da7bd1f4a5107638eeb67040ace472a14f90d9f7c2b7def99688ba3073adb5750bb02964902a359fe745d8170e36876d4fd8a5d41b2a76cbff9a13267eb9580b2d06d10357448d20d9da2191cb5d8c93982961cdfdeda629e37f1fb09a0722027696032fe61ed663db7a37f6f263d370f69db53a0dc0a1748bdaaff6209d5645485e6e001d1953255757e4b8e42813347b11da6ab500fd0ace7e6dfa3736199ccaf9397ed0745a427dcfa6cd67bcb1acff3"),
+    (-5595554452916591101, "c8c11d635691fac091dd9489aedced2932aa8a0bcefef05fa800892d9b52ed03200865c9e97211cb2ee6c7ae96d3fb0e15aeffd66019b44a08a240cfdd2868a85e1f54d6fa5deaa041f6941ddf302690d61dc476385c2fa655142353cb4e4b59f6e5b6584db76fe8b1370263246c010c93d011014113ebdf987d093f9d37c2be48352d69a1683f8f6e6c2167983c761e3ab169fde5daaa12123fa1beab621e4da5935e9c198f82f35eae583a99386d8110ea6bd1abb0f568759f62694419ea5f69847c43462abef858b4cb5edc84e7b9226cd7bd7e183aa974a712c079dde85b9dc063b8a5c08e8f859c0ee5dcd824c7807f20153361a7f63cfd2a433a1be7f5"),
+]
+/// The prime that Telegram uses. 2, 3, 4, 5, 6 and 7 are not all good with every prime; with this one 3, 4, 5 and 7 are. Another prime
+/// would have to be proved to be one, which we do not do: then we stop.
+priv const PRIME: str = "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b"
+
+pub fn from_hex(s: str) -> Vec<u8> { let out: Vec<u8> = []; let _ = out.push_hex_decoded(s) ?? 0; out }
+
+/// The `a` and `b` that only we know must be 2048 bits; what comes from the other side must not be a number that gives it away.
+priv fn good(prime: Vec<u8>, g: i64, public: Vec<u8>) -> bool {
+    if prime != from_hex(PRIME) || ![3i64, 4, 5, 7].any({ x => x == g }) { return false }
+    let edge: Vec<u8> = [0 for _ in 0..256]
+    edge[7] = 1
+    public.len() <= 256 && is_less(edge, public) && is_less(public, minus(prime, edge))
+}
+
+/// RSA as Telegram wants it: with padding and a hash in it. `random`: 224 bytes.
+priv fn for_server(data: Vec<u8>, n: Vec<u8>, random: Vec<u8>) -> Vec<u8> requires data.len() <= 144 && random.len() == 224 {
+    let padded = joined([data.clone(), random.slice(0, 192 - data.len())])
+    let turned = padded.clone()
+    turned.reverse()
+    let once = random.slice(192, 224)
+    while true {
+        let locked = ige(joined([turned.clone(), sha256([once.clone(), padded.clone()])]), once, [0 for _ in 0..32], true)
+        let mask = sha256([locked.clone()])
+        let all = joined([[once[i] ^ mask[i] for i in 0..32], locked])
+        if is_less(all, n) { return power(all, [1, 0, 1], n) }
+        // Too large: the next key.
+        once = plus(once, [1])
+        once = once.slice(once.len() - 32, once.len())
+    }
+    []
+}
+
+/// A sign-up for a key, halfway.
+pub struct Begun { priv nonce: Vec<u8>, priv server: Vec<u8> = [], priv fresh: Vec<u8> = [], priv shared: Vec<u8> = [], priv offset: i64 = 0 }
+/// `offset`: the clock of Telegram minus ours, in seconds.
+pub struct Key { pub bytes: Vec<u8>, pub salt: i64, pub offset: i64 }
+
+/// `random`: 16 bytes.
+pub fn ask_first(s: Schema, random: Vec<u8>) -> (Vec<u8>, Begun) fails { Trouble } { (s.write("req_pq_multi", [("nonce", .Bytes(random.clone()))])?, Begun { nonce: random.clone() }) }
+
+priv fn expect(s: Schema, answer: Vec<u8>, name: str, b: Begun) -> Value fails { Trouble } {
+    let r = In { bytes: answer.clone() }
+    let v = s.read(mut r)?
+    if v.name() != name { return wrong("${v.name()} where $name was expected")? }
+    if v.bytes("nonce") != b.nonce || (!b.server.is_empty() && v.bytes("server_nonce") != b.server) { return wrong("the answer belongs to another question")? }
+    v
+}
+
+/// `random`: 256 bytes. `dc`: only Telegram itself looks at it.
+pub fn ask_second(s: Schema, b: Begun, answer: Vec<u8>, random: Vec<u8>, dc: Option<i64>) -> (Vec<u8>, Begun) fails { Trouble } {
+    let v = expect(s, answer, "resPQ", b)?
+    let pq = v.bytes("pq")
+    if pq.len() > 8 { return wrong("pq")? }
+    let n: u64 = 0
+    for x in pq { n = (n << 8) | x.to_u64() }
+    let .Some(p) = smaller_prime(n) else { return wrong("pq is not the product of two primes")? }
+    let q = n / p
+    let theirs = v.many("server_public_key_fingerprints")
+    let key: Option<(i64, str)> = .None
+    for k in KEYS { if theirs.any({ f => if f is .Whole(x) { x == k.0 } else { false } }) { key = .Some(k.clone()) } }
+    let .Some(k) = key else { return wrong("none of its keys is a key of Telegram that we know")? }
+    let next = Begun { nonce: b.nonce.clone(), server: v.bytes("server_nonce"), fresh: random.slice(0, 32) }
+    let inside: Vec<(str, Value)> = [("pq", .Bytes(pq)), ("p", .Bytes(short(p))), ("q", .Bytes(short(q))), ("nonce", .Bytes(next.nonce.clone())), ("server_nonce", .Bytes(next.server.clone())), ("new_nonce", .Bytes(next.fresh.clone()))]
+    if dc is .Some(d) { inside.push(("dc", .Whole(d))) }
+    let data = s.write(if dc is .Some(_) { "p_q_inner_data_dc" } else { "p_q_inner_data" }, inside)?
+    let locked = for_server(data, from_hex(k.1), random.slice(32, 256))
+    (s.write("req_DH_params", [("nonce", .Bytes(next.nonce.clone())), ("server_nonce", .Bytes(next.server.clone())), ("p", .Bytes(short(p))), ("q", .Bytes(short(q))), ("public_key_fingerprint", .Whole(k.0)), ("encrypted_data", .Bytes(locked))])?, next)
+}
+
+/// A number without zeros in front.
+priv fn short(n: u64) -> Vec<u8> { let out: Vec<u8> = []; for i in 0..8 { let b = ((n >> (56 - 8 * i)) & 255).to_u8(); if b != 0 || !out.is_empty() { out.push(b) } }; out }
+
+/// The key and the beginning for what only both sides can read now.
+priv fn halfway(b: Begun) -> (Vec<u8>, Vec<u8>) {
+    let one = sha1([b.fresh.clone(), b.server.clone()])
+    let two = sha1([b.server.clone(), b.fresh.clone()])
+    let three = sha1([b.fresh.clone(), b.fresh.clone()])
+    (joined([one, two.slice(0, 12)]), joined([two.slice(12, 20), three, b.fresh.slice(0, 4)]))
+}
+
+/// `random`: 272 bytes. `now`: our clock.
+pub fn ask_third(s: Schema, b: Begun, answer: Vec<u8>, random: Vec<u8>, now: i64) -> (Vec<u8>, Begun) fails { Trouble } {
+    let v = expect(s, answer, "server_DH_params_ok", b)?
+    let locked = v.bytes("encrypted_answer")
+    if locked.len() % 16 != 0 || locked.len() < 48 { return wrong("the length")? }
+    let (key, iv) = halfway(b)
+    let plain = ige(locked, key, iv, false)
+    let r = In { bytes: plain.slice(20, plain.len()) }
+    let inner = s.read(mut r)?
+    if r.left() > 15 || sha1([plain.slice(20, plain.len() - r.left())]) != plain.slice(0, 20) { return wrong("the hash of the answer")? }
+    if inner.name() != "server_DH_inner_data" || inner.bytes("nonce") != b.nonce || inner.bytes("server_nonce") != b.server { return wrong("the answer belongs to another question")? }
+    let (prime, g, theirs) = (inner.bytes("dh_prime"), inner.int("g"), inner.bytes("g_a"))
+    if !good(prime, g, theirs) { return wrong("the numbers for the key are not safe")? }
+    let ours = random.slice(0, 256)
+    let public = power([g.to_u8()], ours, prime)
+    if !good(prime, g, public) { return wrong("the numbers for the key are not safe")? }
+    let next = Begun { nonce: b.nonce.clone(), server: b.server.clone(), fresh: b.fresh.clone(), shared: power(theirs, ours, prime), offset: inner.int("server_time") - now }
+    let data = s.write("client_DH_inner_data", [("nonce", .Bytes(b.nonce.clone())), ("server_nonce", .Bytes(b.server.clone())), ("retry_id", .Whole(0)), ("g_b", .Bytes(public))])?
+    let whole = joined([sha1([data.clone()]), data])
+    whole.append_cloned(random.slice(256, 256 + (16 - whole.len() % 16) % 16))
+    (s.write("set_client_DH_params", [("nonce", .Bytes(b.nonce.clone())), ("server_nonce", .Bytes(b.server.clone())), ("encrypted_data", .Bytes(ige(whole, key, iv, true)))])?, next)
+}
+
+pub fn the_key(s: Schema, b: Begun, answer: Vec<u8>) -> Key fails { Trouble } {
+    let v = expect(s, answer, "dh_gen_ok", b)?
+    let proof = sha1([b.fresh.clone(), [1], sha1([b.shared.clone()]).slice(0, 8)]).slice(4, 20)
+    if v.bytes("new_nonce_hash1") != proof { return wrong("the other side has another key")? }
+    let salt = In { bytes: [b.fresh[i] ^ b.server[i] for i in 0..8] }
+    Key { bytes: b.shared.clone(), salt: salt.long()?, offset: b.offset }
+}
+
+// ── the password of an account ──────────────────────────────────────────────
+
+priv fn salted(data: Vec<u8>, salt: Vec<u8>) -> Vec<u8> { sha256([salt.clone(), data.clone(), salt.clone()]) }
+
+/// `password`: what `account.getPassword` answers. `random`: 256 bytes. The password itself never leaves.
+pub fn proof_of(password: Value, typed: str, random: Vec<u8>) -> Value fails { Trouble } {
+    let how = password.at("current_algo")
+    if how.name() != "passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow" { fail Trouble.Refused("this account has a password of a kind that we do not know") }
+    let (one, two, prime, g, theirs) = (how.bytes("salt1"), how.bytes("salt2"), how.bytes("p"), how.int("g"), sized(password.bytes("srp_B"), 256))
+    if !good(prime, g, theirs) { return wrong("the numbers for the password are not safe")? }
+    let base = sized([g.to_u8()], 256)
+    let public = power(base, random, prime)
+    let mix = sha256([public.clone(), theirs.clone()])
+    let slow = std.crypto.pbkdf2_hmac_sha512(salted(salted(std.bytes.of_str(typed), one), two), one, 100000, 64) catch { _ => return wrong("the salt of the password")? }
+    let x = salted(slow, two)
+    let known = rest(times(sha256([prime.clone(), base.clone()]), power(base, x, prime)), prime)
+    let t = rest(minus(plus(theirs, prime), known), prime)
+    let shared = sha256([power(t, plus(random, times(mix, x)), prime)])
+    let (h, k) = (sha256([prime.clone()]), sha256([base.clone()]))
+    let proof = sha256([[h[i] ^ k[i] for i in 0..32], sha256([one.clone()]), sha256([two.clone()]), public.clone(), theirs.clone(), shared])
+    form("inputCheckPasswordSRP", [("srp_id", .Whole(password.int("srp_id"))), ("A", .Bytes(public)), ("M1", .Bytes(proof))])
+}

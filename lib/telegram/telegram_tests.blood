@@ -1,0 +1,243 @@
+/// Against what others worked out: the values of the tests of grammers (https://codeberg.org/Lonami/grammers, MIT or Apache-2.0).
+/// Nothing here goes to the network.
+namespace telegram
+
+priv fn eq_hex(a: Vec<u8>, b: str) -> bool { a == from_hex(b) }
+
+test "AES-256 is that of FIPS 197, and IGE comes back" {
+    let a = aes(from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+    let b: [u64; 16] = [0; 16]
+    for i in 0..16 { b[i] = i * 17 }
+    lock_block(a, mut b)
+    assert eq_hex([x.to_u8() for x in b], "8ea2b7ca516745bfeafc49904b496089")
+    unlock_block(a, mut b)
+    for i in 0..16 { assert b[i] == i * 17 }
+    let data: Vec<u8> = [(i * 7 % 256).to_u8() for i in 0..64]
+    let key: Vec<u8> = [i.to_u8() for i in 0..32]
+    assert ige(ige(data, key, key, true), key, key, false) == data
+}
+
+test "RSA with the padding of Telegram" {
+    assert eq_hex(for_server(from_hex("955ff5a9081a8e635f5743de9b00000004453dc27100000004622f1fcb000000f7a81627bbf511fa4afef71e94a0937474586c1add9198dda81a5df8393871c8293623c5fb968894af1be7dfe9c7be813f9307789242fd0cb0c16a5cb39a8d3e"), from_hex(KEYS[1].1), from_hex("12270000635593b03fee033d0672f9afddf9124de9e77df6251806cba93482e4c9e6e06e7d44e4c4baae821aff91af44789689faaee9bdfc7b2df8c08709afe57396c4638ceaa0dc30114f82447e81d3b53edc423b32660c43a5b8ad057b64500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007dada0920c4973913229e0f881aec7b9db0c392d34f52fb0995ea493ecb4c09d")), "b610642a828b4a61fe32931815cae318d311660580f1e0df768f3140f4d37dfcfcac0c2870318de4ff2d2e0e9669bcfdc0bad06cadb1b59d9726b427368a9c7b4fc0d5e7b2e99fc571968705c03acf5341fd7021bef653fa77b3776ae430e366fc46d232459ebe128b08d80e049ae579a48b56ca93b520709468587c81af96666046e9ea85091d729e921e8d8a36f57b27644052dae7387c7f4131701d59cda75251dac66c94276280ef950d3c44c21e5a2454f7da7a6818cf23ae9c490b72b2170d7cbc24f8a93db739d76f2d241c78b80123faaff3e664f074d6375d794dbf2800a0b5bb48d54eceafedfb355bfbebd287d9023264e3b53627888250787a9e")
+}
+
+test "a product is taken apart" {
+    assert smaller_prime(1470626929934143021) == Option.Some(1206429347u64) && smaller_prime(2363612107535801713) == Option.Some(1518968219u64) && smaller_prime(2804275833720261793) == Option.Some(1555252417u64)
+}
+
+test "a power is the product of its parts" (seed: u64) {
+    // Fermat: what is left of a^(p-1) in a prime is one.
+    let p = from_hex(PRIME)
+    assert power(short(2 + seed % 1_000_000_000), minus(p, [1]), p) == sized([1], 256)
+    assert sized(power(short(seed % 1000), [13], short(1_000_003)), 8) == sized(short({ let x: u64 = 1; for _ in 0..13 { x = x * (seed % 1000) % 1_000_003 }; x }), 8)
+}
+
+test "large numbers" (seed: u64) {
+    let (x, y, m): (u64, u64, u64) = (seed % 1_000_000_007, (seed >> 7) % 998_244_353, 1_000_003)
+    assert sized(rest(times(short(x), short(y)), short(m)), 8) == sized(short(x % m * (y % m) % m), 8)
+    assert sized(minus(plus(short(x), short(y)), short(y)), 8) == sized(short(x), 8)
+}
+
+test "a whole exchange of keys, with the answers of a real server" {
+    let s = Schema.load()?
+    let (ask, a) = ask_first(s, from_hex("4e44b426241e8b839153122d44585ac6"))?
+    // The same call under its older name.
+    assert ask.slice(4, 20) == from_hex("4e44b426241e8b839153122d44585ac6")
+    let (ask, b) = ask_second(s, a, from_hex("632416054e44b426241e8b839153122d44585ac665ba0b393e1094329eda2c42d62833030819546f942a11278d00000015c4b51c0300000003268d20df9858b2029f4ba16d109296216be86c022bb4c3"), from_hex("b9dce68b05ef760fa7edfefeff45aaa8afbac11dc3d333bc3132fd16ab816d63ed93c5bef9d0452add8164a2d5df5804277ee5a06fd4523372707ddbd8106d03766d76fb8bec672bdcddcd225f7766b83663b32a0fda1055175c5582edd10430937666be4fd15510ba5f19aa645973b6e4e9270efac25b58741635fe84dd0af07a4686f750bf34de1073f1e7fa24e9b01a76e537504bd52b8195e5b78c9af2baa982454e1a99eeae0f35944089ad12726d2433a2c18c9698a725364f9c4e939ce4f1aee3891e58b85de90c88cc2eaef5db1841a594c0edc13cb4b7480a7e564fe892f82282d03ed07eb5ceac6644247bb137241166fe194756dfcffd68c6c345"), .None)?
+    assert eq_hex(ask, "bee412d74e44b426241e8b839153122d44585ac665ba0b393e1094329eda2c42d62833030444b2e50d000000045e63ac8100000003268d20df9858b2fe0001007ec37ca8a84aa1b26d21bc8ac28b261ffa57b44e29f0d6722261e9b436059cc80ae9768a3ae4fbefe46cfbb76b88a1f80a1ebd95ae5d17bf655ed1015755e04c483a01cf4094a0830864054a71a0ac8a5ec34d6b24a69bf66c9654b32a8c65b0302718351b28f72a9a49610d5259b6edb6da37acc5fedc47d1a09c58df2c7eccbfaf54dfe123ebc253d9069f74e8be128051e5d280b3c9a5e8d3c6da344cb7374a6d410d4e088cc0eda3d8b1108ba4f4a85d79fbd2758000723780bc5459f59fd1cea1b511b77cc1411781d3feb57b14a97726cf3d2146cf43e648a69ff9cb5d48a31f543bd5bc3a023cf382d86d36bbfbbcb5e4a136acee25fd8e3e597e714d")
+    let (ask, c) = ask_third(s, b, from_hex("5c07e8d04e44b426241e8b839153122d44585ac665ba0b393e1094329eda2c42d6283303fe500200fd064e91012ade621b26a48ac7dc8b2c8670ed67092a00fe8c936483e4b02822c3cc655aaffe00542e311df5abdaa645b1da85ca50a6c7b0e7cc7cb2b23d42c84e288bb3b5cfe313e1ebafe19833916df4d1f58dba62e0ac49cac17a31b8b0d57d43eefda546d67e80e311c4b213adec9635c73f75a18ffb26fb71391523bd5ddfcc8be51b36d6b2552394c511ec935d53811a981baca62a2b58cbfe96f1b35e118e5e17456994aea931839925c4578f281f3f129d28026ec80224617a9ca8c615a12fba9c53e774476567f07b01a59d2e6635e39c16dc0a54679f3b54b0482f1cbeac821147d93d7365f4e23fb5794eb5fd4ffdc6456638ea32f641f49ee705e7b0da71cb75753e2f4f80d5af07edb017948f332e34a9c5886b0c86281e0e7228d5a652a9faaf819f7686c099186169aaa377c136fac57b69b7f7b383aaece652f8dcb14e0dfb23e2a65330307a74c31c508cc504450fa208eee14d8bbead1c1f90ccfc183ae1d3345c62424ea3477776204e8fe69efbb6a27b168913d3babaca30aa1c9589d6655b2ad4cd59f67e9b3957ab3270d70afab9bd488a6c5f39ca739ca8947def00cdb8812152731710f5108235775a019d3b4986d6b720b05167b4ee731a10a29fc1e03c42e99d8ff5cf64f45070c2f5ce485ea5fddc281728b6e4d0dea561c9097e3f8a54b055b0c069a9f8207520f6429eb5225c985e3379f2cf6754f56d414fcd00d502e69223b911b915978e0890a9ef128715b828bf3fda3fee6c7b9b2621d971a6f7820f89f4c4c2ab29dec00007c3ec6cead64f7f5802d5e6a4a16a185cfbfced5351fa68380e"), from_hex("8fc3605a4604cbb5461fdeff439c761150083cdd502550558e92c730d46c9caf0b1b2d64d2c264942c50d98694fff604fdd2bd87f2cafb719bc55e65a1f60b08809660a650721c40d56fc9c792df1d463aad1718c6924b7bdffbe395f14633d33fc38ce47c18a1561b83a5c66d29f9e292637127471c3baab0028ae42796b689e53a7f9ab5f0ee6d3fb658d847c1abca509fc4ed0d45edbb1c946488910d8d78fa0767255b57a7c3898da8d26625bde40c5a0e80b581408ecd95a17d396dc7574a8ed3cbc4c085197ffaad29c18e577eb292aa8b98caa92efd6f9536049b5a7defc861e270eca90c55b9585405cb96f3e6ea754850b09e7a59ba5fd92d357982915d39752aaa2ec16b6cbde6a6c33971"), 1693436740)?
+    assert eq_hex(ask, "1f5f04f54e44b426241e8b839153122d44585ac665ba0b393e1094329eda2c42d6283303fe500100def448d48c608480bab65df3f8990be8011f7b415a6f8113617bea749b8b0ea6a937987b18cc4dcce8197efdcf8d6ec6af7fc3364b4945df77e4a1ae9db7acea4abcd73247edb36bde20fc969c1d55717277afe0bc31a9ee99f7d822f91fa2dc69c868a19511b162d55e0814d0292b7708b67d57eb04569349d5a20ffe85c0141fc17e9bbbaf207bef56e66decda718c52c45273f868c2eff89bb06355cd515fbfe123d719b244234867d2889c9d0e4436ba644076e5014a78af60b2f0e1b30285f4f71539bcf8c506ccafd62cfcd1b040fe5e35bb30e519ad56d753100f604e3ea5d02409d74dd3ab0861227410f1e13591cf2a638347e6c6d0bcae14e0e8753313b51daee40a67407b5cc8b213856a290a0c7b6cda9ff9c58d69faaf6a748cff05512b69f1380f7a36843edecdc764048bc16d9808f353a9caf6d49ca8b717c8f6de037518a444931a7da2b80f16d0")
+    let key = the_key(s, c, from_hex("34f7cb3b4e44b426241e8b839153122d44585ac665ba0b393e1094329eda2c42d628330313b781a0de4ab6bc7ab414cbe13f9f86"))?
+    assert eq_hex(key.bytes, "7582e48ad36cd6eef7944ac9bd7027de9ee3202543b68850ac01e1221350f7174e6c3771c9d86b3075f777539c23d053e9da9a1510d49e8fa0ad76a016ce28bfe3543dde69959bc682dab762b95a36629a8438e65baa53cc79b551c23d555c7675a36f4ece90882ece497d28a903409b780a8a80516cb0f8534fee3a67530beb2b1929626e07c2a052c4870b18b0a626606ca05cb13668a65aee3fa32cbebf1b3a56532138cb22c017cac44a292021902eea9b9f906c6be19c9203c7bb3ebc5f1b2044d0a90cb008f7248c3ae4449e0895b6090abb04c24131c2948bd27d879ecb934e50a46671f987653385ab388e4fa1ddd4c95743111e08bf11fef1f8f739") && key.offset == 0 && key.salt == 4459407212920268508
+    // One bit that is not right, and it ends.
+    let bad = from_hex("34f7cb3b4e44b426241e8b839153122d44585ac665ba0b393e1094329eda2c42d628330313b781a0de4ab6bc7ab414cbe13f9f86")
+    bad[50] = bad[50] ^ 1
+    let refused: bool = try { let _ = the_key(s, c, bad)?; false } catch { _ => true }
+    assert refused
+}
+
+test "the password is shown without giving it" {
+    let how = form("passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow", [("salt1", .Bytes(from_hex("5f483c38bd0986e7cdc95ae138ef4f49b951c1f81c713fecdef3af692cec4b4716ac9b770a195ebe"))), ("salt2", .Bytes(from_hex("b616fc6bbedf511119c5ed34629527f1"))), ("g", .Whole(3)), ("p", .Bytes(from_hex("c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b")))])
+    let asked = form("account.password", [("current_algo", how), ("srp_B", .Bytes(from_hex("93f70ebd50f6426aca2568769599f91f24d01284cc51a449e62dcc1527dfe50126b2aa44238e4fb2331419ed4aebf1a0ae15e03abd18bfc52ca6baec564c13b5a1d2e357799897757bb736fdc2ceb1b56aacf19ab3548d6d922a522f0b51f40124c3bc9936aff3e1dcfbea39ac9ad2addc6af0ad30783278bbb84cab0ed8464b0ffeb2b0c93a39a5d97dba0105672ca5475373d8d23e54a6ac9bed9519e8bef4f00719f5ad56151be5537648df2f8e3e7265cb57fb94a054ce2a82b8cc664ad060e0d6c6df1879345440eb977fa0f2d36f31a253d8917732f133d40033a34b6152969b600d59cdabfea2ab2393ad659e56d66e13605b1f61e48e3cd65c0f58ac"))), ("srp_id", .Whole(9))])
+    let p = proof_of(asked, "234567", sized(from_hex("bf31574f34fce1e53891c59b7f62468a0ca682da8585df8de0a18873359755fbb1818878a9ee919bb1e94d20c5f0607e02a33176199bf3220256c9ea1a69f395a515d20539d88cda750a5252fb864f573f2b032f3b467d08b34fd9c89d1c5d06278e113e51d4e893c1c027455af4653f096607a4156d94fb8e1dc7cee5bfe32850982f941ae4414e83bf22df56270b43b7ccc44c26d40886464da8e344a8540795b8f69b8f508552a723cd6931e1d69204e8e9dc056f0a2a10a0d7951e355f3edef5a5e18a9091295a51eb9db10b8b0d30489c8d29bc0cd86e97781f5e30c5b6bfe7caf4aae81b282e653ac48aa1a8fde789722bc04f4320cd9f86849fe05ca4"), 256))?
+    assert eq_hex(p.bytes("M1"), "4d7af412c5a2e7b15467376bd118b853604e687b31f51c4980c4d7c1876613e3")
+    assert eq_hex(p.bytes("A"), "0fa12bc655b1187a28296a69ae565d682782e0ceb05a089c0c41c1dce983dc7f4a53434ea78e065d9e1cb60e427b4468a4780609feba2f55654ee2efe0aeb72edafde2652e26ed5b4d4baad9d2a381806af63416bf6263df45a43d85be5401bc223ebfac09421caddd7e260bd6b86542133c048d6cd54b38d8e2ccdf6b550e875b1353a4acfe3292ffb56a0f58b2a39027c9bfdd91fd4c531d23c77d6e8f7d583eaeea316dedded69935296ce7ea34e9be6ef2fbd829eac4c9bd646dc1563e47f77b91431ca002cf79fc149d968272835c15ca1c6b2c5e03712a2e1b5d52f5e4faa1c16cb177fafd96a6aa5b4b3f4c649915644b63855cfb38561ff17fedfb8a") && p.int("srp_id") == 9
+}
+
+priv const ENCRYPTED: str = "32d1586ea457dfc8a81729d46db54019a2bfd7f744f9b96c4f716cfdc4477db2a2c15f6ddb85235fb9552f1d8407c6aaea00cc844c5a1bf6ac44b79b5edc2a23868b3d6073a590992c0f2975243d563ea180d218ee757c9a"
+priv const FROM_SERVER: str = "7a7183c2c10e4f4df945fa9a9abd35e7c3840b61f045304f39674c19c0e209784f50f6226a073529d675c92cbf0bfa8c99a79b3f39c72a5d9a026d431ab7407ca04ecc55187d6c45f17871524edd90cea02ed728e14d7cb18aea2a636158f09459a9437710d894c79f368c4e8164b7647ea98612aefe942c5d92121acb8db02dccceb66d0f8720ac12a06db0582bfd955be34f365118e3bab8cd080ce6b45b28eac56dcd2a29374e"
+priv const SERVER_KEY: str = "5d2e7d65f49ec28bd029a88761ea27b8a4c79f12226525443e7d7c596ef3303530db2107e89aa997c7a0164ab694187adeff156bd6ef7118a1962347753c0e7e89a0354b8ec364f9997e71bc6923fb86e8e43491e010606a6ce845e2fa01940977ef0aa32adf5a97dbf6d428ec0434d717a2d3ad19622cc05887642113c7965ffb862a3e3ccb0ab95addda57f89245dbd76b492348f8e94bd5a7c0e0b84808523cfd1ea80b32fe9ad198bc2e103fceb7d52492ecc0273a28674bc923eee59265ab17a002df1f4aa2c59b819a5e5e1d105ec117336f5c76c6b187037d4b4270cee9cc21071d97e9bca220c6d7b01b998cf2e5cdb9a50ecda1852a36e635690c8e"
+priv const SERVER_PLAIN: str = "fc826a02248b28fd60f2c4822443ad6801f0c1c2918b305e0200000058000000dcf8f1730200000001a8c1c2918b305e010000001c0000000809c29ec4fd33ad918b305e18a88ea607ee5816fc826a02248b28fd01ccc1c2918b305e0200000014000000c5737734c4fd33ad918b305e6408300000000000fce66704a3cd8ee9d0ae6fab672c60c04a3f1fd4490e51f6"
+
+priv fn plain_key() -> Vec<u8> { [(i % 256).to_u8() for i in 0..256] }
+
+test "what is locked for the server, and what it locked for us" {
+    assert eq_hex(locked_up(std.bytes.of_str("Hello, world! This data should remain secure!"), plain_key(), true, [0 for _ in 0..32]), ENCRYPTED)
+    assert eq_hex(opened(from_hex(FROM_SERVER), from_hex(SERVER_KEY), false)?, SERVER_PLAIN)
+    // The other direction has another key: what we said does not come back as an answer.
+    let wrong_way: bool = try { let _ = opened(from_hex(ENCRYPTED), plain_key(), false)?; false } catch { _ => true }
+    assert wrong_way
+}
+
+/// A server with the same key, that answers what stands ready.
+priv struct Server { priv answers: Vec<Vec<u8>> = [], priv asked: Vec<Vec<u8>> = [], priv out: Vec<Vec<u8>> = [], priv salt: i64 = 7, priv session: Vec<u8> = [] }
+
+priv fn Server.hear(mut s: Server, packet: Vec<u8>) {
+    let plain = opened(packet, plain_key(), true) ?? []
+    let r = In { bytes: plain }
+    let salt = r.long() ?? 0
+    s.session = r.take(8) ?? []
+    let id = r.long() ?? 0
+    let _ = r.take(8) ?? []
+    let body = r.take(r.left()) ?? []
+    if std.bytes.load_u32_le(body, 0) == 0x62d6b459 { return () }
+    let answer: Vec<u8> = []
+    if salt != s.salt {
+        put_u32(mut answer, 0xedab447b)
+        put_long(mut answer, id)
+        put_u32(mut answer, 1)
+        put_u32(mut answer, 48)
+        put_long(mut answer, s.salt)
+    } else {
+        s.asked.push(body)
+        put_u32(mut answer, 0xf35c6d01)
+        put_long(mut answer, id)
+        if s.answers.is_empty() { return () }
+        answer.append_cloned(s.answers[0])
+        s.answers = s.answers.slice(1, s.answers.len())
+    }
+    // In a container, after something that we did not ask for.
+    let pair: Vec<u8> = []
+    put_u32(mut pair, 0x73f1f8dc)
+    put_u32(mut pair, 2)
+    for (i, b) in [(1i64, from_hex("00000000")), (2i64, answer)] { put_long(mut pair, id + 1 + 4 * i); put_u32(mut pair, 1); put_u32(mut pair, b.len().to_u32()); pair.append_cloned(b) }
+    let whole: Vec<u8> = []
+    put_long(mut whole, s.salt)
+    whole.append_cloned(s.session)
+    put_long(mut whole, id + 1)
+    put_u32(mut whole, 1)
+    put_u32(mut whole, pair.len().to_u32())
+    whole.append_cloned(pair)
+    s.out.push(locked_up(whole, plain_key(), false, [0 for _ in 0..32]))
+}
+
+priv layer Wire.Fake(all: std.sync.Mutex<Server>): Wire {
+    fn give(packet: Vec<u8>) fails { Trouble } { all.with({ mut s => s.hear(packet) }) }
+    fn take() -> Vec<u8> fails { Trouble } {
+        let p: Vec<u8> = all.with({ mut s => if s.out.is_empty() { let none: Vec<u8> = []; none } else { let x = s.out[0].clone(); s.out = s.out.slice(1, s.out.len()); x } })
+        if p.is_empty() { fail Trouble.Later { why: "nothing more", done: true } }
+        p
+    }
+}
+
+priv fn answer(s: Schema, v: Value) -> Vec<u8> fails { Trouble } { match v { .Form(f) => s.write(f.name, f.fields)?, .Yes => from_hex("b5757299"), _ => [] } }
+
+/// Runs `part` against a server that gives these answers. Gives what it was asked.
+priv fn with_server(part: u64, answers: Vec<Vec<u8>>) -> Vec<Vec<u8>> needs { std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let all = std.sync.Mutex.new(Server { answers: answers.clone() })
+    defer { let _ = std.sync.Mutex.into_inner(move all) }
+    on_it(part, all)?
+    all.with({ mut s => s.asked.clone() })
+}
+priv fn on_it(part: u64, all: view std.sync.Mutex<Server>) needs { std.sys.Clock, std.sys.Random } fails { Trouble } {
+    provide { Wire.Fake(all) } {
+        let t = Talk.new(Schema.load()?, App { id: 5, hash: "h" }, Session { dc: 2, key: plain_key(), offset: 0 })?
+        match part { 0 => a_sign_in(mut t)?, 1 => a_round(mut t)?, _ => a_send(mut t)? }
+    }
+}
+
+test "signing in: the code, and a password that is never given to who cannot be trusted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = Schema.load()?
+        let asked = with_server(0, [
+            answer(s, form("auth.sentCode", [("type", form("auth.sentCodeTypeApp", [("length", .Whole(5))])), ("phone_code_hash", words("hh"))]))?,
+            answer(s, form("rpc_error", [("error_code", .Whole(401)), ("error_message", words("SESSION_PASSWORD_NEEDED"))]))?,
+            answer(s, form("account.password", [("has_password", .Yes), ("current_algo", form("passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow", [("salt1", .Bytes([1])), ("salt2", .Bytes([2])), ("g", .Whole(3)), ("p", .Bytes(from_hex(PRIME)))])), ("srp_B", .Bytes(minus(from_hex(PRIME), [1]))), ("srp_id", .Whole(9)), ("new_algo", form("passwordKdfAlgoUnknown", [])), ("new_secure_algo", form("securePasswordKdfAlgoUnknown", [])), ("secure_random", .Bytes([1]))]))?,
+        ])?
+        assert asked.len() == 3
+        // The first question says who asks, and by which schema.
+        assert asked[0].slice(0, 4) == from_hex("0d0d9bda")
+    }
+}
+priv fn a_sign_in(mut t: Talk) needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let sent = send_code(mut t, "+32470000000")?
+    assert sent.hash == "hh" && sent.place == "the Telegram app"
+    assert enter_code(mut t, "+32470000000", "hh", "12345")? is .None
+    // A number of the server that would give the password away is refused.
+    let refused: str = try { let _ = enter_password(mut t, "x")?; "" } catch { e => e.text() }
+    assert refused.contains("not safe")
+}
+
+priv fn from(user: i64) -> Value { form("peerUser", [("user_id", .Whole(user))]) }
+priv fn said(id: i64, peer: Value, who: Option<Value>, text: str, more: Vec<(str, Value)>) -> Value {
+    let f: Vec<(str, Value)> = [("id", .Whole(id)), ("peer_id", peer.clone()), ("date", .Whole(1767225600 + id)), ("message", words(text))]
+    if who is .Some(w) { f.push(("from_id", w.clone())) }
+    for x in more { f.push(x.clone()) }
+    form("message", f)
+}
+
+priv fn dialog(peer: Value, top: i64, unread: i64) -> Value { form("dialog", [("peer", peer.clone()), ("top_message", .Whole(top)), ("read_inbox_max_id", .Whole(1)), ("read_outbox_max_id", .Whole(0)), ("unread_count", .Whole(unread)), ("unread_mentions_count", .Whole(0)), ("unread_reactions_count", .Whole(0)), ("notify_settings", form("peerNotifySettings", []))]) }
+priv fn channel(id: i64, title: str, news: bool) -> Value {
+    let f: Vec<(str, Value)> = [("id", .Whole(id)), ("access_hash", .Whole(5)), ("title", words(title)), ("photo", form("chatPhotoEmpty", [])), ("date", .Whole(1))]
+    if news { f.push(("broadcast", .Yes)) }
+    form("channel", f)
+}
+
+test "the chats, and only what is new in them" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = Schema.load()?
+        let users: Value = .Many([form("user", [("id", .Whole(7)), ("access_hash", .Whole(-70)), ("first_name", words("Bob")), ("last_name", words("B"))])])
+        let chats: Value = .Many([channel(30, "Team", false), channel(31, "News", true)])
+        let asked = with_server(1, [
+            answer(s, form("messages.dialogs", [("dialogs", .Many([dialog(from(7), 12, 1), dialog(form("peerChannel", [("channel_id", .Whole(30))]), 3, 0), dialog(form("peerChannel", [("channel_id", .Whole(31))]), 9, 4)])), ("messages", .Many([])), ("chats", chats.clone()), ("users", users.clone())]))?,
+            answer(s, form("messages.messages", [("messages", .Many([said(12, from(7), .None, "", [("media", form("messageMediaPhoto", []))]), said(11, from(7), .None, "hi", [("out", .Yes)])])), ("topics", .Many([])), ("chats", .Many([])), ("users", users.clone())]))?,
+        ])?
+        assert asked.len() == 2
+    }
+}
+priv fn a_round(mut t: Talk) needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let known: Map<str, i64> = Map.new()
+    // The group has nothing new.
+    let _ = known.insert("channel/30", 3)
+    let all = look(mut t, known, 30, 50)?
+    assert all.len() == 2
+    assert all[0].peer == "user/7" && all[0].hash == -70 && all[0].title == "Bob B" && all[0].unread == 1 && !all[0].group
+    assert all[0].said.len() == 2 && all[0].said[0].id == 11 && all[0].said[0].mine && all[0].said[0].text == "hi"
+    assert all[0].said[1].text == "[photo]" && all[0].said[1].who == "Bob B" && !all[0].said[1].mine
+    assert all[1].title == "Team" && all[1].group && all[1].said.is_empty()
+}
+
+test "sending gives the number, and a question that went twice was sent once" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = Schema.load()?
+        let asked = with_server(2, [
+            answer(s, form("updateShortSentMessage", [("out", .Yes), ("id", .Whole(77)), ("pts", .Whole(1)), ("pts_count", .Whole(1)), ("date", .Whole(5))]))?,
+            answer(s, form("rpc_error", [("error_code", .Whole(500)), ("error_message", words("RANDOM_ID_DUPLICATE"))]))?,
+            answer(s, form("rpc_error", [("error_code", .Whole(420)), ("error_message", words("FLOOD_WAIT_33"))]))?,
+            answer(s, form("rpc_error", [("error_code", .Whole(401)), ("error_message", words("AUTH_KEY_UNREGISTERED"))]))?,
+            answer(s, form("rpc_error", [("error_code", .Whole(303)), ("error_message", words("PHONE_MIGRATE_4"))]))?,
+        ])?
+        // The last one too, that stayed without an answer.
+        assert asked.len() == 6
+    }
+}
+priv fn why(r: Result<i64, Trouble>) -> str { match r { .Ok(_) => "ok", .Err(e) => match e { .Wait(s) => "wait $s", .SignIn(_) => "sign in", .Move(d) => "move $d", _ => "other" } } }
+priv fn a_send(mut t: Talk) needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    assert say(mut t, "user/7", -70, "hello", 99, 0)? == 77
+    assert say(mut t, "user/7", -70, "hello", 99, 11)? == 0
+    assert why(try say(mut t, "chat/8", 0, "x", 1, 0)) == "wait 33"
+    assert why(try say(mut t, "chat/8", 0, "x", 1, 0)) == "sign in"
+    assert why(try say(mut t, "chat/8", 0, "x", 1, 0)) == "move 4"
+    // The server is silent: it may have done it.
+    assert why(try say(mut t, "chat/8", 0, "x", 1, 0)) == "other"
+}
+
+test "the schema writes what it reads" {
+    let s = Schema.load()?
+    let v = form("inputReplyToMessage", [("reply_to_msg_id", .Whole(5)), ("quote_text", words("é".repeat(200)))])
+    let r = In { bytes: answer(s, v)? }
+    let back = s.read(mut r)?
+    assert back.text("quote_text") == "é".repeat(200) && back.int("reply_to_msg_id") == 5 && !back.has("top_msg_id") && r.left() == 0
+    let missing: bool = try { let _ = s.write("inputReplyToMessage", [])?; false } catch { _ => true }
+    assert missing
+}

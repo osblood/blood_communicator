@@ -8,3 +8,6 @@ DeliveryState = "waiting" | "delivered" | "held" | "refused"
 
 # all=all but spam and trash; label and search need the field for it
 MailBox = "inbox" | "starred" | "sent" | "drafts" | "all" | "spam" | "trash" | "label" | "search"
+
+# What an account outside must still hear. tell=read, star, place or labels changed; sending=asked, and no answer yet
+Errand = "tell" | "send" | "sending"

@@ -3,7 +3,9 @@ namespace comm.messages
 
 impl store.Rules for Conversation {
     fn before(mut x: Self) fails { rpcbin.Fault } {
-        if (x.contact_sid is .None) == (x.group_key.len() == 0) { fail store.refused("a conversation is with one contact, or a group") }
+        if x.account_sid.len() > 0 {
+            if x.contact_sid is .Some(_) || x.group_key.len() > 0 || x.outside_id.len() == 0 { fail store.refused("a chat outside is no group between Heroes, and not with a contact") }
+        } else if (x.contact_sid is .None) == (x.group_key.len() == 0) { fail store.refused("a conversation is with one contact, or a group") }
         if x.group_key.len() > 0 && store.is_blank(x.title) { fail store.refused("title: a group has a name") }
         comm.at_most("title", x.title, 200)?
     }

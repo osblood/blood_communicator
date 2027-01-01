@@ -1,6 +1,6 @@
 # Mail
 
-**`hmail` is threaded, Gmail-style mail delivered directly between Heroes. It does not send or receive internet SMTP mail.**
+**`hmail` is threaded, Gmail-style mail delivered directly between Heroes. It can also read and answer your Gmail: see [Gmail in Your Hero](../blood_communicator_gmail_manual/01_gmail.md). It does not speak SMTP or IMAP.**
 
 <!-- mdbooklet:image width="100%" align="center" caption="hmail inbox in light theme: Compose button, standard boxes (Inbox, Starred, Sent, Drafts, All mail, Spam, Trash), custom color labels (Release, Urgent), and operator-aware search bar." -->
 ![hmail inbox in light theme with folders, Release and Urgent labels, and message list](img/mail_inbox_light.png)
@@ -53,7 +53,7 @@ The top search bar accepts plain words, exact phrases in quotes (`"design review
 
 | Feature | Current status |
 |---|---|
-| **Attachments** | Plain text only, up to 256 KiB per message |
-| **Internet email** | Hero-to-Hero delivery only (`hero_communicator` provides SMTP/IMAP) |
+| **Attachments** | Plain text only, up to 256 KiB per message. Of a Gmail mail only the names of its files show |
+| **Internet email** | Only over a Gmail account that you connect. No SMTP/IMAP (`hero_communicator` provides that) |
 | Rich text formatting | No bold, links, inline images, or bullet formatting |
 | Automation | No signatures, scheduled send, inbox rules, or vacation auto-responders |

@@ -1,0 +1,260 @@
+/// What MTProto needs that Blood does not have: AES-256 in the mode IGE, and some arithmetic with large numbers.
+/// The AES here looks things up in a table, so how long it takes can depend on the key. Nobody outside this machine can measure that.
+namespace telegram
+
+priv struct Tables { priv s: Vec<u8>, priv back: Vec<u8> }
+
+priv fn twice(x: u64) -> u64 { let y = x << 1; if y > 255 { (y ^ 0x11b) & 255 } else { y } }
+
+/// The S-box, worked out instead of written down: the powers of 3 give every inverse.
+priv fn tables() -> Tables {
+    let s: Vec<u8> = [0 for _ in 0..256]
+    let back: Vec<u8> = [0 for _ in 0..256]
+    let (p, q): (u64, u64) = (1, 1)
+    while true {
+        p = p ^ twice(p)
+        q = q ^ (q << 1)
+        q = q ^ (q << 2)
+        q = (q ^ (q << 4)) & 255
+        if q & 128 != 0 { q = q ^ 9 }
+        let x = (q ^ (q << 1) ^ (q >> 7) ^ (q << 2) ^ (q >> 6) ^ (q << 3) ^ (q >> 5) ^ (q << 4) ^ (q >> 4)) & 255 ^ 0x63
+        s[p] = x.to_u8()
+        if p == 1 { break }
+    }
+    s[0] = 0x63
+    for i in 0..256 { back[s[i].to_u64()] = i.to_u8() }
+    Tables { s, back }
+}
+
+priv struct Aes { priv keys: Vec<u8>, priv t: Tables }
+
+priv fn aes(key: Vec<u8>) -> Aes requires key.len() == 32 {
+    let t = tables()
+    let w = key.clone()
+    let round: u64 = 1
+    while w.len() < 240 {
+        let n = w.len()
+        let last: [u64; 4] = [w[n - 4].to_u64(), w[n - 3].to_u64(), w[n - 2].to_u64(), w[n - 1].to_u64()]
+        for i in 0..4 {
+            let x = if n % 32 == 0 { t.s[last[(i + 1) % 4]].to_u64() ^ (if i == 0 { round } else { 0 }) } else if n % 32 == 16 { t.s[last[i]].to_u64() } else { last[i] }
+            w.push((w[n - 32 + i].to_u64() ^ x).to_u8())
+        }
+        if n % 32 == 0 { round = twice(round) }
+    }
+    Aes { keys: w, t }
+}
+
+priv fn add_key(a: Aes, mut b: [u64; 16], round: u64) { for i in 0..16 { b[i] = b[i] ^ a.keys[16 * round + i].to_u64() } }
+
+priv fn lock_block(a: Aes, mut b: [u64; 16]) {
+    add_key(a, mut b, 0)
+    for r in 1..15 {
+        let c: [u64; 16] = b
+        for i in 0..16 { c[i] = a.t.s[b[(i + 4 * (i % 4)) % 16]].to_u64() }
+        for k in 0..4 {
+            let (w, x, y, z) = (c[4 * k], c[4 * k + 1], c[4 * k + 2], c[4 * k + 3])
+            if r == 14 { b[4 * k] = w; b[4 * k + 1] = x; b[4 * k + 2] = y; b[4 * k + 3] = z; continue }
+            let all = w ^ x ^ y ^ z
+            b[4 * k] = w ^ all ^ twice(w ^ x)
+            b[4 * k + 1] = x ^ all ^ twice(x ^ y)
+            b[4 * k + 2] = y ^ all ^ twice(y ^ z)
+            b[4 * k + 3] = z ^ all ^ twice(z ^ w)
+        }
+        add_key(a, mut b, r)
+    }
+}
+
+priv fn unlock_block(a: Aes, mut b: [u64; 16]) {
+    add_key(a, mut b, 14)
+    for step in 0..14 {
+        let r = 13 - step
+        let c: [u64; 16] = b
+        for i in 0..16 { c[(i + 4 * (i % 4)) % 16] = a.t.back[b[i]].to_u64() }
+        b = c
+        add_key(a, mut b, r)
+        if r == 0 { break }
+        for k in 0..4 {
+            let (w, x, y, z) = (b[4 * k], b[4 * k + 1], b[4 * k + 2], b[4 * k + 3])
+            let (u, v) = (twice(twice(w ^ y)), twice(twice(x ^ z)))
+            w = w ^ u
+            x = x ^ v
+            y = y ^ u
+            z = z ^ v
+            let all = w ^ x ^ y ^ z
+            b[4 * k] = w ^ all ^ twice(w ^ x)
+            b[4 * k + 1] = x ^ all ^ twice(x ^ y)
+            b[4 * k + 2] = y ^ all ^ twice(y ^ z)
+            b[4 * k + 3] = z ^ all ^ twice(z ^ w)
+        }
+    }
+}
+
+/// IGE: each block goes into the next one, in both forms. `iv`: 32 bytes.
+pub fn ige(data: Vec<u8>, key: Vec<u8>, iv: Vec<u8>, locks: bool) -> Vec<u8> requires data.len() % 16 == 0 && iv.len() == 32 {
+    let a = aes(key)
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    // What goes in before, and what after: the other way round when it is unlocked.
+    let before: [u64; 16] = [0; 16]
+    let after: [u64; 16] = [0; 16]
+    for i in 0..16 { if locks { before[i] = iv[i].to_u64(); after[i] = iv[16 + i].to_u64() } else { before[i] = iv[16 + i].to_u64(); after[i] = iv[i].to_u64() } }
+    let at: u64 = 0
+    while at < data.len() {
+        let b: [u64; 16] = [0; 16]
+        let plain: [u64; 16] = [0; 16]
+        for i in 0..16 { plain[i] = data[at + i].to_u64(); b[i] = plain[i] ^ before[i] }
+        if locks { lock_block(a, mut b) } else { unlock_block(a, mut b) }
+        for i in 0..16 { b[i] = b[i] ^ after[i]; out.push(b[i].to_u8()) }
+        before = b
+        after = plain
+        at += 16
+    }
+    out
+}
+
+pub fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> { let out: Vec<u8> = []; for p in parts { out.append_cloned(p) }; out }
+pub fn sha1(parts: Vec<Vec<u8>>) -> Vec<u8> { std.crypto.sha1(joined(parts)).to_vec() }
+pub fn sha256(parts: Vec<Vec<u8>>) -> Vec<u8> { std.crypto.sha256(joined(parts)).to_vec() }
+
+// ── large numbers: bytes, the largest first ─────────────────────────────────
+
+/// Exactly so long, with zeros in front.
+pub fn sized(n: Vec<u8>, len: u64) -> Vec<u8> {
+    let from: u64 = 0
+    while n.len() - from > len && n[from] == 0 { from += 1 }
+    let out: Vec<u8> = [0 for _ in 0..(if n.len() - from < len { len - (n.len() - from) } else { 0 })]
+    out.append_cloned(n.slice(from, n.len()))
+    out
+}
+pub fn is_less(a: Vec<u8>, b: Vec<u8>) -> bool {
+    let most = if a.len() > b.len() { a.len() } else { b.len() }
+    let (x, y) = (sized(a, most), sized(b, most))
+    for i in 0..most { if x[i] != y[i] { return x[i] < y[i] } }
+    false
+}
+
+/// The number in parts of 32 bits, the smallest first.
+priv fn parts(n: Vec<u8>, count: u64) -> Vec<u64> {
+    let x = sized(n, 4 * count)
+    [(x[4 * (count - i) - 4].to_u64() << 24) | (x[4 * (count - i) - 3].to_u64() << 16) | (x[4 * (count - i) - 2].to_u64() << 8) | x[4 * (count - i) - 1].to_u64() for i in 0..count]
+}
+
+/// a * b / 2^(32 * parts) in `n` (Montgomery). `inverse`: of `n`, as minus one.
+priv fn mont(a: Vec<u64>, b: Vec<u64>, n: Vec<u64>, inverse: u64) -> Vec<u64> {
+    let k = n.len()
+    let t: Vec<u64> = [0 for _ in 0..k + 2]
+    for i in 0..k {
+        let carry: u64 = 0
+        for j in 0..k { let x = t[j] + a[j] * b[i] + carry; t[j] = x & 0xffffffff; carry = x >> 32 }
+        let x = t[k] + carry
+        t[k] = x & 0xffffffff
+        t[k + 1] = x >> 32
+        let m = (t[0] * inverse) & 0xffffffff
+        carry = (t[0] + m * n[0]) >> 32
+        for j in 1..k { let x = t[j] + m * n[j] + carry; t[j - 1] = x & 0xffffffff; carry = x >> 32 }
+        let x = t[k] + carry
+        t[k - 1] = x & 0xffffffff
+        t[k] = t[k + 1] + (x >> 32)
+    }
+    // Once `n` less, when it is not less than `n`: worked out in any case, so the time says nothing.
+    let less: Vec<u64> = [0 for _ in 0..k]
+    let borrow: u64 = 0
+    for j in 0..k { let x = (1u64 << 32) + t[j] - n[j] - borrow; less[j] = x & 0xffffffff; borrow = 1 - (x >> 32) }
+    let keep = if t[k] < borrow { 0xffffffffu64 } else { 0 }
+    [(t[j] & keep) | (less[j] & (0xffffffff ^ keep)) for j in 0..k]
+}
+
+/// base^e in `n`, which is odd. Every bit of `e` costs the same, since it can be a secret.
+pub fn power(base: Vec<u8>, e: Vec<u8>, n: Vec<u8>) -> Vec<u8> requires n.len() > 0 && n[n.len() - 1] % 2 == 1 {
+    let k = (n.len() + 3) / 4
+    let m = parts(n, k)
+    let inverse: u64 = 1
+    for _ in 0..5 { inverse = (inverse * ((2 + (1u64 << 32) - ((m[0] * inverse) & 0xffffffff)) & 0xffffffff)) & 0xffffffff }
+    inverse = (1u64 << 32) - inverse
+    let square: Vec<u8> = [0 for _ in 0..8 * k + 1]
+    square[0] = 1
+    let r2 = parts(rest(square, n), k)
+    let one: Vec<u64> = [0 for _ in 0..k]
+    one[0] = 1
+    let x = mont(parts(rest(base, n), k), r2, m, inverse)
+    let out = mont(one, r2, m, inverse)
+    for b in e {
+        for i in 0..8 {
+            out = mont(out, out, m, inverse)
+            let more = mont(out, x, m, inverse)
+            let take = 0 - ((b.to_u64() >> (7 - i)) & 1).cast_signed()
+            let mask = take.cast_unsigned()
+            out = [(more[j] & mask) | (out[j] & (mask ^ 0xffffffffffffffff)) for j in 0..k]
+        }
+    }
+    out = mont(out, one, m, inverse)
+    let bytes: Vec<u8> = []
+    for i in 0..k { let p = out[k - 1 - i]; for s in [24u64, 16, 8, 0] { bytes.push(((p >> s) & 255).to_u8()) } }
+    sized(bytes, n.len())
+}
+priv fn plus(a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+    let len = (if a.len() > b.len() { a.len() } else { b.len() }) + 1
+    let (x, y) = (sized(a, len), sized(b, len))
+    let carry: u64 = 0
+    for k in 0..len { let i = len - 1 - k; let s = x[i].to_u64() + y[i].to_u64() + carry; x[i] = (s & 255).to_u8(); carry = s >> 8 }
+    x
+}
+/// `a` is not less than `b`.
+priv fn minus(a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+    let (x, y) = (a.clone(), sized(b, a.len()))
+    let borrow: u64 = 0
+    for k in 0..x.len() { let i = x.len() - 1 - k; let d = 256 + x[i].to_u64() - y[i].to_u64() - borrow; x[i] = (d & 255).to_u8(); borrow = if d < 256 { 1 } else { 0 } }
+    x
+}
+priv fn times(a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+    let sums: Vec<u64> = [0 for _ in 0..a.len() + b.len()]
+    for i in 0..a.len() { for j in 0..b.len() { sums[i + j + 1] += a[i].to_u64() * b[j].to_u64() } }
+    let out: Vec<u8> = [0 for _ in 0..sums.len()]
+    let carry: u64 = 0
+    for k in 0..sums.len() { let i = sums.len() - 1 - k; let s = sums[i] + carry; out[i] = (s & 255).to_u8(); carry = s >> 8 }
+    out
+}
+/// What is left of `a` after taking `n` out as often as it goes.
+priv fn rest(a: Vec<u8>, n: Vec<u8>) -> Vec<u8> {
+    let r: Vec<u8> = [0 for _ in 0..n.len() + 1]
+    let m = sized(n, n.len() + 1)
+    for b in a {
+        for k in 0..8 {
+            let carry = (b.to_u64() >> (7 - k)) & 1
+            for j in 0..r.len() { let i = r.len() - 1 - j; let s = (r[i].to_u64() << 1) | carry; r[i] = (s & 255).to_u8(); carry = s >> 8 }
+            if !is_less(r, m) { r = minus(r, m) }
+        }
+    }
+    sized(r, n.len())
+}
+
+// ── the two numbers in a product ────────────────────────────────────────────
+
+/// Both are less than `n`, and `n` is less than 2^63.
+priv fn times_in(a: u64, b: u64, n: u64) -> u64 {
+    let (x, y, sum): (u64, u64, u64) = (a, b, 0)
+    while y > 0 { if y & 1 == 1 { sum = (sum + x) % n }; x = (x << 1) % n; y = y >> 1 }
+    sum
+}
+priv fn common(a: u64, b: u64) -> u64 { let (x, y) = (a, b); while y != 0 { let r = x % y; x = y; y = r }; x }
+
+/// The smaller of the two primes in `pq`, which is less than 2^63. None: it is no such product.
+pub fn smaller_prime(pq: u64) -> Option<u64> {
+    if pq < 4 || pq >> 63 != 0 { return .None }
+    if pq % 2 == 0 { return .Some(2) }
+    for c in 1..20 {
+        let (x, y, d, product): (u64, u64, u64, u64) = (2, 2, 1, 1)
+        let steps: u64 = 0
+        while d == 1 && steps < 3_000_000 {
+            x = (times_in(x, x, pq) + c) % pq
+            y = (times_in(y, y, pq) + c) % pq
+            y = (times_in(y, y, pq) + c) % pq
+            let gap = if x > y { x - y } else { y - x }
+            if gap == 0 { d = pq; break }
+            product = times_in(product, gap, pq)
+            steps += 1
+            if product == 0 { d = common(gap, pq) } else if steps % 64 == 0 { d = common(product, pq); product = 1 }
+        }
+        if d != 1 && d != pq { return .Some(if d < pq / d { d } else { pq / d }) }
+    }
+    .None
+}

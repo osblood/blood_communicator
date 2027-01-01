@@ -1,0 +1,8 @@
+/// The mail of a Google account over the Gmail API: signing in, what is new, one mail, sending. It keeps nothing itself.
+Package {
+    name: "gmail"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "html", source: .Blood },
+    ]
+}

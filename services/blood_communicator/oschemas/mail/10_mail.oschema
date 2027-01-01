@@ -3,13 +3,21 @@
 # Somebody who writes or is written to
 Party = {
   name:       str
-  router_key: str  # their Hero, 64 hex
+  router_key: str  # their Hero, 64 hex; ""=somebody outside: then `name` is `Ann <ann@example.com>`
 }
 
 Delivery = {
   router_key: str
   state:      DeliveryState
   why:        str            # ""=nothing went wrong
+}
+
+# A file of a mail from outside. Only what it is called: account_file brings what is in it
+MailFile = {
+  part: str  # its place in the mail
+  name: str
+  mime: str
+  size: u64
 }
 
 # Mail [rootobject]
@@ -29,6 +37,11 @@ Mail = {
   starred:    bool @index
   place:      MailPlace @index
   label_sids: [str] @index @ref(MailLabel)
-  their_sid:  str @index                # <their router key>/<sid there>; ""=mine
+  their_sid:  str @index                # <their router key>/<sid there>, or gmail/<address>/<id there>; ""=mine
   deliveries: [Delivery]                # mine: one for each Hero it goes to
+  account_sid:    str @index            # the account outside it is of; ""=between Heroes
+  files:          [MailFile]
+  outside_labels: [str]                 # the labels it has there, as we last heard
+  errand?:        Errand @index
+  errand_at:      otime                 # not before
 }

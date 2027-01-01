@@ -9,6 +9,11 @@ Package {
         Dep { name: "command_line" },
         Dep { name: "store", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "foundry_rows", caps: [.Clock, .Fs, .Random, .Stdio] },
+        Dep { name: "gmail", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "telegram" },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
     ]

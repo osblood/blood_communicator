@@ -1,0 +1,22 @@
+# blood_communicator.accounts — Account
+
+# Account [rootobject]
+# An account of the owner outside the Heroes. Its key is not here: hero_router keeps it, as the secret `secret_key`.
+Account = {
+  kind:         AccountKind @index
+  address:      str @nonblank @index  # gmail: the mail address; telegram: the phone number
+  outside_id:   str @index            # as they know the owner there
+  state:        AccountState
+  may_write:    bool                  # false=only reading: nothing changes there
+  secret_key:   str                   # the name of the secret, never what is in it
+  cursor:       str                   # gmail: how far we read; ""=the first time is not done
+  trouble:      str                   # ""=nothing
+}
+
+# OutsideLabel [rootobject]
+# Which label there is which one here
+OutsideLabel = {
+  account_sid: str @index
+  outside_id:  str @index
+  label_sid:   str @index
+}

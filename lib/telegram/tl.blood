@@ -1,0 +1,199 @@
+/// TL, the form in which Telegram writes everything down. It is read and written by the schema, so nothing is left out by mistake.
+namespace telegram
+
+pub enum Trouble {
+    /// The owner has to connect again.
+    SignIn { why: str }
+    /// It can go well later. `done`: Telegram may have done it all the same.
+    Later { why: str, done: bool }
+    /// Telegram wants us to wait so long.
+    Wait { secs: i64 }
+    /// This account lives in another data centre.
+    Move { dc: i64 }
+    Refused { why: str }
+    /// The answer is not what it has to be: somebody may be in between, or the protocol has changed.
+    Wrong { why: str }
+}
+
+pub fn Trouble.text(t: Trouble) -> str {
+    match t {
+        .SignIn(why) => why.clone(), .Later { why, .. } => why.clone(), .Refused(why) => why.clone(), .Wrong(why) => "Telegram answered something that is not right: $why",
+        .Wait(secs) => "Telegram wants us to wait $secs seconds", .Move(dc) => "this account is in data centre $dc",
+    }
+}
+
+priv fn wrong<T>(why: str) -> T fails { Trouble } { fail Trouble.Wrong(why.clone()) }
+
+/// A value. A number of 32 or 64 bits is `Whole`; text is `Bytes`.
+pub enum Value { Nothing, Yes, No, Whole(i64), Bytes(Vec<u8>), Many(Vec<Value>), Form(Form) }
+pub struct Form { pub name: str, pub fields: Vec<(str, Value)> }
+
+pub fn words(s: str) -> Value { .Bytes(std.bytes.of_str(s)) }
+
+pub fn Value.at(v: Value, field: str) -> Value { if v is .Form(f) { for (k, x) in f.fields { if k == field { return x.clone() } } }; Value.Nothing }
+pub fn Value.name(v: Value) -> str { if v is .Form(f) { f.name.clone() } else { "" } }
+pub fn Value.int(v: Value, field: str) -> i64 { match v.at(field) { .Whole(n) => n, _ => 0 } }
+pub fn Value.has(v: Value, field: str) -> bool { !(v.at(field) is .Nothing) }
+pub fn Value.bytes(v: Value, field: str) -> Vec<u8> { match v.at(field) { .Bytes(b) => b.clone(), _ => [] } }
+/// What is no UTF-8 is no text.
+pub fn Value.text(v: Value, field: str) -> str { std.text.from_utf8(v.bytes(field)) ?? "" }
+pub fn Value.many(v: Value, field: str) -> Vec<Value> { match v.at(field) { .Many(x) => x.clone(), _ => [] } }
+
+// ── the schema ──────────────────────────────────────────────────────────────
+
+priv enum Kind { Int, Long, Bytes, Fixed(u64), Flags, True, Raw, Any, Many(Box<Kind>) }
+priv struct Field { priv name: str, priv kind: Kind, priv flags: str, priv bit: u64 }
+priv struct Shape { priv id: u32, priv name: str, priv fields: Vec<Field> }
+pub struct Schema { priv shapes: Vec<Shape>, priv by_id: Map<u32, u64>, priv by_name: Map<str, u64> }
+
+priv fn kind_of(t: str) -> Kind {
+    if t.starts_with("Vector<") || t.starts_with("vector<") { return .Many(Box.new(kind_of(t[7..t.len() - 1].clone()))) }
+    match t { "int" => .Int, "long" | "double" => .Long, "string" | "bytes" => .Bytes, "int128" => .Fixed(16), "int256" => .Fixed(32), "#" => .Flags, "true" => .True, "!X" => .Raw, _ => .Any }
+}
+
+pub fn Schema.load() -> Schema fails { Trouble } {
+    let s = Schema { shapes: [], by_id: Map.new(), by_name: Map.new() }
+    for line in SCHEMA.split("\n") {
+        let parts = line.split(" ")
+        let head = parts[0].split("#")
+        let shape = Shape { id: (std.num.parse_u64_radix(head[1], 16) catch { _ => return wrong("the schema")? }).to_u32(), name: head[0].clone(), fields: [] }
+        for i in 1..parts.len() {
+            let p = parts[i].clone()
+            let c = p.find(":") catch { _ => return wrong("the schema")? }
+            let t = p[c + 1..p.len()].clone()
+            let f = Field { name: p[0..c].clone(), kind: .Any, flags: "", bit: 0 }
+            if (try t.find("?")) is .Ok(q) {
+                let on = t[0..q].clone().split(".")
+                f.flags = on[0].clone()
+                f.bit = std.num.parse_u64(on[1]) catch { _ => return wrong("the schema")? }
+                t = t[q + 1..t.len()].clone()
+            }
+            f.kind = kind_of(t)
+            shape.fields.push(f)
+        }
+        let _ = s.by_id.insert(shape.id, s.shapes.len())
+        let _ = s.by_name.insert(shape.name.clone(), s.shapes.len())
+        s.shapes.push(shape)
+    }
+    s
+}
+
+// ── reading ─────────────────────────────────────────────────────────────────
+
+pub struct In { pub bytes: Vec<u8>, pub at: u64 = 0 }
+
+pub fn In.take(mut r: In, n: u64) -> Vec<u8> fails { Trouble } {
+    if n > r.bytes.len() - r.at { return wrong("it ends too early")? }
+    let out = r.bytes.slice(r.at, r.at + n)
+    r.at += n
+    out
+}
+pub fn In.left(r: In) -> u64 { r.bytes.len() - r.at }
+pub fn In.u32(mut r: In) -> u32 fails { Trouble } {
+    if r.left() < 4 { return wrong("it ends too early")? }
+    let x = std.bytes.load_u32_le(r.bytes, r.at)
+    r.at += 4
+    x
+}
+pub fn In.int(mut r: In) -> i64 fails { Trouble } { let x = r.u32()?.to_i64(); if x >= 2147483648 { x - 4294967296 } else { x } }
+pub fn In.long(mut r: In) -> i64 fails { Trouble } { let low = r.u32()?.to_u64(); let high = r.u32()?.to_u64(); ((high << 32) | low).cast_signed() }
+pub fn In.text(mut r: In) -> Vec<u8> fails { Trouble } {
+    let first = r.take(1)?[0].to_u64()
+    let (n, head): (u64, u64) = if first < 254 { (first, 1) } else { let b = r.take(3)?; (b[0].to_u64() | (b[1].to_u64() << 8) | (b[2].to_u64() << 16), 4) }
+    let out = r.take(n)?
+    let _ = r.take((4 - (n + head) % 4) % 4)?
+    out
+}
+
+priv const VECTOR: u32 = 0x1cb5c415
+priv const TRUE: u32 = 0x997275b5
+priv const FALSE: u32 = 0xbc799737
+priv const PACKED: u32 = 0x3072cfa1
+
+priv fn Schema.get(s: Schema, mut r: In, kind: Kind, depth: u64) -> Value fails { Trouble } {
+    if depth > 60 { return wrong("it goes too deep")? }
+    match kind {
+        .Int | .Flags => .Whole(r.int()?), .Long => .Whole(r.long()?), .Bytes => .Bytes(r.text()?), .Fixed(n) => .Bytes(r.take(n)?), .True => .Yes, .Raw => wrong("a question in an answer")?,
+        .Many(of) => { if r.u32()? != VECTOR { return wrong("a list was expected")? }; s.list(mut r, of.view(), depth)? },
+        .Any => {
+            let id = r.u32()?
+            if id == TRUE { return .Yes }
+            if id == FALSE { return .No }
+            if id == VECTOR { return s.list(mut r, Kind.Any, depth)? }
+            if id == PACKED {
+                let plain = std.compress.gzip.decompress(r.text()?, 50_000_000) catch { _ => return wrong("it cannot be unpacked")? }
+                let inner = In { bytes: plain }
+                return s.get(mut inner, Kind.Any, depth + 1)?
+            }
+            let .Some(i) = s.by_id.get_cloned(id) else { return wrong("the form $id is not known")? }
+            let out = Form { name: s.shapes[i].name.clone(), fields: [] }
+            let flags: Vec<(str, i64)> = []
+            for f in s.shapes[i].fields {
+                if !f.flags.is_empty() {
+                    let set: i64 = 0
+                    for (k, v) in flags { if k == f.flags { set = v } }
+                    if (set.cast_unsigned() >> f.bit) & 1 == 0 { continue }
+                }
+                let v = s.get(mut r, f.kind, depth + 1)?
+                if f.kind is .Flags { if v is .Whole(n) { flags.push((f.name.clone(), n)) } } else { out.fields.push((f.name.clone(), v)) }
+            }
+            .Form(out)
+        },
+    }
+}
+
+priv fn Schema.list(s: Schema, mut r: In, of: Kind, depth: u64) -> Value fails { Trouble } {
+    let n = r.u32()?.to_u64()
+    if n > r.left() { return wrong("a list that is too long")? }
+    let out: Vec<Value> = []
+    for _ in 0..n { out.push(s.get(mut r, of, depth + 1)?) }
+    .Many(out)
+}
+
+/// One value with its id in front.
+pub fn Schema.read(s: Schema, mut r: In) -> Value fails { Trouble } { s.get(mut r, Kind.Any, 0)? }
+
+// ── writing ─────────────────────────────────────────────────────────────────
+
+pub fn put_u32(mut out: Vec<u8>, x: u32) { out.push_u32_le(x) }
+pub fn put_long(mut out: Vec<u8>, x: i64) { let u = x.cast_unsigned(); out.push_u32_le((u & 0xffffffff).to_u32()); out.push_u32_le((u >> 32).to_u32()) }
+pub fn put_bytes(mut out: Vec<u8>, b: Vec<u8>) {
+    let (n, head): (u64, u64) = (b.len(), if b.len() < 254 { 1 } else { 4 })
+    if n < 254 { out.push(n.to_u8()) } else { out.push(254); out.push((n & 255).to_u8()); out.push(((n >> 8) & 255).to_u8()); out.push(((n >> 16) & 255).to_u8()) }
+    out.append_cloned(b)
+    for _ in 0..(4 - (n + head) % 4) % 4 { out.push(0) }
+}
+
+priv fn Schema.put(s: Schema, mut out: Vec<u8>, kind: Kind, v: Value, what: str) fails { Trouble } {
+    match kind {
+        .Int => if v is .Whole(n) { put_u32(mut out, (n.cast_unsigned() & 0xffffffff).to_u32()); return () },
+        .Long => if v is .Whole(n) { put_long(mut out, n); return () },
+        .Bytes => if v is .Bytes(b) { put_bytes(mut out, b); return () },
+        .Fixed(n) => if v is .Bytes(b) && b.len() == n { out.append_cloned(b); return () },
+        .Raw => if v is .Bytes(b) { out.append_cloned(b); return () },
+        .True => return (),
+        .Flags => (),
+        .Many(of) => if v is .Many(all) { put_u32(mut out, VECTOR); put_u32(mut out, all.len().to_u32()); for x in all { s.put(mut out, of.view(), x, what)? }; return () },
+        .Any => match v { .Form(f) => { out.append_cloned(s.write(f.name, f.fields)?); return () }, .Yes => { put_u32(mut out, TRUE); return () }, .No => { put_u32(mut out, FALSE); return () }, _ => () },
+    }
+    return wrong("$what cannot be written")?
+}
+
+/// A form or a call with these fields. Which are there is written in the flags by itself; one that must be there cannot be forgotten.
+pub fn Schema.write(s: Schema, name: str, fields: Vec<(str, Value)>) -> Vec<u8> fails { Trouble } {
+    let .Some(i) = s.by_name.get_cloned(name) else { return wrong("the form $name is not known")? }
+    let whole = Value.Form(Form { name: name.clone(), fields: fields.clone() })
+    let out: Vec<u8> = []
+    put_u32(mut out, s.shapes[i].id)
+    for (k, _) in fields { if !s.shapes[i].fields.any({ f => f.name == k }) { return wrong("$name has no $k")? } }
+    for f in s.shapes[i].fields {
+        if f.kind is .Flags {
+            let set: u64 = 0
+            for g in s.shapes[i].fields { if g.flags == f.name && whole.has(g.name) { set = set | (1u64 << g.bit) } }
+            put_u32(mut out, set.to_u32())
+        } else if f.flags.is_empty() || whole.has(f.name) { s.put(mut out, f.kind, whole.at(f.name), "$name.${f.name}")? }
+    }
+    out
+}
+
+pub fn form(name: str, fields: Vec<(str, Value)>) -> Value { .Form(Form { name: name.clone(), fields: fields.clone() }) }

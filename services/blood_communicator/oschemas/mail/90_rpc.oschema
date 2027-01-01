@@ -72,7 +72,7 @@ MailLabelReq = {
 
 service MailService {
   version:     "0.1.0"
-  description: "Mail between Heroes: threads, labels, drafts, archive, spam and trash. Not internet mail."
+  description: "Mail between Heroes, and of a connected Gmail account: threads, labels, drafts, archive, spam and trash."
 
   # ── reading ──────────────────────────────────────────────────────────────
   mail_box(req: MailListReq)         -> MailPage @readonly    # newest first

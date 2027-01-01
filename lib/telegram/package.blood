@@ -1,0 +1,4 @@
+/// The chats of a Telegram account, over MTProto 2.0: a client as the apps of Telegram are, not a bot. It keeps nothing itself.
+Package {
+    name: "telegram"
+}

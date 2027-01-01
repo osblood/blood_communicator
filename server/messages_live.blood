@@ -19,7 +19,9 @@ pub layer MessagesApi.Live: MessagesApi needs { sql.Db, store.Place, std.sys.Clo
         if c.unread == 0 && newest == c.read_at.secs { return c }
         c.unread = 0
         c.read_at = comm.at(newest)
+        c.tell_read = c.account_sid.len() > 0
         let saved = store.put(c)?
+        if saved.account_sid.len() > 0 { return saved }
         if comm.state_of(saved.group_key)? is .Some(_) { comm.little_news(saved.group_key)?; return saved }
         // A contact that lost its key hears nothing any more, and that is no reason to keep it unread.
         let hearers: Vec<str> = try { if saved.left { [] } else { comm.hearers(saved)? } } catch { rpcbin.Fault { .. } => [] }
@@ -45,6 +47,14 @@ pub layer MessagesApi.Live: MessagesApi needs { sql.Db, store.Place, std.sys.Clo
         if c.group_key.len() > 0 {
             // The row stays, empty and left: else the next change of the group would bring it back.
             if !signed && !c.left { for to in comm.hearers(c)? { comm.queue(to, .GroupLeave, conversation_sid)? } }
+            c.left = true
+            c.last_at = comm.at(0)
+            c.last_preview = ""
+            c.last_from = ""
+            c.unread = 0
+            let _ = store.set(c)?
+        } else if c.account_sid.len() > 0 {
+            // The row stays, empty: else all of it would come in again. What is said from now on brings it back.
             c.left = true
             c.last_at = comm.at(0)
             c.last_preview = ""
@@ -113,7 +123,10 @@ pub layer MessagesApi.Live: MessagesApi needs { sql.Db, store.Place, std.sys.Clo
         if c.left { fail store.refused("you are not in this group any more") }
         let signed = comm.state_of(c.group_key)? is .Some(_)
         if signed && c.keepers.contains(comm.our_key()?) { fail store.refused("this Hero only keeps copies of the group: it does not write in it") }
-        let hear: Vec<str> = if signed { [] } else { comm.hearers(c)? }
+        // A chat outside: `look_telegram` says it there.
+        let outside = c.account_sid.len() > 0
+        if outside && req.text.len() > comm.LONGEST_OUTSIDE { fail store.refused("text: at most ${comm.LONGEST_OUTSIDE} bytes for Telegram") }
+        let hear: Vec<str> = if signed || outside { [] } else { comm.hearers(c)? }
         let sid = (c.sid ?? "").clone()
         if req.reply_to_sid is .Some(r) && store.get<Message>(r)?.conversation_sid != sid { fail store.refused("reply_to_sid: a message of another conversation") }
         let m = store.put(Message { conversation_sid: sid, mine: true, from_key: "", from_name: "", text: req.text.clone(), sent_at: comm.at(comm.now()), state: .Waiting, their_sid: "", entry: "", reply_to_sid: req.reply_to_sid.clone(), edited_at: .None, deleted: false })?
@@ -176,6 +189,7 @@ priv fn own(sid: str) -> Message needs { sql.Db, store.Place } fails { rpcbin.Fa
 priv fn changed(m: Message) -> Message needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     let x = m.clone()
     let c = store.get<Conversation>(m.conversation_sid)?
+    if c.account_sid.len() > 0 { fail store.refused("what was said on Telegram cannot be changed from here yet: do it in Telegram") }
     if c.left { fail store.refused("you are not in this group any more") }
     let signed = comm.state_of(c.group_key)? is .Some(_)
     if !signed { x.state = .Waiting }

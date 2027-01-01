@@ -1,0 +1,84 @@
+/// `hcommunicator account`: connecting Gmail and Telegram from a terminal. It asks the running service.
+namespace comm
+
+priv const ACCOUNT_HELP: str = "
+  account list                     the accounts that are connected, and what is wrong with one
+  account gmail [read]             connect a Gmail account; `read`: never change or send anything there
+  account telegram +32470000000    connect the Telegram account of this number
+  account disconnect ADDRESS [erase]   give the right back; `erase`: also delete here what was pulled in
+"
+
+priv fn ask_line(what: str) -> str needs { std.sys.Stdio } fails { rpcbin.Fault } {
+    std.sys.Stdio.write_out(what) ?? ()
+    // A terminal gives a whole line at once.
+    let got = std.bytes.Bytes.with_capacity(8192)
+    while got.len() < 8192 {
+        let more = std.sys.Stdio.read_in(mut got) catch { std.sys.IoError { kind, .. } => fail store.refused("nothing could be read from the terminal: $kind") }
+        if more == 0 { break }
+        let ended = false
+        for b in got.view_of() { if b == 10 { ended = true } }
+        if ended { break }
+    }
+    let text = std.text.from_utf8(std.bytes.Bytes.into_vec(move got)) ?? ""
+    text.split("\n")[0].trim().clone()
+}
+
+priv fn in_a_line(a: comm.accounts.Account) -> str {
+    let kind = match a.kind { .Gmail => "gmail", .Telegram => "telegram" }
+    let how = if a.state == .SignIn { "must be connected again" } else if a.may_write { "on" } else { "on, only reading" }
+    "$kind  ${a.address}  $how${if a.trouble.is_empty() { "" } else { ": ${a.trouble}" }}"
+}
+
+/// The command. None: it is another one.
+pub fn account_command(args: Vec<str>) -> Option<u8> needs { std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Tty } {
+    if args.is_empty() || args[0] != "account" { return .None }
+    let word = if args.len() > 1 { args[1].clone() } else { "" }
+    let more: Vec<str> = if args.len() > 2 { args.slice(2, args.len()) } else { [] }
+    let fits = match word { "list" => more.is_empty(), "gmail" => more.is_empty() || more == ["read"], "telegram" => more.len() == 1, "disconnect" => more.len() == 1 || (more.len() == 2 && more[1] == "erase"), _ => false }
+    if !fits { command_line.say("hcommunicator account$ACCOUNT_HELP"); return .Some(2) }
+    .Some(try {
+        let peer = command_line.connect(NAME)?
+        defer { command_line.disconnect(peer) ?? () }
+        provide { comm.accounts.AccountsApi.Remote(peer), comm.accounts.AccountsRows.Remote(peer) } { account_work(word, more)? }
+        0
+    } catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln(text); 1 } })
+}
+
+pub fn account_work(word: str, more: Vec<str>) needs { comm.accounts.AccountsApi, comm.accounts.AccountsRows, std.sys.Stdio, std.sys.Tty } fails { rpcbin.Fault } {
+    match word {
+        "list" => {
+            let all = comm.accounts.AccountsRows.account_list_full()?
+            for a in all { command_line.say(in_a_line(a)) }
+            if all.is_empty() { command_line.say("no account is connected") }
+        },
+        "gmail" => {
+            let page = comm.accounts.AccountsApi.gmail_connect_start(comm.accounts.ConnectReq { may_write: more.is_empty() })?.page
+            command_line.say("1. Open this page in your browser, and say yes there:\n\n$page\n\n2. The browser then goes to an address on this machine, and says that it finds nothing there. That is right.\n")
+            let at = ask_line("3. Copy the whole address of that empty page, and paste it here: ")?
+            if at.is_empty() { fail store.refused("nothing was pasted: no account was connected") }
+            command_line.say("\nconnected: ${comm.accounts.AccountsApi.gmail_connect_finish(at)?.address}. The newest mails come in now.")
+        },
+        "telegram" => {
+            let place = comm.accounts.AccountsApi.telegram_code_send(more[0])?.place
+            let code = ask_line("Telegram sent you a code: look in $place.\nThe code: ")?
+            if code.is_empty() { fail store.refused("no code was typed: no account was connected") }
+            let step = comm.accounts.AccountsApi.telegram_code_enter(code)?
+            if step.password {
+                let typed = std.sys.Tty.prompt_no_echo("This account has a password too (it is not shown): ", 1024) catch { _ => fail store.refused("a password can only be typed in a terminal") }
+                let password = std.text.from_utf8(std.bytes.Bytes.into_vec(move typed)) ?? ""
+                step = comm.accounts.AccountsApi.telegram_password_enter(password)?
+            }
+            if step.account is .Some(a) { command_line.say("\nconnected: ${a.address}. The newest chats come in now.") }
+        },
+        _ => {
+            for a in comm.accounts.AccountsRows.account_list_full()? {
+                if a.address != more[0] { continue }
+                let gone = comm.accounts.AccountsApi.account_disconnect(comm.accounts.DisconnectReq { account_sid: (a.sid ?? "").clone(), erase: more.len() == 2 })?
+                command_line.say("disconnected: ${a.address}${if more.len() == 2 { ", and ${gone.erased} mails and messages are deleted here" } else { "" }}")
+                if !gone.revoked { command_line.say("The other side was not told (${gone.why}). Take the right of this program away there yourself.") }
+                return ()
+            }
+            fail store.refused("no account with the address ${more[0]}: see `hcommunicator account list`")
+        },
+    }
+}

@@ -1,0 +1,6 @@
+# blood_communicator.accounts — shared enums
+
+AccountKind = "gmail" | "telegram"
+
+# on=it works, or is tried again; sign_in=the owner must connect it again
+AccountState = "on" | "sign_in"

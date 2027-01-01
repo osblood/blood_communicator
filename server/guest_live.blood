@@ -191,6 +191,7 @@ pub layer GuestApi.Live: GuestApi needs { sql.Db, store.Place, std.sys.Clock, rp
         let _ = store.set(comm.messages.Conversation {
             contact_sid: .None, group_key: group.group_key.clone(), title: group.title.clone(), admin_key: hero.clone(), admin_keys: [], keepers: [], members: group.members.clone(), resources: [], left: false, last_at: comm.at(comm.now()), last_preview: "", last_from: "",
             unread: 0, read_at: comm.at(0), their_read_at: comm.at(0), muted: false, pinned: false,
+            account_sid: "", outside_id: "", outside_hash: 0, outside_top: 0, outside_group: false, tell_read: false,
         })?
         true
     }
@@ -216,7 +217,7 @@ pub layer GuestApi.Live: GuestApi needs { sql.Db, store.Place, std.sys.Clock, rp
         let _ = store.set(comm.mail.Mail {
             thread_key: mail.thread_key.clone(), mine: false, draft: false, author: comm.mail.Party { name: from.display_name.clone(), router_key: hero.clone() }, to: comm.known_as(mail.to)?, cc: comm.known_as(mail.cc)?, bcc: [],
             subject: mail.subject.clone(), text: mail.text.clone(), sent_at: if mail.sent_at.secs > time || mail.sent_at.secs < 0 { comm.at(time) } else { mail.sent_at }, read: false, starred: false, place: .Inbox,
-            label_sids: [], their_sid: theirs, deliveries: [],
+            label_sids: [], their_sid: theirs, deliveries: [], errand_at: comm.at(0),
         })?
         true
     }

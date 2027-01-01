@@ -1,6 +1,6 @@
 # All Features
 
-**Status as of December 2026.**
+**Status as of January 2027.**
 
 `✓` Built and usable in the desktop app. `○` Built in the `blood_communicator` service RPC, not yet wired in the desktop window. `–` Not implemented yet.
 
@@ -36,6 +36,7 @@
 |---|---|
 | Threads, boxes, custom labels, drafts, Cc/Bcc, 5-second Undo, operator search | ✓ |
 | Attachments | – |
+| Gmail: read, answer, labels, stars, Trash | ✓ Connect in the terminal. Not used with a real account yet |
 | Internet email (SMTP/IMAP) | – |
 | Rich text formatting | – |
 
@@ -49,6 +50,8 @@
 | Reliable peer-to-peer groups, multiple admins, keepers, full history, auto router gates | ✓ (Chapters 7 and 10) |
 | Shared Foundry resource linking and ACL sync on groups | ✓ |
 | Files and images | – (Chapter 7) |
+| Telegram: read, write and reply, text only | ✓ Connect in the terminal. Not used with a real account yet |
+| WhatsApp | – |
 | Structured signals and agent feed | – (Chapter 8) |
 | Reactions, `@` mentions, typing indicators, voice/video calls | – |
 
@@ -63,13 +66,13 @@
 
 ## Only in Hero Communicator
 
-Features currently present in the legacy `hero_communicator` service but outside `blood_communicator`: broadcast channels, internet email bridges, Telegram and WhatsApp bridges, standalone notes and tasks, Google contact/calendar import, ledger name lookup, and sealed envelopes.
+Features currently present in the legacy `hero_communicator` service but outside `blood_communicator`: broadcast channels, internet email bridges, the WhatsApp bridge, standalone notes and tasks, Google contact/calendar import, ledger name lookup, and sealed envelopes.
 
 ## Automated Verification
 
 | Suite | Command | What it verifies |
 |---|---|---|
-| Server unit & multi-Hero simulation | `make test` | 240+ Blood tests covering rules, outbox, doors, and 12-Hero group sync in memory |
+| Server unit & multi-Hero simulation | `make test` | 300+ Blood tests covering rules, outbox, doors, Gmail and Telegram against held answers, and 12-Hero group sync in memory |
 | Service integration | `make test-integration` | Live `hcommunicator` under `hero_proc`, verifying remote `guest` calls and refusal of all 208 internal methods |
 | Hostless UI harness | `make test-ui-harness` | Effect-driven `CommIo` state and interaction tests across `ui/link`, `hmail`, `hchat`, `hcal`, and `hcontacts` |
 | Headless UI visual QA | `make ui-qa` | Deterministic light/dark PNG captures and loading contact strips across all four apps |

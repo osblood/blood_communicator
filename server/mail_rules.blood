@@ -16,6 +16,8 @@ impl store.Rules for Mail {
         for list in [x.to.clone(), x.cc.clone(), x.bcc.clone()] {
             for p in list {
                 comm.at_most("name", p.name, 200)?
+                // Somebody outside, over an account of the owner.
+                if p.router_key.len() == 0 && x.account_sid.len() > 0 && !store.is_blank(p.name) { continue }
                 if !comm.is_hex(p.router_key, 64) { fail store.refused("${if store.is_blank(p.name) { "router_key" } else { p.name.clone() }}: this is not somebody on a Hero (a router_key is 64 hex digits)") }
             }
         }

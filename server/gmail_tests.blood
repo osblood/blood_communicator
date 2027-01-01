@@ -1,0 +1,256 @@
+/// A Gmail account from connecting to disconnecting, against answers of Google held in memory. Nothing goes to the network.
+namespace comm
+
+priv const ME: str = "me@example.com"
+priv const ROOT: str = "https://gmail.googleapis.com/gmail/v1/users/me"
+priv const NEWEST: str = "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=500&includeSpamTrash=true&q=-in%3Adrafts%20-in%3Achats"
+
+pub layer Secrets.Of(all: std.sync.Mutex<Map<str, str>>): Secrets {
+    fn look(key: str) -> str fails { rpcbin.Fault } { all.with({ mut m => m.get_cloned(key) ?? "" }) }
+    fn keep(key: str, value: str, what: str) fails { rpcbin.Fault } { all.with({ mut m => let _ = m.insert(key.clone(), value.clone()) }) }
+    fn forget(key: str) fails { rpcbin.Fault } { all.with({ mut m => let _ = m.remove(key) }) }
+}
+
+/// No Telegram: these tests have no account there.
+priv layer Telegram.None: Telegram {
+    fn send_code(app: telegram.App, phone: str) -> (telegram.Session, telegram.CodeSent) fails { telegram.Trouble } { fail telegram.Trouble.Wrong("none") }
+    fn enter_code(app: telegram.App, s: telegram.Session, phone: str, hash: str, code: str) -> Option<telegram.Owner> fails { telegram.Trouble } { .None }
+    fn enter_password(app: telegram.App, s: telegram.Session, password: str) -> telegram.Owner fails { telegram.Trouble } { fail telegram.Trouble.Wrong("none") }
+    fn look(app: telegram.App, s: telegram.Session, known: Map<str, i64>, most: i64) -> Vec<telegram.Chat> fails { telegram.Trouble } { [] }
+    fn say(app: telegram.App, s: telegram.Session, peer: str, hash: i64, text: str, once: i64, answers: i64) -> i64 fails { telegram.Trouble } { 0 }
+    fn mark_read(app: telegram.App, s: telegram.Session, peer: str, hash: i64, up_to: i64) fails { telegram.Trouble } { () }
+    fn leave(app: telegram.App, s: telegram.Session) fails { telegram.Trouble } { () }
+}
+
+/// A mail as Gmail gives it. `labels`: `"INBOX","UNREAD"`.
+priv fn letter(id: str, thread: str, labels: str, from: str, subject: str) -> str {
+    "{\"id\":\"$id\",\"threadId\":\"$thread\",\"labelIds\":[$labels],\"internalDate\":\"1767225600000\",\"payload\":{\"partId\":\"\",\"mimeType\":\"multipart/mixed\",\"headers\":[{\"name\":\"From\",\"value\":\"$from\"},{\"name\":\"To\",\"value\":\"$ME\"},{\"name\":\"Subject\",\"value\":\"$subject\"},{\"name\":\"Message-ID\",\"value\":\"<$id@x>\"}],\"parts\":[{\"partId\":\"0\",\"mimeType\":\"text/plain\",\"body\":{\"size\":2,\"data\":\"SGk\"}},{\"partId\":\"1\",\"mimeType\":\"application/pdf\",\"filename\":\"menu.pdf\",\"body\":{\"attachmentId\":\"A1\",\"size\":3}}]}}"
+}
+
+priv fn get(url: str, answer: str) needs { http.ClientStubCtrl } { http.ClientStubCtrl.on(.Get, .Url(url.clone()), 200, answer) }
+priv fn post(url: str, answer: str) needs { http.ClientStubCtrl } { http.ClientStubCtrl.on(.Post, .Url(url.clone()), 200, answer) }
+
+/// Google as it is at the beginning: three mails, one label.
+priv fn google(scope_of: str) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.clear_requests()
+    post("https://oauth2.googleapis.com/token", "{\"access_token\":\"short\",\"expires_in\":3599,\"refresh_token\":\"long-secret\",\"scope\":\"$scope_of\"}")
+    post("https://oauth2.googleapis.com/revoke", "{}")
+    get("$ROOT/profile", "{\"emailAddress\":\"Me@Example.com\",\"historyId\":\"100\"}")
+    get("$ROOT/labels", "{\"labels\":[{\"id\":\"INBOX\",\"name\":\"INBOX\",\"type\":\"system\"},{\"id\":\"Label_7\",\"name\":\"Travel\",\"type\":\"user\"}]}")
+    get(NEWEST, "{\"messages\":[{\"id\":\"m3\"},{\"id\":\"m2\"},{\"id\":\"m1\"}]}")
+    get("$ROOT/messages/m1?format=full", letter("m1", "t1", "\"INBOX\",\"UNREAD\",\"Label_7\"", "Ann <ann@example.com>", "Lunch"))
+    get("$ROOT/messages/m2?format=full", letter("m2", "t2", "\"SPAM\"", "Win <win@example.com>", "You won"))
+    get("$ROOT/messages/m3?format=full", letter("m3", "t3", "\"DRAFT\"", "Me <$ME>", "not ready"))
+}
+
+/// What was asked since the last time, as `POST path`.
+priv fn asked() -> Vec<str> needs { http.ClientStubCtrl } {
+    let out: Vec<str> = []
+    for r in http.ClientStubCtrl.requests() { out.push("${if r.method == http.Method.Post { "POST" } else { "GET" }} ${r.url.replace(ROOT, "")}") }
+    http.ClientStubCtrl.clear_requests()
+    out
+}
+priv fn last_body() -> str needs { http.ClientStubCtrl } {
+    let all = http.ClientStubCtrl.requests()
+    if all.is_empty() { return "" }
+    match all[all.len() - 1].body { .Json(data) => data.clone(), .Bytes(data) => std.text.from_utf8(data) ?? "", _ => "" }
+}
+
+priv fn connect(write: bool) -> comm.accounts.Account needs { comm.accounts.AccountsApi, Memory, std.sys.Clock } fails { rpcbin.Fault } {
+    let page = comm.accounts.AccountsApi.gmail_connect_start(comm.accounts.ConnectReq { may_write: write })?.page
+    assert page.starts_with("https://accounts.google.com/") && !page.contains("shh")
+    let .Some(w) = Memory.begun(now()) else { fail missing("the sign-in") }
+    comm.accounts.AccountsApi.gmail_connect_finish("http://localhost/?state=${w.state}&code=abc")?
+}
+priv fn only() -> comm.accounts.Account needs { sql.Db, store.Place } fails { rpcbin.Fault } { store.all<comm.accounts.Account>()?[0].clone() }
+/// The next round looks, and does not wait its minute.
+priv fn round_now() needs { sql.Db, store.Place, std.sys.Clock, http.Client, Secrets, Memory, Pulse, Telegram } fails { rpcbin.Fault, sql.Error } {
+    for a in store.all<comm.accounts.Account>()? { Memory.look_at(a.sid ?? "", 0) }
+    for m in store.all<comm.mail.Mail>()? { if m.errand is .Some(_) { let x = m.clone(); x.errand_at = at(0); let _ = store.set(x)? } }
+    look_outside()?
+}
+priv fn mail_at(id: str) -> comm.mail.Mail needs { sql.Db, store.Place } fails { rpcbin.Fault } { if found(ME, id)? is .Some(m) { m.clone() } else { fail missing(id) } }
+priv fn refusal(r: Result<comm.mail.Mail, rpcbin.Fault>) -> str { match r { .Ok(_) => "", .Err(f) => f.text.clone() } }
+priv fn draft_to(to: Vec<comm.mail.Party>, answer: str) -> comm.mail.MailDraftReq { comm.mail.MailDraftReq { draft_sid: "", answer_to_sid: answer.clone(), to: to.clone(), cc: [], bcc: [], subject: "Re: Lunch", text: "Yes" } }
+
+/// Runs `go` in a Hero with an empty store and the Google client.
+priv fn in_a_hero(part: u64) needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    let held = std.sync.Mutex.new(Held {})
+    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    let keys: Map<str, str> = Map.new()
+    let _ = keys.insert(GOOGLE_CLIENT.clone(), "{\"installed\":{\"client_id\":\"id\",\"client_secret\":\"shh\",\"redirect_uris\":[\"http://localhost\"]}}")
+    let secrets = std.sync.Mutex.new(keys)
+    defer { let _ = std.sync.Mutex.into_inner(move secrets) }
+    in_it(part, held, secrets)?
+}
+priv fn in_it(part: u64, held: view std.sync.Mutex<Held>, secrets: view std.sync.Mutex<Map<str, str>>) needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    provide { Telegram.None, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0), http.Client.Stub(http.ClientStubConfig.empty()), Secrets.Of(secrets), Memory.In(held), Pulse.Still } {
+        open_test()?
+        provide { comm.accounts.AccountsApi.Live, comm.mail.MailApi.Live } { match part { 0 => comes_in()?, 1 => goes_out()?, 2 => only_reads()?, _ => goes_wrong()? } }
+    }
+}
+
+test "Gmail comes in once, follows what changes there, and goes when it is disconnected" { provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } { in_a_hero(0)? } }
+
+priv fn comes_in() needs { sql.Db, store.Place, std.sys.Clock, http.Client, http.ClientStubCtrl, Secrets, Memory, Pulse, Telegram, comm.accounts.AccountsApi, comm.mail.MailApi } fails { rpcbin.Fault, sql.Error } {
+    google(gmail.MAY_WRITE)
+    let a = connect(true)?
+    assert a.address == ME && a.may_write && a.cursor == ""
+    // The key is a secret, and in no row.
+    assert Secrets.look(a.secret_key)? == "long-secret" && !std.json.encode(a).contains("long-secret")
+    look_outside()?
+    let all = store.all<comm.mail.Mail>()?
+    assert all.len() == 2 && only()?.cursor == "100" && only()?.trouble == ""
+    let m = mail_at("m1")?
+    assert m.author.name == "Ann <ann@example.com>" && m.text == "Hi" && m.place == .Inbox && !m.read && !m.mine && m.files[0].name == "menu.pdf"
+    assert store.get<comm.mail.MailLabel>(m.label_sids[0])?.name == "Travel"
+    assert mail_at("m2")?.place == .Spam
+    assert comm.mail.MailApi.mail_counts()?.inbox == 1
+    // A minute is not over: nothing is asked.
+    let _ = asked()
+    look_outside()?
+    assert asked().is_empty()
+    // Read there, a new mail in the same thread, and the spam is gone.
+    get("$ROOT/history?maxResults=500&startHistoryId=100", "{\"history\":[{\"messagesAdded\":[{\"message\":{\"id\":\"m4\"}},{\"message\":{\"id\":\"m1\"}}]},{\"labelsRemoved\":[{\"message\":{\"id\":\"m1\"},\"labelIds\":[\"UNREAD\",\"INBOX\"]}]},{\"messagesDeleted\":[{\"message\":{\"id\":\"m2\"}}]}],\"historyId\":\"120\"}")
+    get("$ROOT/messages/m4?format=full", letter("m4", "t1", "\"INBOX\",\"UNREAD\"", "Ann <ann@example.com>", "Re: Lunch"))
+    round_now()?
+    assert mail_at("m1")?.read && mail_at("m1")?.place == .Archive && found(ME, "m2")? is .None
+    assert comm.mail.MailApi.mail_thread(thread_of(ME, "t1"))?.len() == 2 && only()?.cursor == "120"
+    assert !asked().any({ x => x.contains("/messages/m1") })
+    // A file is brought when it is asked for.
+    get("$ROOT/messages/m1/attachments/A1", "{\"size\":3,\"data\":\"JVBE\"}")
+    let f = comm.accounts.AccountsApi.account_file(comm.accounts.FileReq { mail_sid: m.sid ?? "", part: "1" })?
+    assert f.name == "menu.pdf" && f.data.bytes.len() == 3
+    // Google forgot what changed: all is looked at again, and nothing stands here twice.
+    http.ClientStubCtrl.clear_routes()
+    google(gmail.MAY_WRITE)
+    http.ClientStubCtrl.on(.Get, .Url("$ROOT/history?maxResults=500&startHistoryId=120"), 404, "{\"error\":{\"code\":404,\"message\":\"old\"}}")
+    round_now()?
+    assert store.all<comm.mail.Mail>()?.len() == 2 && only()?.cursor == "100" && !mail_at("m1")?.read && found(ME, "m4")? is .None
+    // Connected again it is the same account.
+    assert (connect(true)?.sid ?? "") == (a.sid ?? "")
+    let gone = comm.accounts.AccountsApi.account_disconnect(comm.accounts.DisconnectReq { account_sid: a.sid ?? "", erase: true })?
+    assert gone.revoked && gone.erased == 2 && Secrets.look(a.secret_key)? == ""
+    assert store.all<comm.mail.Mail>()?.is_empty() && store.all<comm.accounts.Account>()?.is_empty() && store.all<comm.accounts.OutsideLabel>()?.is_empty()
+}
+
+test "what is done and written here goes to Gmail, and nothing is sent twice" { provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } { in_a_hero(1)? } }
+
+priv fn goes_out() needs { sql.Db, store.Place, std.sys.Clock, http.Client, http.ClientStubCtrl, Secrets, Memory, Pulse, Telegram, comm.accounts.AccountsApi, comm.mail.MailApi } fails { rpcbin.Fault, sql.Error } {
+    google(gmail.MAY_WRITE)
+    let ann = comm.mail.Party { name: "Ann <ann@example.com>", router_key: "" }
+    assert refusal(try comm.mail.MailApi.mail_draft_save(draft_to([ann.clone()], ""))).contains("connect one first")
+    let _ = connect(true)?
+    look_outside()?
+    get("$ROOT/history?maxResults=500&startHistoryId=100", "{\"historyId\":\"100\"}")
+    let m = mail_at("m1")?
+    let sid = (m.sid ?? "").clone()
+    // Read, starred, archived, and with a label of ours that Gmail does not have.
+    let _ = comm.mail.MailApi.mail_mark(comm.mail.MailMarkReq { thread_keys: [m.thread_key.clone()], read: .Some(true), starred: .Some(true) })?
+    let _ = comm.mail.MailApi.mail_move(comm.mail.MailMoveReq { thread_keys: [m.thread_key.clone()], place: .Archive })?
+    let food = store.set(comm.mail.MailLabel { name: "Food", color: "" })?
+    let _ = comm.mail.MailApi.mail_label(comm.mail.MailLabelReq { thread_keys: [m.thread_key.clone()], label_sid: food, on: true })?
+    post("$ROOT/labels", "{\"id\":\"Label_8\",\"name\":\"Food\"}")
+    post("$ROOT/messages/m1/modify", "{\"id\":\"m1\",\"labelIds\":[\"STARRED\",\"Label_7\",\"Label_8\"]}")
+    let _ = asked()
+    look_outside()?
+    let body = last_body()
+    for l in ["Label_8", "STARRED"] { assert body[0..body.find("removeLabelIds") ?? 0].contains(l) }
+    for l in ["UNREAD", "INBOX"] { assert body[body.find("removeLabelIds") ?? 0..body.len()].contains(l) }
+    assert mail_at("m1")?.errand is .None && mail_at("m1")?.starred
+    let _ = asked()
+    round_now()?
+    assert !asked().any({ x => x.starts_with("POST") })
+    // To the trash there is another door.
+    let _ = comm.mail.MailApi.mail_move(comm.mail.MailMoveReq { thread_keys: [m.thread_key.clone()], place: .Trash })?
+    post("$ROOT/messages/m1/trash", "{\"id\":\"m1\",\"labelIds\":[\"TRASH\",\"STARRED\",\"Label_7\",\"Label_8\"]}")
+    look_outside()?
+    assert asked() == ["POST /messages/m1/trash"]
+    // An answer: it waits, can be called back, leaves once, and is in the thread of Gmail.
+    let d = comm.mail.MailApi.mail_draft_save(draft_to([ann.clone()], sid))?
+    assert d.thread_key == m.thread_key && d.account_sid == m.account_sid
+    let _ = comm.mail.MailApi.mail_send(d.sid ?? "")?
+    look_outside()?
+    assert asked().is_empty() && comm.mail.MailApi.mail_unsend(d.sid ?? "")?.draft
+    let _ = comm.mail.MailApi.mail_send(d.sid ?? "")?
+    get("$ROOT/messages/m1?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References", letter("m1", "t1", "\"TRASH\"", "Ann <ann@example.com>", "Lunch"))
+    post("$ROOT/messages/send", "{\"id\":\"s1\",\"threadId\":\"t1\",\"labelIds\":[\"SENT\"]}")
+    round_now()?
+    assert asked().any({ x => x == "POST /messages/send" })
+    let s = mail_at("s1")?
+    assert s.sid == d.sid && s.deliveries[0].state == .Delivered && s.errand is .None && s.thread_key == m.thread_key
+    assert refusal(try comm.mail.MailApi.mail_unsend(d.sid ?? "")).contains("too late")
+    // Google says what we sent is new: it is here already.
+    get("$ROOT/history?maxResults=500&startHistoryId=100", "{\"history\":[{\"messagesAdded\":[{\"message\":{\"id\":\"s1\"}}]}],\"historyId\":\"130\"}")
+    let count = store.all<comm.mail.Mail>()?.len()
+    round_now()?
+    assert store.all<comm.mail.Mail>()?.len() == count
+    // Not to a Hero and to an address in one mail, and not to something that is no address.
+    let both = comm.mail.MailApi.mail_draft_save(draft_to([ann, comm.mail.Party { name: "Bob", router_key: BOB }], ""))?
+    assert refusal(try comm.mail.MailApi.mail_send(both.sid ?? "")).contains("not to both")
+    assert refusal(try comm.mail.MailApi.mail_draft_save(draft_to([comm.mail.Party { name: "Carl", router_key: "" }], ""))).contains("not a mail address")
+}
+
+test "an account only for reading is never written to" { provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } { in_a_hero(2)? } }
+
+priv fn only_reads() needs { sql.Db, store.Place, std.sys.Clock, http.Client, http.ClientStubCtrl, Secrets, Memory, Pulse, Telegram, comm.accounts.AccountsApi, comm.mail.MailApi } fails { rpcbin.Fault, sql.Error } {
+    google(gmail.MAY_READ)
+    // Asked for more: what the owner allowed at Google counts.
+    assert !connect(true)?.may_write
+    look_outside()?
+    get("$ROOT/history?maxResults=500&startHistoryId=100", "{\"historyId\":\"101\"}")
+    let m = mail_at("m1")?
+    let _ = comm.mail.MailApi.mail_mark(comm.mail.MailMarkReq { thread_keys: [m.thread_key.clone()], read: .Some(true), starred: .None })?
+    assert refusal(try comm.mail.MailApi.mail_draft_save(draft_to([m.author.clone()], m.sid ?? ""))).contains("only for reading")
+    let _ = asked()
+    round_now()?
+    assert !asked().any({ x => x.starts_with("POST") }) && mail_at("m1")?.read
+    // Disconnected, what came in stays when the owner wants that.
+    let gone = comm.accounts.AccountsApi.account_disconnect(comm.accounts.DisconnectReq { account_sid: m.account_sid, erase: false })?
+    assert gone.erased == 0 && store.all<comm.mail.Mail>()?.len() == 2
+    // And connected again it does not come twice.
+    let b = connect(false)?
+    look_outside()?
+    assert store.all<comm.mail.Mail>()?.len() == 2 && mail_at("m1")?.account_sid == (b.sid ?? "")
+}
+
+test "when Google does not answer, or takes our right away" { provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } { in_a_hero(3)? } }
+
+priv fn goes_wrong() needs { sql.Db, store.Place, std.sys.Clock, http.Client, http.ClientStubCtrl, Secrets, Memory, Pulse, Telegram, comm.accounts.AccountsApi, comm.mail.MailApi } fails { rpcbin.Fault, sql.Error } {
+    google(gmail.MAY_WRITE)
+    let refused: bool = try { let _ = comm.accounts.AccountsApi.gmail_connect_finish("http://localhost/?state=x&code=abc")?; false } catch { rpcbin.Fault { .. } => true }
+    assert refused
+    let a = connect(true)?
+    look_outside()?
+    get("$ROOT/history?maxResults=500&startHistoryId=100", "{\"historyId\":\"100\"}")
+    let to: Vec<comm.mail.Party> = [comm.mail.Party { name: "ann@example.com", router_key: "" }]
+    // 429: surely not sent, so it is tried again.
+    let d = comm.mail.MailApi.mail_send(comm.mail.MailApi.mail_draft_save(draft_to(to, ""))?.sid ?? "")?
+    http.ClientStubCtrl.on(.Post, .Url("$ROOT/messages/send"), 429, "{\"error\":{\"code\":429,\"message\":\"slow down\"}}")
+    round_now()?
+    let x = store.get<comm.mail.Mail>(d.sid ?? "")?
+    assert x.errand == Option.Some(comm.mail.Errand.Send) && x.deliveries[0].state == .Waiting && only()?.trouble.contains("slow down") && only()?.state == .On
+    // 500: nobody knows, so never again.
+    google(gmail.MAY_WRITE)
+    get("$ROOT/history?maxResults=500&startHistoryId=100", "{\"historyId\":\"100\"}")
+    http.ClientStubCtrl.on(.Post, .Url("$ROOT/messages/send"), 500, "")
+    round_now()?
+    x = store.get<comm.mail.Mail>(d.sid ?? "")?
+    assert x.errand is .None && x.deliveries[0].state == .Refused && x.deliveries[0].why.starts_with(NOT_SURE)
+    // The program died between the question and the answer.
+    x.errand = .Some(.Sending)
+    let _ = store.set(x)?
+    let _ = asked()
+    round_now()?
+    assert store.get<comm.mail.Mail>(d.sid ?? "")?.errand is .None && !asked().any({ q => q.contains("/send") })
+    // The owner took the right away at Google: it stops, and says so.
+    Memory.keep_token(a.secret_key, "", 0)
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on(.Post, .Url("https://oauth2.googleapis.com/token"), 400, "{\"error\":\"invalid_grant\",\"error_description\":\"Token has been expired or revoked.\"}")
+    round_now()?
+    assert only()?.state == .SignIn && only()?.trouble.contains("revoked")
+    let _ = asked()
+    round_now()?
+    assert asked().is_empty()
+}

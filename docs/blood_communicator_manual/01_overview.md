@@ -82,6 +82,16 @@ Before two Heroes can exchange messages, both routers must know each other (Chap
 - **Offline peers never lose messages.** Direct chats, mail, and calendar invitations queue in your local `outbox` and retry automatically for up to 7 days.
 - **Group messages survive offline writers.** As soon as a group message shows one tick, it is persisted on disk on three Heroes and keeps syncing even if you close your laptop.
 
+## Gmail, Telegram and WhatsApp
+
+Each has a book of its own:
+
+| Book | Status |
+|---|---|
+| [Gmail in Your Hero](../blood_communicator_gmail_manual/01_gmail.md) | Partly ready: read and answer Gmail in `hmail`. Not used with a real account yet |
+| [Telegram in Your Hero](../blood_communicator_telegram_manual/01_telegram.md) | Partly ready: text chats in `hchat`. Not used with a real account yet |
+| [WhatsApp and Your Hero](../blood_communicator_whatsapp_manual/01_whatsapp.md) | Coming soon: nothing in this program yet |
+
 ## What Is Built, and What Is a Plan
 
 | Chapters | Scope |
@@ -91,7 +101,7 @@ Before two Heroes can exchange messages, both routers must know each other (Chap
 | 8 | **Proposal**: structured group signals and an event feed for local AI agents |
 | 9 | Complete feature matrix and automated test summary |
 | 10 to 11 | Multi-Hero container integration tests (`groups_boxes`) and `hflow` test scripts |
-| 12 | Generated OSchema SVG diagrams for all 9 service domains |
+| 12 | Generated OSchema SVG diagrams for all 10 service domains |
 
 ## Words
 

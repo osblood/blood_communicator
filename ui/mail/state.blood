@@ -315,16 +315,30 @@ fn State.writes(mut s: State, mut cmds: ui.Cmds<Msg>, change: |mut Draft| -> ())
 fn State.add_party(mut s: State, field: u64, party: comm_client.mail.Party, mut cmds: ui.Cmds<Msg>) {
     s.writes(mut cmds) { mut d =>
         let all = d.parties[field].clone()
-        if !all.any({ p => p.router_key == party.router_key }) { all.push(party.clone()) }
+        if !all.any({ p => same(p, party) }) { all.push(party.clone()) }
         d.parties[field] = all
         d.typed[field] = ""
     }
 }
 
-/// Whom the typed text means: the first contact with that name, or a key.
+/// Somebody on a Hero is their key. Somebody outside has none, and is their name with their address.
+pub fn same(a: comm_client.mail.Party, b: comm_client.mail.Party) -> bool { a.router_key == b.router_key && (a.router_key.len() > 0 || a.name == b.name) }
+
+/// The address of ours that a mail from outside came to: `their_sid` is `gmail/<address>/<id>`. "" between Heroes.
+pub fn our_address(m: comm_client.mail.Mail) -> str { let parts = m.their_sid.split("/"); if parts.len() == 3 && parts[0] == "gmail" { parts[1].clone() } else { "" } }
+
+/// Whether this is the owner: by key, or by that address.
+pub fn is_us(p: comm_client.mail.Party, key: str, address: str) -> bool {
+    if p.router_key.len() > 0 { return p.router_key == key }
+    let name = std.text.lower(p.name)
+    address.len() > 0 && (name == address || name.ends_with("<$address>"))
+}
+
+/// Whom the typed text means: a mail address, the first contact with that name, or a key.
 fn State.party_of(s: State, text: str) -> Option<comm_client.mail.Party> {
     let t = std.text.trim(text)
     if t.len() == 0 { return .None }
+    if t.contains("@") { return .Some(comm_client.mail.Party { name: t.clone(), router_key: "" }) }
     let found = s.people.matching(t)
     if found.len() > 0 { return .Some(comm_client.mail.Party { name: found[0].display_name.clone(), router_key: found[0].router_key.clone() }) }
     let key = std.text.lower(t)
@@ -340,7 +354,7 @@ fn State.reply(mut s: State, how: Reply, sid: str) {
     let to: Vec<comm_client.mail.Party> = if how == .Forward { [] } else if m.mine { m.to.clone() } else { [m.author.clone()] }
     let cc: Vec<comm_client.mail.Party> = []
     if how == .All {
-        for list in [m.to.clone(), m.cc.clone()] { for p in list { if p.router_key != me && !to.any({ x => x.router_key == p.router_key }) && !cc.any({ x => x.router_key == p.router_key }) { cc.push(p.clone()) } } }
+        for list in [m.to.clone(), m.cc.clone()] { for p in list { if !is_us(p, me, our_address(m)) && !to.any({ x => same(x, p) }) && !cc.any({ x => same(x, p) }) { cc.push(p.clone()) } } }
     }
     let who = if m.mine { s.people.name.clone() } else { m.author.name.clone() }
     let quote = if how == .Forward {
@@ -486,6 +500,13 @@ fn State.fault(mut s: State, why: str) { if s.draft is .Some(now) { let d = now.
 
 /// Whether all that is chosen has this label.
 pub fn State.has_label(s: State, sid: str) -> bool { s.chosen().all({ k => if s.line(k) is .Some(l) { l.label_sids.contains(sid) } else { s.mails.any({ m => m.label_sids.contains(sid) }) } }) }
+
+priv fn p(name: str) -> comm_client.mail.Party { comm_client.mail.Party { name: name.clone(), router_key: "" } }
+
+test "somebody outside has no key: the name with the address says who it is" {
+    assert !same(p("Ann <ann@example.com>"), p("bob@example.com")) && same(p("bob@example.com"), p("bob@example.com"))
+    assert is_us(p("Me <ME@example.com>"), "", "me@example.com") && !is_us(p("not-me@example.com"), "", "me@example.com") && !is_us(p("Ann"), "", "")
+}
 
 test "a quote is what comes after who wrote it, and a subject gets one Re:" {
     assert split_quote("Yes!\n\nOn Mon 4 Jan 2027, 10:00, Ann wrote:\n> Lunch?") == ("Yes!", "On Mon 4 Jan 2027, 10:00, Ann wrote:\n> Lunch?")

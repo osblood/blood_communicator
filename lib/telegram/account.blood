@@ -1,0 +1,146 @@
+/// What we do with an account: signing in, its chats, what is new, saying something, and leaving.
+namespace telegram
+
+/// `place`: where the owner finds the code.
+pub struct CodeSent { pub hash: str, pub place: str }
+pub struct Owner { pub id: i64, pub name: str, pub phone: str }
+
+pub fn send_code(mut t: Talk, phone: str) -> CodeSent needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let v = t.ask("auth.sendCode", [("phone_number", words(phone)), ("api_id", .Whole(t.app.id)), ("api_hash", words(t.app.hash)), ("settings", form("codeSettings", []))])?
+    if v.name() != "auth.sentCode" { fail Trouble.Refused("Telegram wants something for this number that we do not know (${v.name()})") }
+    let kind = v.at("type").name()
+    CodeSent { hash: v.text("phone_code_hash"), place: match kind { "auth.sentCodeTypeApp" => "the Telegram app", "auth.sentCodeTypeSms" => "a text message", "auth.sentCodeTypeCall" => "a phone call", _ => "a message from Telegram" } }
+}
+
+/// None: this account has a password too.
+pub fn enter_code(mut t: Talk, phone: str, hash: str, code: str) -> Option<Owner> needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let v = t.ask("auth.signIn", [("phone_number", words(phone)), ("phone_code_hash", words(hash)), ("phone_code", words(code))]) catch { Trouble.Refused(why) => { if why == "SESSION_PASSWORD_NEEDED" { return .None }; fail Trouble.Refused(why) }, e => fail e }
+    .Some(owner_in(v)?)
+}
+
+pub fn enter_password(mut t: Talk, typed: str) -> Owner needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let proof = proof_of(t.ask("account.getPassword", [])?, typed, random(256)?)?
+    owner_in(t.ask("auth.checkPassword", [("password", proof)])?)?
+}
+
+priv fn owner_in(v: Value) -> Owner fails { Trouble } {
+    if v.name() != "auth.authorization" { fail Trouble.Refused("this number has no Telegram account: make one in the Telegram app first") }
+    let u = v.at("user")
+    Owner { id: u.int("id"), name: name_of(u), phone: u.text("phone") }
+}
+
+/// Telegram forgets this key.
+pub fn leave(mut t: Talk) needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } { let _ = t.ask("auth.logOut", [])? }
+
+/// One thing somebody said. `answers`: the id of what it answers; 0: nothing.
+pub struct Said { pub id: i64, pub mine: bool, pub who: str, pub text: str, pub at: i64, pub answers: i64 }
+/// A chat. `peer`: `user/7`, `chat/8` or `channel/9`. `hash`: what Telegram wants to see beside that. `top`: its newest id.
+/// `read`: they read ours up to here. `said`: what is new, oldest first.
+pub struct Chat { pub peer: str, pub hash: i64, pub title: str, pub group: bool, pub top: i64, pub unread: i64, pub read: i64, pub said: Vec<Said> }
+
+priv fn name_of(v: Value) -> str {
+    if v.has("title") { return v.text("title") }
+    let name = "${v.text("first_name")} ${v.text("last_name")}".trim().clone()
+    if !name.is_empty() { name } else if v.has("username") { v.text("username") } else if v.has("phone") { "+${v.text("phone")}" } else { "Deleted account" }
+}
+
+priv fn peer_of(v: Value) -> str { match v.name() { "peerUser" => "user/${v.int("user_id")}", "peerChat" => "chat/${v.int("chat_id")}", "peerChannel" => "channel/${v.int("channel_id")}", _ => "" } }
+
+/// How we name it to Telegram.
+priv fn to_peer(peer: str, hash: i64) -> Value fails { Trouble } {
+    let p = peer.split("/")
+    let id = if p.len() == 2 { std.num.parse_i64(p[1]) ?? 0 } else { 0 }
+    if id == 0 { return wrong("the chat `$peer`")? }
+    match p[0] {
+        "user" => form("inputPeerUser", [("user_id", .Whole(id)), ("access_hash", .Whole(hash))]), "chat" => form("inputPeerChat", [("chat_id", .Whole(id))]),
+        "channel" => form("inputPeerChannel", [("channel_id", .Whole(id)), ("access_hash", .Whole(hash))]), _ => wrong("the chat `$peer`")?,
+    }
+}
+
+/// Everybody and everything that an answer names.
+priv fn named_in(v: Value) -> Map<str, Value> {
+    let out: Map<str, Value> = Map.new()
+    for u in v.many("users") { let _ = out.insert("user/${u.int("id")}", u.clone()) }
+    for c in v.many("chats") { let _ = out.insert("${if c.name().starts_with("channel") { "channel" } else { "chat" }}/${c.int("id")}", c.clone()) }
+    out
+}
+
+/// What a message has beside its text, in a word. The thing itself stays at Telegram.
+priv fn beside(media: Value) -> str {
+    match media.name() {
+        "" | "messageMediaEmpty" | "messageMediaWebPage" => "", "messageMediaPhoto" => "[photo]", "messageMediaGeo" | "messageMediaVenue" | "messageMediaGeoLive" => "[place]",
+        "messageMediaContact" => "[contact]", "messageMediaPoll" => "[poll]",
+        "messageMediaDocument" => { if media.has("voice") { return "[voice]" }; if media.has("video") || media.has("round") { return "[video]" }; let name = file_name(media.at("document")); if name.is_empty() { "[file]" } else { "[file: $name]" } },
+        _ => "[something else]",
+    }
+}
+priv fn file_name(doc: Value) -> str { for a in doc.many("attributes") { if a.name() == "documentAttributeSticker" { return "sticker ${a.text("alt")}" }; if a.name() == "documentAttributeFilename" { return a.text("file_name") } }; "" }
+
+priv fn said_in(m: Value, chat: str, title: str, names: Map<str, Value>) -> Option<Said> {
+    if m.name() != "message" { return .None }
+    let (what, text) = (beside(m.at("media")), m.text("message"))
+    let whole = if what.is_empty() { text } else if text.is_empty() { what } else { "$what $text" }
+    if whole.trim().is_empty() { return .None }
+    let from = if m.has("from_id") { peer_of(m.at("from_id")) } else { chat.clone() }
+    let who = if names.get_cloned(from) is .Some(v) { name_of(v) } else { title.clone() }
+    .Some(Said { id: m.int("id"), mine: m.has("out"), who, text: whole, at: m.int("date"), answers: m.at("reply_to").int("reply_to_msg_id") })
+}
+
+/// The chats where something was said last, at most `most`, with what is new in them. `known`: the newest id that we have, by chat.
+/// Of a chat that we do not know, the last `first`, and only when it is one of the 30 in front: else a long list would be a
+/// question for each of them, and Telegram makes who asks that much wait. Channels that only send news are left out.
+pub fn look(mut t: Talk, known: Map<str, i64>, most: i64, first: i64) -> Vec<Chat> needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let v = t.ask("messages.getDialogs", [("offset_date", .Whole(0)), ("offset_id", .Whole(0)), ("offset_peer", form("inputPeerEmpty", [])), ("limit", .Whole(most)), ("hash", .Whole(0))])?
+    let names = named_in(v)
+    let out: Vec<Chat> = []
+    let place: u64 = 0
+    for d in v.many("dialogs") {
+        if d.name() != "dialog" { continue }
+        place += 1
+        let peer = peer_of(d.at("peer"))
+        let .Some(who) = names.get_cloned(peer) else { continue }
+        if who.has("broadcast") || who.name().ends_with("Forbidden") || who.name().ends_with("Empty") || who.has("left") || who.has("deactivated") { continue }
+        if place > 30 && known.get_cloned(peer) is .None { continue }
+        let c = Chat { peer: peer.clone(), hash: who.int("access_hash"), title: if who.has("self") { "Saved messages" } else { name_of(who) }, group: !peer.starts_with("user/"), top: d.int("top_message"), unread: d.int("unread_count"), read: d.int("read_outbox_max_id"), said: [] }
+        let had = known.get_cloned(peer) ?? 0
+        if c.top > had { c.said = new_in(mut t, c, had, first)? }
+        out.push(c)
+    }
+    out
+}
+
+/// From the newest back to what we have, or to the end of our patience.
+priv fn new_in(mut t: Talk, c: Chat, had: i64, first: i64) -> Vec<Said> needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let out: Vec<Said> = []
+    let before: i64 = 0
+    for _ in 0..20 {
+        let v = t.ask("messages.getHistory", [("peer", to_peer(c.peer, c.hash)?), ("offset_id", .Whole(before)), ("offset_date", .Whole(0)), ("add_offset", .Whole(0)), ("limit", .Whole(if had == 0 { first } else { 100 })), ("max_id", .Whole(0)), ("min_id", .Whole(had)), ("hash", .Whole(0))])?
+        let (names, all) = (named_in(v), v.many("messages"))
+        for m in all {
+            let id = m.int("id")
+            if before == 0 || id < before { before = id }
+            if id > had { if said_in(m, c.peer, c.title, names) is .Some(s) { out.push(s) } }
+        }
+        if had == 0 || all.len() < 100 { break }
+    }
+    out.sort_by({ a, b => a.id.cmp(b.id) })
+    out
+}
+
+/// Says it. `once`: a number for this message; the same number twice is sent once. Gives its id; 0: it was sent before.
+pub fn say(mut t: Talk, peer: str, hash: i64, text: str, once: i64, answers: i64) -> i64 needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let fields: Vec<(str, Value)> = [("peer", to_peer(peer, hash)?), ("message", words(text)), ("random_id", .Whole(once))]
+    if answers > 0 { fields.push(("reply_to", form("inputReplyToMessage", [("reply_to_msg_id", .Whole(answers))]))) }
+    let v = t.ask("messages.sendMessage", fields) catch { Trouble.Refused(why) => { if why == "RANDOM_ID_DUPLICATE" { return 0 }; fail Trouble.Refused(why) }, e => fail e }
+    if v.name() == "updateShortSentMessage" { return v.int("id") }
+    for u in v.many("updates") { if u.name() == "updateMessageID" && u.int("random_id") == once { return u.int("id") } }
+    0
+}
+
+/// They see that the owner has read up to here.
+pub fn mark_read(mut t: Talk, peer: str, hash: i64, up_to: i64) needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    if peer.starts_with("channel/") {
+        let id = std.num.parse_i64(peer[8..peer.len()].clone()) ?? 0
+        let _ = t.ask("channels.readHistory", [("channel", form("inputChannel", [("channel_id", .Whole(id)), ("access_hash", .Whole(hash))])), ("max_id", .Whole(up_to))])?
+    } else { let _ = t.ask("messages.readHistory", [("peer", to_peer(peer, hash)?), ("max_id", .Whole(up_to))])? }
+}

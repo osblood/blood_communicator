@@ -134,7 +134,7 @@ test "build_foundry_users maps admins, writers, and keepers cleanly" {
             comm.messages.ChatMember { router_key: k_keeper.clone(), name: "KeeperBox" },
             comm.messages.ChatMember { router_key: "not-a-hex-key", name: "Invalid" },
         ],
-        last_at: at(0), read_at: at(0), their_read_at: at(0),
+        last_at: at(0), read_at: at(0), their_read_at: at(0), account_sid: "", outside_id: "", outside_hash: 0, outside_top: 0, outside_group: false, tell_read: false,
     }
     let u = build_foundry_users(c, "core_repo")
     assert u.repo_name == "core_repo"

@@ -4,7 +4,7 @@ namespace comm
 pub fn conversation_with(contact_sid: str) -> comm.messages.Conversation needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     let there = store.having<comm.messages.Conversation>([store.word_cell("contact_sid", contact_sid)])?
     if there.len() > 0 { return there[0].clone() }
-    store.put(comm.messages.Conversation { contact_sid: .Some(contact_sid.clone()), group_key: "", title: "", admin_key: "", admin_keys: [], keepers: [], members: [], resources: [], left: false, last_from: "", last_at: at(0), last_preview: "", unread: 0, read_at: at(0), their_read_at: at(0), muted: false, pinned: false })?
+    store.put(comm.messages.Conversation { contact_sid: .Some(contact_sid.clone()), group_key: "", title: "", admin_key: "", admin_keys: [], keepers: [], members: [], resources: [], left: false, last_from: "", last_at: at(0), last_preview: "", unread: 0, read_at: at(0), their_read_at: at(0), muted: false, pinned: false, account_sid: "", outside_id: "", outside_hash: 0, outside_top: 0, outside_group: false, tell_read: false })?
 }
 
 pub fn group_with(group_key: str) -> Option<comm.messages.Conversation> needs { sql.Db, store.Place } fails { rpcbin.Fault } {

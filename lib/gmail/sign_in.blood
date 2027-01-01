@@ -1,0 +1,98 @@
+/// Signing in at Google (OAuth 2, with PKCE). The owner goes to a page of Google and says yes; Google then sends the
+/// browser to an address with a code in it, and the owner gives us that address. So it also works for a Hero that
+/// stands somewhere else, and that has no web page of its own.
+namespace gmail
+
+priv const ASK_AT: str = "https://accounts.google.com/o/oauth2/v2/auth"
+priv const TOKEN_AT: str = "https://oauth2.googleapis.com/token"
+priv const REVOKE_AT: str = "https://oauth2.googleapis.com/revoke"
+pub const MAY_READ: str = "https://www.googleapis.com/auth/gmail.readonly"
+/// Read, change labels, move to the trash and send; not delete for ever.
+pub const MAY_WRITE: str = "https://www.googleapis.com/auth/gmail.modify"
+
+/// This program as Google knows it: made by the owner in the Google Cloud console.
+pub struct App { pub id: str, pub secret: str, pub back: str }
+
+@derive(std.Json)
+priv struct AppFacts { priv client_id: str = "", priv client_secret: str = "", priv redirect_uris: Vec<str> = [] }
+@derive(std.Json)
+priv struct AppFile { priv installed: Option<AppFacts> = .None, priv web: Option<AppFacts> = .None }
+
+/// Reads the JSON file that the console gives. The addresses in it are not used: we only ever talk to Google itself.
+pub fn App.parse(text: str) -> App fails { Trouble } {
+    let file = std.json.decode<AppFile>(text) catch { _ => fail Trouble.Refused("the Google client is not the JSON file of the Google Cloud console") }
+    let facts = file.installed.clone() ?? file.web.clone() ?? { fail Trouble.Refused("the Google client has no part `installed` or `web`") }
+    if facts.client_id.is_empty() || facts.client_secret.is_empty() { fail Trouble.Refused("the Google client has no client_id or no client_secret") }
+    let back = if facts.redirect_uris.is_empty() { "http://localhost" } else { facts.redirect_uris[0].clone() }
+    App { id: facts.client_id.clone(), secret: facts.client_secret.clone(), back }
+}
+
+/// A sign-in that waits for the owner.
+pub struct Waiting { pub state: str, pub proof: str, pub write: bool }
+
+priv fn url_word(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
+
+/// `random`: 64 bytes that nobody can guess.
+pub fn Waiting.new(random: Vec<u8>, write: bool) -> Waiting { Waiting { state: url_word(random[0..32]), proof: url_word(random[32..64]), write } }
+
+priv fn form(pairs: Vec<(str, str)>) -> str {
+    let out = ""
+    for (k, v) in pairs { if !out.is_empty() { out.push("&") }; std.url.encode_form(mut out, k); out.push("="); std.url.encode_form(mut out, v) }
+    out
+}
+
+/// The page of Google where the owner says yes.
+pub fn Waiting.page(w: Waiting, app: App) -> str {
+    let all: Vec<(str, str)> = [
+        ("client_id", app.id.clone()), ("redirect_uri", app.back.clone()), ("response_type", "code"), ("scope", if w.write { MAY_WRITE } else { MAY_READ }),
+        // Without these two Google gives no lasting token the second time.
+        ("access_type", "offline"), ("prompt", "consent"),
+        ("state", w.state.clone()), ("code_challenge", url_word(std.crypto.sha256(std.bytes.of_str(w.proof)))), ("code_challenge_method", "S256"),
+    ]
+    "$ASK_AT?${form(all)}"
+}
+
+/// The code in the address where the browser ended. It must be the answer to this sign-in.
+pub fn Waiting.code_in(w: Waiting, address: str) -> str fails { Trouble } {
+    let a = address.trim().clone()
+    let at = a.find("?") catch { _ => fail Trouble.Refused("this is not the whole address: it has no `?`") }
+    let query = a[at + 1..a.find("#") ?? a.len()].clone()
+    let words = std.url.QueryParams.parse(query) catch { _ => fail Trouble.Refused("this address cannot be read") }
+    if !word_in(words, "error").is_empty() { fail Trouble.Refused("Google: ${word_in(words, "error")}") }
+    if word_in(words, "state") != w.state { fail Trouble.Refused("this address belongs to another sign-in: start again") }
+    let code = word_in(words, "code")
+    if code.is_empty() { fail Trouble.Refused("there is no code in this address") }
+    code
+}
+
+priv fn word_in(words: std.url.QueryParams, name: str) -> str { if words.get(name) is .Some(v) { v.to_owned() } else { "" } }
+
+@derive(std.Json)
+priv struct TokenReply { priv access_token: str = "", priv refresh_token: str = "", priv expires_in: i64 = 0, priv scope: str = "" }
+
+/// `lasting` gives a new `token` each hour. It is a secret for as long as the account is connected.
+pub struct Tokens { pub token: str, pub seconds: i64, pub lasting: str, pub write: bool }
+
+priv fn get_tokens(pairs: Vec<(str, str)>) -> Tokens needs { http.Client } fails { Trouble } {
+    let r = http.ClientRequest.post(TOKEN_AT).with_bytes_body(std.bytes.of_str(form(pairs))).with_header("content-type", "application/x-www-form-urlencoded") catch { _ => return no_header()? }
+    let t = read<TokenReply>(ask(r)?)?
+    if t.access_token.is_empty() { fail Trouble.Refused("Google gave no token") }
+    Tokens { token: t.access_token.clone(), seconds: t.expires_in, lasting: t.refresh_token.clone(), write: t.scope.split(" ").contains(MAY_WRITE) }
+}
+
+pub fn App.take_code(app: App, w: Waiting, code: str) -> Tokens needs { http.Client } fails { Trouble } {
+    let t = get_tokens([("grant_type", "authorization_code"), ("code", code.clone()), ("redirect_uri", app.back.clone()), ("client_id", app.id.clone()), ("client_secret", app.secret.clone()), ("code_verifier", w.proof.clone())])?
+    if t.lasting.is_empty() { fail Trouble.Refused("Google gave no lasting token: start again") }
+    // The owner can leave a box unticked on the page of Google.
+    t
+}
+
+pub fn App.renew(app: App, lasting: str) -> Tokens needs { http.Client } fails { Trouble } {
+    get_tokens([("grant_type", "refresh_token"), ("refresh_token", lasting.clone()), ("client_id", app.id.clone()), ("client_secret", app.secret.clone())])?
+}
+
+/// Google forgets that we may do anything.
+pub fn revoke(lasting: str) needs { http.Client } fails { Trouble } {
+    let r = http.ClientRequest.post(REVOKE_AT).with_bytes_body(std.bytes.of_str(form([("token", lasting.clone())]))).with_header("content-type", "application/x-www-form-urlencoded") catch { _ => return no_header()? }
+    let _ = ask(r)?
+}

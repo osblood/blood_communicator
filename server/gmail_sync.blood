@@ -1,0 +1,359 @@
+/// Gmail and our rows, one round after the other: what was written here leaves, what changed here is told, what is new
+/// there comes in. No transaction is open while Google is asked. One task does all of it, so nothing is sent twice.
+namespace comm
+
+/// So many seconds between two looks.
+priv const LOOK_EVERY: i64 = 60
+/// And after something that can go well later.
+priv const TRY_AGAIN: i64 = 60
+/// The first time we take the newest so many.
+priv const FIRST: u64 = 1000
+priv const AT_ONCE: u64 = 50
+pub const NOT_SURE: str = "It is not sure whether this was sent: look in Gmail"
+
+/// As `their_sid` has it. By address and not by account: connecting again brings nothing twice.
+pub fn gmail_sid(address: str, id: str) -> str { "gmail/$address/$id" }
+priv fn id_in(m: comm.mail.Mail) -> str { m.their_sid[(m.their_sid.rfind("/") ?? 0) + 1..m.their_sid.len()].clone() }
+/// A thread of Gmail as a key of ours: always the same one.
+pub fn thread_of(address: str, thread: str) -> str { rpcbin.hex(std.crypto.sha256(std.bytes.of_str("gmail/$address/$thread")))[0..32].clone() }
+pub fn secret_for(address: str) -> str { "HERO_COMMUNICATOR_GMAIL_${std.text.ascii_upper_str(rpcbin.hex(std.crypto.sha256(std.bytes.of_str(address)))[0..16].clone())}" }
+
+pub fn google_app() -> gmail.App needs { Secrets } fails { rpcbin.Fault, gmail.Trouble } {
+    let text = Secrets.look(GOOGLE_CLIENT)?
+    if text.is_empty() { fail store.refused("the secret $GOOGLE_CLIENT is not there: make a client in the Google Cloud console and keep its JSON file there") }
+    gmail.App.parse(text)?
+}
+
+/// A token that still holds for a minute.
+pub fn token_for(a: comm.accounts.Account) -> str needs { Secrets, Memory, http.Client, std.sys.Clock } fails { rpcbin.Fault, gmail.Trouble } {
+    let had = Memory.token(a.secret_key, now() + 60)
+    if !had.is_empty() { return had }
+    let lasting = Secrets.look(a.secret_key)?
+    if lasting.is_empty() { fail gmail.Trouble.SignIn("the key of this account is not among the secrets of this Hero") }
+    let t = google_app()?.renew(lasting)?
+    Memory.keep_token(a.secret_key, t.token, now() + t.seconds)
+    t.token
+}
+
+// ── what comes in ───────────────────────────────────────────────────────────
+
+priv fn has(labels: Vec<str>, l: str) -> bool { labels.contains(l) }
+priv fn place_by(labels: Vec<str>) -> comm.mail.MailPlace { if has(labels, "TRASH") { .Trash } else if has(labels, "SPAM") { .Spam } else if has(labels, "INBOX") { .Inbox } else { .Archive } }
+
+priv fn clipped(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let more = "\n\n(Cut here: the rest is in Gmail.)"
+    "${text[0..text.floor_char_boundary(most - more.len())]}$more"
+}
+
+/// Our labels for those of Gmail. One that was thrown away here stays away.
+priv struct Labels { priv by: Map<str, str> }
+priv fn labels_of(account: str) -> Labels needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let by: Map<str, str> = Map.new()
+    for l in store.having<comm.accounts.OutsideLabel>([store.word_cell("account_sid", account)])? {
+        let there = store.find<comm.mail.MailLabel>(l.label_sid)? is .Some(_)
+        let _ = by.insert(l.outside_id.clone(), if there { l.label_sid.clone() } else { "" })
+    }
+    Labels { by }
+}
+priv fn Labels.ours(l: Labels, theirs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in theirs { let o = l.by.get_cloned(t) ?? ""; if !o.is_empty() && !out.contains(o) { out.push(o) } }
+    out
+}
+priv fn Labels.outside_id(l: Labels, ours: str) -> str { for (k, v) in l.by.entries() { if v == ours { return k.clone() } }; "" }
+
+/// A label with the same name is the same label.
+priv fn note_labels(account: str, all: Vec<gmail.Label>) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    for l in all {
+        if !store.having<comm.accounts.OutsideLabel>([store.word_cell("account_sid", account), store.word_cell("outside_id", l.id)])?.is_empty() { continue }
+        let name = l.name[0..l.name.floor_char_boundary(if l.name.len() > 60 { 60 } else { l.name.len() })].trim().clone()
+        if name.is_empty() { continue }
+        let sid = ""
+        for x in store.all<comm.mail.MailLabel>()? { if std.text.lower(x.name) == std.text.lower(name) { sid = (x.sid ?? "").clone() } }
+        if sid.is_empty() { sid = store.set(comm.mail.MailLabel { name, color: "" })? }
+        let _ = store.set(comm.accounts.OutsideLabel { account_sid: account.clone(), outside_id: l.id.clone(), label_sid: sid })?
+    }
+}
+
+/// A mail of Gmail as a row of ours. None: a draft or a chat, which stay there.
+pub fn row_of(a: comm.accounts.Account, l: gmail.Letter, label_sids: Vec<str>) -> Option<comm.mail.Mail> {
+    if has(l.labels, "DRAFT") || has(l.labels, "CHAT") { return .None }
+    let left = comm.mail.MOST_PARTIES
+    let lists: Vec<Vec<comm.mail.Party>> = []
+    for list in [l.to.clone(), l.cc.clone(), l.bcc.clone()] {
+        let out: Vec<comm.mail.Party> = []
+        for p in list { if left > 0 { out.push(named(p)); left -= 1 } }
+        lists.push(out)
+    }
+    let author = named(l.author)
+    .Some(comm.mail.Mail {
+        thread_key: thread_of(a.address, if l.thread.is_empty() { l.id.clone() } else { l.thread.clone() }), mine: has(l.labels, "SENT"), draft: false,
+        author: if author.name.is_empty() { comm.mail.Party { name: "(nobody)", router_key: "" } } else { author }, to: lists[0].clone(), cc: lists[1].clone(), bcc: lists[2].clone(),
+        subject: l.subject[0..l.subject.floor_char_boundary(if l.subject.len() > comm.mail.LONGEST_SUBJECT { comm.mail.LONGEST_SUBJECT } else { l.subject.len() })].clone(),
+        text: clipped(l.text, comm.mail.LONGEST_MAIL), sent_at: at(if l.at < 0 { 0 } else { l.at }), read: !has(l.labels, "UNREAD"), starred: has(l.labels, "STARRED"), place: place_by(l.labels),
+        label_sids: label_sids.clone(), their_sid: gmail_sid(a.address, l.id), deliveries: [], account_sid: (a.sid ?? "").clone(), files: [comm.mail.MailFile { part: f.part.clone(), name: f.name.clone(), mime: f.mime.clone(), size: f.size } for f in l.files],
+        outside_labels: l.labels.clone(), errand: .None, errand_at: at(0),
+    })
+}
+
+priv fn found(address: str, id: str) -> Option<comm.mail.Mail> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all = store.having<comm.mail.Mail>([store.word_cell("their_sid", gmail_sid(address, id))])?
+    if all.is_empty() { .None } else { .Some(all[0].clone()) }
+}
+
+/// Takes over what changed there, and only that: what the owner changed here, and that account does not know yet, stays.
+priv fn take_over(mut m: comm.mail.Mail, add: Vec<str>, drop: Vec<str>, labels: Labels) {
+    let known = [l.clone() for l in m.outside_labels if !drop.contains(l)]
+    for l in add { if !known.contains(l) { known.push(l.clone()) } }
+    m.outside_labels = known.clone()
+    if m.errand is .Some(_) { return () }
+    if add.contains("UNREAD") { m.read = false } else if drop.contains("UNREAD") { m.read = true }
+    if add.contains("STARRED") { m.starred = true } else if drop.contains("STARRED") { m.starred = false }
+    if ["INBOX", "TRASH", "SPAM"].any({ l => add.contains(l) || drop.contains(l) }) { m.place = place_by(known) }
+    let off = labels.ours(drop)
+    m.label_sids = [l.clone() for l in m.label_sids if !off.contains(l)]
+    for l in labels.ours(add) { if !m.label_sids.contains(l) { m.label_sids.push(l.clone()) } }
+}
+
+/// An account that was disconnected meanwhile takes nothing in.
+pub fn still(a: comm.accounts.Account) needs { sql.Db, store.Place } fails { rpcbin.Fault } { if store.find<comm.accounts.Account>(a.sid ?? "")? is .None { fail missing("the account ${a.address}") } }
+
+priv fn take_letters(a: comm.accounts.Account, letters: Vec<gmail.Letter>) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    still(a)?
+    let labels = labels_of(a.sid ?? "")?
+    for l in letters {
+        if found(a.address, l.id)? is .Some(had) {
+            let m = had.clone()
+            // Its account was disconnected and connected again.
+            m.account_sid = (a.sid ?? "").clone()
+            take_over(mut m, [x.clone() for x in l.labels if !had.outside_labels.contains(x)], [x.clone() for x in had.outside_labels if !l.labels.contains(x)], labels)
+            let _ = store.set(m)?
+        } else if row_of(a, l, labels.ours(l.labels)) is .Some(m) { let _ = store.set(m)? }
+    }
+}
+
+priv fn take_changes(a: comm.accounts.Account, n: gmail.News) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    still(a)?
+    let labels = labels_of(a.sid ?? "")?
+    for c in n.labels {
+        if found(a.address, c.id)? is .Some(had) { let m = had.clone(); take_over(mut m, c.add, c.drop, labels); let _ = store.set(m)? }
+    }
+    for id in n.gone { if found(a.address, id)? is .Some(m) { let _ = store.delete<comm.mail.Mail>(m.sid ?? "")? } }
+    go_on(a, n.history)?
+}
+
+/// It went well up to here. Written only when that is something new: it is a row, and rows go to Foundry.
+pub fn go_on(a: comm.accounts.Account, cursor: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let x = store.get<comm.accounts.Account>(a.sid ?? "")?
+    if x.cursor == cursor && x.trouble.is_empty() { return () }
+    x.cursor = cursor.clone()
+    x.trouble = ""
+    x.state = .On
+    let _ = store.set(x)?
+}
+
+priv fn bring(a: comm.accounts.Account, token: str, ids: Vec<str>) needs { sql.Db, store.Place, std.sys.Clock, http.Client, Pulse } fails { rpcbin.Fault, sql.Error, gmail.Trouble } {
+    let i: u64 = 0
+    while i < ids.len() {
+        let some: Vec<str> = []
+        while some.len() < AT_ONCE && i < ids.len() { some.push(ids[i].clone()); i += 1 }
+        let letters = gmail.letters(token, some)?
+        let used: Vec<str> = []
+        for l in letters { for x in l.labels { if !used.contains(x) { used.push(x.clone()) } } }
+        learn_labels(a, token, used)?
+        sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { take_letters(a, letters)? } }?
+        Pulse.beat()
+    }
+}
+
+/// Asks the labels again when one is used that we never saw.
+priv fn learn_labels(a: comm.accounts.Account, token: str, used: Vec<str>) needs { sql.Db, store.Place, std.sys.Clock, http.Client } fails { rpcbin.Fault, sql.Error, gmail.Trouble } {
+    let known = labels_of(a.sid ?? "")?
+    if !used.any({ l => l.starts_with("Label_") && known.by.get_cloned(l) is .None }) { return () }
+    let all = gmail.labels(token)?
+    sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { note_labels(a.sid ?? "", all)? } }?
+}
+
+/// The newest mails, all of them. Also when Google does not know any more what changed since the last time.
+priv fn look_from_start(a: comm.accounts.Account, token: str) needs { sql.Db, store.Place, std.sys.Clock, http.Client, Pulse } fails { rpcbin.Fault, sql.Error, gmail.Trouble } {
+    // First how far it is: what comes in meanwhile is then news.
+    let begin = gmail.owner(token)?.history
+    let ids = gmail.newest(token, FIRST)?
+    let first = a.cursor.is_empty()
+    let wanted: Vec<str> = []
+    for id in ids {
+        // A first time that broke off goes on where it was.
+        if first && found(a.address, id)? is .Some(m) { if m.account_sid == (a.sid ?? "") { continue } }
+        wanted.push(id.clone())
+    }
+    bring(a, token, wanted)?
+    sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        still(a)?
+        // When these were all there are, the others are gone.
+        if ids.len() < FIRST { for m in store.having<comm.mail.Mail>([store.word_cell("account_sid", a.sid ?? "")])? { if !m.their_sid.is_empty() && !ids.contains(id_in(m)) { let _ = store.delete<comm.mail.Mail>(m.sid ?? "")? } } }
+        go_on(a, begin)?
+    } }?
+}
+
+priv fn look(a: comm.accounts.Account, token: str) needs { sql.Db, store.Place, std.sys.Clock, http.Client, Pulse } fails { rpcbin.Fault, sql.Error, gmail.Trouble } {
+    if a.cursor.is_empty() { return look_from_start(a, token)? }
+    let n = gmail.news(token, a.cursor) catch { gmail.Trouble.Gone => return look_from_start(a, token)?, e => fail e }
+    let wanted: Vec<str> = []
+    for id in n.added { if found(a.address, id)? is .None { wanted.push(id.clone()) } }
+    bring(a, token, wanted)?
+    let used: Vec<str> = []
+    for c in n.labels { for l in c.add { used.push(l.clone()) } }
+    learn_labels(a, token, used)?
+    sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { take_changes(a, n)? } }?
+}
+
+// ── what goes out ───────────────────────────────────────────────────────────
+
+priv fn due_with(a: comm.accounts.Account, what: comm.mail.Errand) -> Vec<comm.mail.Mail> needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let time = now()
+    [m.clone() for m in store.having<comm.mail.Mail>([store.word_cell("account_sid", a.sid ?? ""), store.word_cell("errand", store.word(what))])? if m.errand_at.secs <= time]
+}
+
+/// What was asked, without an answer that we lived to see.
+priv fn end_unsure(a: comm.accounts.Account) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    for m in store.having<comm.mail.Mail>([store.word_cell("account_sid", a.sid ?? ""), store.word_cell("errand", "sending")])? { let _ = store.set(ended(m, .Refused, NOT_SURE))? }
+}
+
+priv fn ended(m: comm.mail.Mail, state: comm.mail.DeliveryState, why: str) -> comm.mail.Mail {
+    let x = m.clone()
+    x.errand = .None
+    x.deliveries = [comm.mail.Delivery { router_key: "", state, why: why.clone() }]
+    x
+}
+
+/// Gives it the errand, if it is still there with the errand it had. Says whether.
+priv fn step(m: comm.mail.Mail, to: comm.mail.Errand) -> bool needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let .Some(x) = store.find<comm.mail.Mail>(m.sid ?? "")? else { return false }
+    if x.errand != m.errand || x.draft { return false }
+    x.errand = .Some(to)
+    let _ = store.set(x)?
+    true
+}
+
+/// The mail this one answers: the last one of its thread that Gmail has.
+priv fn answered(m: comm.mail.Mail, token: str) -> Option<gmail.Letter> needs { sql.Db, store.Place, http.Client } fails { rpcbin.Fault, gmail.Trouble } {
+    let id = ""
+    for x in thread(m.thread_key)? { if !x.draft && !x.their_sid.is_empty() && x.account_sid == m.account_sid { id = id_in(x) } }
+    if id.is_empty() { return .None }
+    let l = gmail.heads(token, id) catch { gmail.Trouble.Gone => return .None, e => fail e }
+    .Some(l)
+}
+
+priv fn send_one(a: comm.accounts.Account, token: str, m: comm.mail.Mail) needs { sql.Db, store.Place, std.sys.Clock, http.Client } fails { rpcbin.Fault, sql.Error, gmail.Trouble } {
+    let letter = gmail.Leaving {
+        from: gmail.Address { name: m.author.name.clone(), mail: a.address.clone() }, to: [address_of(p) for p in m.to], cc: [address_of(p) for p in m.cc], bcc: [address_of(p) for p in m.bcc],
+        subject: m.subject.clone(), text: m.text.clone(), answers: answered(m, token)?,
+    }
+    // Written down before the question: if we die now, it is never asked again.
+    let begun = sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { step(m, .Sending)? } }?
+    if !begun { return () }
+    let sent: Result<gmail.Sent, gmail.Trouble> = try gmail.send(token, letter)
+    sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        let .Some(x) = store.find<comm.mail.Mail>(m.sid ?? "")? else { return () }
+        match sent {
+            .Ok(s) => {
+                let y = ended(x, .Delivered, "")
+                y.their_sid = gmail_sid(a.address, s.id)
+                y.thread_key = thread_of(a.address, s.thread)
+                y.outside_labels = s.labels.clone()
+                let _ = store.set(y)?
+            },
+            .Err(t) => match t {
+                .Later { why, done } => if done { let _ = store.set(ended(x, .Refused, "$NOT_SURE. $why"))? } else { let _ = store.set(waits(x, why))? },
+                .SignIn(why) => { let _ = store.set(waits(x, why))? },
+                _ => { let _ = store.set(ended(x, .Refused, t.text()))? },
+            },
+        }
+    } }?
+    // The whole account has this trouble, and not one mail.
+    if sent is .Err(t) { if t is .SignIn(_) || t is .Later { .. } { fail t.clone() } }
+}
+
+priv fn waits(m: comm.mail.Mail, why: str) -> comm.mail.Mail needs { std.sys.Clock } {
+    let x = ended(m, .Waiting, why)
+    x.errand = .Some(.Send)
+    x.errand_at = at(now() + TRY_AGAIN)
+    x
+}
+
+/// The labels it must have there: of those that we look after.
+priv fn tell_one(a: comm.accounts.Account, token: str, m: comm.mail.Mail) needs { sql.Db, store.Place, std.sys.Clock, http.Client } fails { rpcbin.Fault, sql.Error, gmail.Trouble } {
+    let id = id_in(m)
+    let labels = labels_of(a.sid ?? "")?
+    let wanted: Vec<str> = []
+    for l in m.label_sids {
+        let there = labels.outside_id(l)
+        if there.is_empty() && store.find<comm.mail.MailLabel>(l)? is .Some(mine) {
+            let made = gmail.make_label(token, mine.name)?
+            sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { let _ = store.set(comm.accounts.OutsideLabel { account_sid: (a.sid ?? "").clone(), outside_id: made.id.clone(), label_sid: l.clone() })? } }?
+            there = made.id.clone()
+        }
+        if !there.is_empty() { wanted.push(there) }
+    }
+    if !m.read { wanted.push("UNREAD") }
+    if m.starred { wanted.push("STARRED") }
+    let ours: Vec<str> = [k.clone() for (k, v) in labels.by.entries() if !v.is_empty()]
+    ours.push("UNREAD")
+    ours.push("STARRED")
+    let known = m.outside_labels.clone()
+    if (m.place == .Trash) != has(known, "TRASH") { known = gmail.trash(token, id, m.place == .Trash)? }
+    if m.place != .Trash {
+        ours.push("INBOX")
+        if !m.mine { ours.push("SPAM") }
+        if m.place == .Inbox { wanted.push("INBOX") }
+        if m.place == .Spam { wanted.push("SPAM") }
+    }
+    let add = [l.clone() for l in wanted if !has(known, l)]
+    let drop = [l.clone() for l in ours if has(known, l) && !wanted.contains(l)]
+    if add.len() + drop.len() > 0 { known = gmail.relabel(token, id, add, drop)? }
+    sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        let .Some(x) = store.find<comm.mail.Mail>(m.sid ?? "")? else { return () }
+        x.outside_labels = known.clone()
+        // Changed again meanwhile: then it is told again.
+        if x.read == m.read && x.starred == m.starred && x.place == m.place && x.label_sids == m.label_sids { x.errand = .None }
+        let _ = store.set(x)?
+    } }?
+}
+
+/// Not now, or never.
+priv fn put_off(m: comm.mail.Mail, never: bool) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let .Some(x) = store.find<comm.mail.Mail>(m.sid ?? "")? else { return () }
+    if never { x.errand = .None } else { x.errand_at = at(now() + TRY_AGAIN) }
+    let _ = store.set(x)?
+}
+
+priv fn tell_all(a: comm.accounts.Account, token: str, all: Vec<comm.mail.Mail>) needs { sql.Db, store.Place, std.sys.Clock, http.Client } fails { rpcbin.Fault, sql.Error, gmail.Trouble } {
+    for m in all {
+        let went: Option<gmail.Trouble> = try { tell_one(a, token, m)?; Option<gmail.Trouble>.None } catch { gmail.Trouble.SignIn(why) => .Some(.SignIn(why)), gmail.Trouble.Later { why, done } => .Some(.Later { why, done }), gmail.Trouble.Refused(why) => .Some(.Refused(why)), gmail.Trouble.Gone => .Some(.Gone), _ => ? }
+        if went is .Some(t) {
+            let never = t is .Gone || t is .Refused(_)
+            sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { put_off(m, never)? } }?
+            if !(t is .Gone) { fail t.clone() }
+        }
+    }
+}
+
+/// One round for one account. Says whether there was something to do.
+pub fn gmail_round(a: comm.accounts.Account) -> bool needs { sql.Db, store.Place, std.sys.Clock, http.Client, Secrets, Memory, Pulse } fails { rpcbin.Fault, sql.Error, gmail.Trouble } {
+    sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { end_unsure(a)? } }?
+    let leaving = due_with(a, .Send)?
+    let told = due_with(a, .Tell)?
+    let looks = now() >= Memory.next_look(a.sid ?? "")
+    if leaving.is_empty() && told.is_empty() && !looks { return false }
+    let token = token_for(a)?
+    for m in leaving { send_one(a, token, m)?; Pulse.beat() }
+    tell_all(a, token, told)?
+    if looks {
+        // First: what goes wrong waits just as long.
+        Memory.look_at(a.sid ?? "", now() + LOOK_EVERY)
+        look(a, token)?
+    }
+    true
+}
+

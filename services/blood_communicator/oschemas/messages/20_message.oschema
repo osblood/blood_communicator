@@ -9,7 +9,7 @@ Message = {
   text:             str
   sent_at:          otime                               # clock of the sender
   state:            MessageState @index
-  their_sid:        str @index                          # <their router key>/<sid there>; ""=mine
+  their_sid:        str @index                          # <their router key>/<sid there>; or telegram/<user>/<chat>/<id there>; ""=mine
   entry:            str @index                          # of a group: <author>/<number> there; ""=not numbered yet, or no group
   reply_to_sid?:    str                                 # here; ?=not a reply, or not known here
   edited_at?:       otime

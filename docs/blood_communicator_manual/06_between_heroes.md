@@ -47,7 +47,7 @@ Behind the router gate sits the communicator's own trust gate: allowed contacts 
 
 ## What the Other Hero Can Never Do
 
-Every domain except `guest` (`contacts`, `access`, `calendar`, `messages`, `mail`, `outbox`, `people`, `groups`) is closed to remote Heroes by a single allowlist rule in `server/main.blood`. The integration test suite invokes every non-`guest` method as a remote Hero and verifies that all 208 methods are refused.
+Every domain except `guest` (`contacts`, `access`, `calendar`, `messages`, `mail`, `accounts`, `outbox`, `people`, `groups`) is closed to remote Heroes by a single allowlist rule in `server/main.blood`. The integration test suite invokes every non-`guest` method as a remote Hero and verifies that all 208 methods are refused.
 
 ## Good to Know
 

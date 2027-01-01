@@ -22,7 +22,7 @@ test "CommIo typed effect preview and fault layers run deterministically for cha
         assert step_chat_with_effect(mut s)
         assert s.online
         assert s.loaded
-        assert s.chats.len() == 2
+        assert s.chats.len() == 3
         assert s.people.contacts.len() == 2
     }
 
@@ -69,7 +69,7 @@ test "chat_app 4-state x theme x size harness matrix with keyboard navigation an
             h.model = chat_scene_for("chat_populated", dark)
             h.redraw()
             assert h.settle(480)
-            assert h.model.chats.len() == 2
+            assert h.model.chats.len() == 3
             assert h.model.sid == "conv_elena"
             assert h.speak("root/all/chat/head/who/name").contains("Elena Vance")
             let talk_box = h.find("root/all/chat/talk")

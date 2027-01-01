@@ -47,3 +47,30 @@ description  = "End-user and architecture manual for Blood Communicator (hcal, h
 status       = "ok"
 content_type = "hero_doc"
 dependencies = []
+
+[[content]]
+name         = "blood_communicator_gmail_manual"
+path         = "docs/blood_communicator_gmail_manual"
+display      = "Gmail in Your Hero"
+description  = "How to connect Gmail, what comes in, what is sent, and where it is kept."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []
+
+[[content]]
+name         = "blood_communicator_telegram_manual"
+path         = "docs/blood_communicator_telegram_manual"
+display      = "Telegram in Your Hero"
+description  = "How to connect Telegram, what comes in, what is sent, and where it is kept."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []
+
+[[content]]
+name         = "blood_communicator_whatsapp_manual"
+path         = "docs/blood_communicator_whatsapp_manual"
+display      = "WhatsApp and Your Hero"
+description  = "Why WhatsApp is not there yet, and what can be done."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []

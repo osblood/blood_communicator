@@ -35,12 +35,17 @@ pub layer MailApi.Live: MailApi needs { sql.Db, store.Place, std.sys.Clock, std.
     fn mail_draft_save(req: MailDraftReq) -> Mail fails { rpcbin.Fault } {
         let d = if req.draft_sid.len() > 0 { draft(req.draft_sid)? } else {
             let key = if req.answer_to_sid.len() > 0 { store.get<Mail>(req.answer_to_sid)?.thread_key.clone() } else { comm.new_key()? }
-            Mail { thread_key: key, mine: true, draft: true, author: Party { name: "", router_key: "" }, to: [], cc: [], bcc: [], subject: "", text: "", sent_at: comm.at(0), read: true, starred: false, place: .Archive, label_sids: [], their_sid: "", deliveries: [] }
+            Mail { thread_key: key, mine: true, draft: true, author: Party { name: "", router_key: "" }, to: [], cc: [], bcc: [], subject: "", text: "", sent_at: comm.at(0), read: true, starred: false, place: .Archive, label_sids: [], their_sid: "", deliveries: [], errand_at: comm.at(0) }
         }
         d.author = Party { name: comm.owner_name()?, router_key: comm.profile()?.router_key.clone() }
         d.to = comm.known_as(req.to)?
         d.cc = comm.known_as(req.cc)?
         d.bcc = comm.known_as(req.bcc)?
+        let had = d.account_sid.clone()
+        if req.answer_to_sid.len() > 0 { had = store.get<Mail>(req.answer_to_sid)?.account_sid.clone() }
+        let all = d.to.clone()
+        for list in [d.cc.clone(), d.bcc.clone()] { for p in list { all.push(p.clone()) } }
+        d.account_sid = comm.account_for(all, had)?
         d.subject = req.subject.clone()
         d.text = req.text.clone()
         d.sent_at = comm.at(comm.now())
@@ -48,10 +53,14 @@ pub layer MailApi.Live: MailApi needs { sql.Db, store.Place, std.sys.Clock, std.
     }
     fn mail_send(draft_sid: str) -> Mail fails { rpcbin.Fault } {
         let m = draft(draft_sid)?
-        let me = comm.our_key()?
         let keys: Vec<str> = []
         for list in [m.to.clone(), m.cc.clone(), m.bcc.clone()] { for p in list { if !keys.contains(p.router_key) { keys.push(p.router_key.clone()) } } }
         if keys.len() == 0 { fail store.refused("to: say who it is for") }
+        if m.account_sid.len() > 0 {
+            if keys.any({ k => k.len() > 0 }) { fail store.refused("one mail goes to people on a Hero or to mail addresses, not to both: send two") }
+            return leaves_by_account(m)?
+        }
+        let me = comm.our_key()?
         m.draft = false
         m.author = Party { name: comm.owner_name()?, router_key: me.clone() }
         m.sent_at = comm.at(comm.now())
@@ -68,17 +77,17 @@ pub layer MailApi.Live: MailApi needs { sql.Db, store.Place, std.sys.Clock, std.
         let m = store.get<Mail>(mail_sid)?
         if !m.mine || m.draft { fail store.refused("this is not a mail you sent") }
         let time = comm.now()
+        if m.account_sid.len() > 0 {
+            if !(m.errand is .Some(.Send)) { fail store.refused("it is too late: this mail has left") }
+            return again_a_draft(m)?
+        }
         for d in m.deliveries {
             let waits = false
             for s in store.having<comm.outbox.Sending>([store.word_cell("item_sid", mail_sid), store.word_cell("router_key", d.router_key), store.word_cell("kind", "mail")])? { if s.attempts == 0 && s.next_at.secs > time { waits = true } }
             if !waits { fail store.refused("it is too late: this mail has left") }
         }
         for d in m.deliveries { comm.forget(d.router_key, .Mail, mail_sid)? }
-        m.draft = true
-        m.read = true
-        m.place = .Archive
-        m.deliveries = []
-        store.put(m)?
+        again_a_draft(m)?
     }
 
     fn mail_move(req: MailMoveReq) -> u32 fails { rpcbin.Fault } {
@@ -100,6 +109,7 @@ pub layer MailApi.Live: MailApi needs { sql.Db, store.Place, std.sys.Clock, std.
                 if place == m.place { continue }
                 let x = m.clone()
                 x.place = place
+                comm.changed_here(mut x)?
                 let _ = store.set(x)?
                 moved = true
             }
@@ -119,7 +129,7 @@ pub layer MailApi.Live: MailApi needs { sql.Db, store.Place, std.sys.Clock, std.
                 let x = all[i].clone()
                 if req.read is .Some(read) { if read { x.read = true } else if i == newest { x.read = false } }
                 if req.starred is .Some(star) { if !star { x.starred = false } else if i == last { x.starred = true } }
-                if x.read != all[i].read || x.starred != all[i].starred { let _ = store.set(x)? }
+                if x.read != all[i].read || x.starred != all[i].starred { comm.changed_here(mut x)?; let _ = store.set(x)? }
             }
             n += 1
         }
@@ -133,6 +143,7 @@ pub layer MailApi.Live: MailApi needs { sql.Db, store.Place, std.sys.Clock, std.
                 if m.label_sids.contains(req.label_sid) == req.on { continue }
                 let x = m.clone()
                 if req.on { x.label_sids.push(req.label_sid.clone()) } else { x.label_sids = [l.clone() for l in m.label_sids if l != req.label_sid] }
+                comm.changed_here(mut x)?
                 let _ = store.set(x)?
             }
             n += 1
@@ -159,6 +170,27 @@ priv fn draft(sid: str) -> Mail needs { sql.Db, store.Place } fails { rpcbin.Fau
     let m = store.get<Mail>(sid)?
     if !m.draft { fail store.refused("this is not a draft: it was sent") }
     m
+}
+
+/// The same pause as for a Hero; then `look_outside` sends it.
+priv fn leaves_by_account(m: Mail) -> Mail needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let x = m.clone()
+    x.draft = false
+    x.sent_at = comm.at(comm.now())
+    x.deliveries = [Delivery { router_key: "", state: .Waiting, why: "" }]
+    x.errand = .Some(.Send)
+    x.errand_at = comm.at(comm.now() + HOLD)
+    store.put(x)?
+}
+
+priv fn again_a_draft(m: Mail) -> Mail needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let x = m.clone()
+    x.draft = true
+    x.read = true
+    x.place = .Archive
+    x.deliveries = []
+    x.errand = .None
+    store.put(x)?
 }
 
 /// What did not leave yet does not leave any more.

@@ -5,7 +5,7 @@ namespace comm
 pub fn empty_group(group_key: str, title: str, admin_key: str) -> comm.messages.Conversation needs { std.sys.Clock } {
     comm.messages.Conversation {
         contact_sid: .None, group_key: group_key.clone(), title: title.clone(), admin_key: admin_key.clone(), admin_keys: [], keepers: [], members: [], resources: [], left: false, last_at: at(now()), last_preview: "", last_from: "", unread: 0,
-        read_at: at(0), their_read_at: at(0), muted: false, pinned: false,
+        read_at: at(0), their_read_at: at(0), muted: false, pinned: false, account_sid: "", outside_id: "", outside_hash: 0, outside_top: 0, outside_group: false, tell_read: false,
     }
 }
 

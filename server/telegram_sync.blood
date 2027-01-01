@@ -1,0 +1,246 @@
+/// Telegram and our rows: what was written here is said there, what was read here is read there, and what is new comes in.
+/// The library `telegram` speaks the protocol; here is what it means for the chats.
+namespace comm
+
+/// From https://my.telegram.org. The Rust services have them under the same names.
+pub const TELEGRAM_ID: str = "TELEGRAM_API_ID"
+pub const TELEGRAM_HASH: str = "TELEGRAM_API_HASH"
+/// What one message of Telegram can surely hold: it counts letters, we count bytes.
+pub const LONGEST_OUTSIDE: u64 = 4096
+/// So many seconds between two looks.
+priv const LOOK_EVERY_CHAT: i64 = 15
+/// The first time we take so many chats, with so many messages of each.
+priv const FIRST_CHATS: i64 = 30
+priv const FIRST_SAID: i64 = 50
+/// How long one visit to Telegram may take.
+priv const TELEGRAM_MS: i64 = 60000
+
+/// Telegram, one visit for each call. A test has one of its own.
+pub shareable service Telegram {
+    /// A new key with the centre where this number lives, and the code on its way.
+    fn send_code(app: telegram.App, phone: str) -> (telegram.Session, telegram.CodeSent) fails { telegram.Trouble }
+    fn enter_code(app: telegram.App, s: telegram.Session, phone: str, hash: str, code: str) -> Option<telegram.Owner> fails { telegram.Trouble }
+    fn enter_password(app: telegram.App, s: telegram.Session, password: str) -> telegram.Owner fails { telegram.Trouble }
+    fn look(app: telegram.App, s: telegram.Session, known: Map<str, i64>, most: i64) -> Vec<telegram.Chat> fails { telegram.Trouble }
+    fn say(app: telegram.App, s: telegram.Session, peer: str, hash: i64, text: str, once: i64, answers: i64) -> i64 fails { telegram.Trouble }
+    fn mark_read(app: telegram.App, s: telegram.Session, peer: str, hash: i64, up_to: i64) fails { telegram.Trouble }
+    fn leave(app: telegram.App, s: telegram.Session) fails { telegram.Trouble }
+}
+
+priv enum Visit { Code(str), Enter { phone: str, hash: str, code: str }, Password(str), Look { known: Map<str, i64>, most: i64 }, Say { peer: str, hash: i64, text: str, once: i64, answers: i64 }, Read { peer: str, hash: i64, up_to: i64 }, Leave }
+priv enum Visited { Sent(telegram.Session, telegram.CodeSent), Who(Option<telegram.Owner>), Chats(Vec<telegram.Chat>), Id(i64), Done }
+
+priv fn on_line(fd: view std.os.Fd, app: telegram.App, had: Option<telegram.Session>, dc: i64, v: Visit) -> Visited needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { telegram.Trouble } {
+    provide { telegram.Wire.Tcp(fd) } {
+        let s = telegram.Schema.load()?
+        let session = had.clone() ?? telegram.new_session(s, dc, false)?
+        let t = telegram.Talk.new(s, app, session)?
+        match v {
+            .Code(phone) => { let c = telegram.send_code(mut t, phone)?; .Sent(t.session.clone(), c) },
+            .Enter { phone, hash, code } => .Who(telegram.enter_code(mut t, phone, hash, code)?),
+            .Password(p) => .Who(.Some(telegram.enter_password(mut t, p)?)),
+            .Look { known, most } => .Chats(telegram.look(mut t, known, most, FIRST_SAID)?),
+            .Say { peer, hash, text, once, answers } => .Id(telegram.say(mut t, peer, hash, text, once, answers)?),
+            .Read { peer, hash, up_to } => { telegram.mark_read(mut t, peer, hash, up_to)?; .Done },
+            .Leave => { telegram.leave(mut t)?; .Done },
+        }
+    }
+}
+
+priv fn go_there(app: telegram.App, had: Option<telegram.Session>, dc: i64, v: Visit) -> Visited needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { telegram.Trouble } {
+    let fd = telegram.connect(dc, false)?
+    defer std.sys.Net.close_quiet(move fd)
+    on_line(fd, app, had, dc, v)?
+}
+
+priv fn in_time(app: telegram.App, had: Option<telegram.Session>, dc: i64, v: Visit) -> Visited needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { telegram.Trouble } {
+    try { with_timeout(std.time.millis(TELEGRAM_MS)) { go_there(app, had, dc, v)? } } catch { std.tasks.Timeout => fail telegram.Trouble.Later { why: "Telegram did not answer in time", done: true }, e => fail e }
+}
+
+pub layer Telegram.Live: Telegram needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    fn send_code(app: telegram.App, phone: str) -> (telegram.Session, telegram.CodeSent) fails { telegram.Trouble } {
+        // 2 is where most of Europe lives. Telegram says so when it is another one.
+        let dc: i64 = 2
+        for _ in 0..3 {
+            let went: Result<Visited, telegram.Trouble> = try in_time(app, .None, dc, .Code(phone.clone()))
+            match went {
+                .Ok(x) => { if x is .Sent(s, c) { return (s.clone(), c.clone()) }; break },
+                .Err(e) => if e is .Move(to) { dc = to } else { fail e.clone() },
+            }
+        }
+        fail telegram.Trouble.Refused("Telegram does not say where this number lives")
+    }
+    fn enter_code(app: telegram.App, s: telegram.Session, phone: str, hash: str, code: str) -> Option<telegram.Owner> fails { telegram.Trouble } { if in_time(app, .Some(s.clone()), s.dc, .Enter { phone: phone.clone(), hash: hash.clone(), code: code.clone() })? is .Who(w) { w.clone() } else { Option<telegram.Owner>.None } }
+    fn enter_password(app: telegram.App, s: telegram.Session, password: str) -> telegram.Owner fails { telegram.Trouble } {
+        if in_time(app, .Some(s.clone()), s.dc, .Password(password.clone()))? is .Who(w) { if w is .Some(o) { return o.clone() } }
+        fail telegram.Trouble.Wrong("nobody")
+    }
+    fn look(app: telegram.App, s: telegram.Session, known: Map<str, i64>, most: i64) -> Vec<telegram.Chat> fails { telegram.Trouble } { if in_time(app, .Some(s.clone()), s.dc, .Look { known: known.clone(), most })? is .Chats(c) { c.clone() } else { let none: Vec<telegram.Chat> = []; none } }
+    fn say(app: telegram.App, s: telegram.Session, peer: str, hash: i64, text: str, once: i64, answers: i64) -> i64 fails { telegram.Trouble } { if in_time(app, .Some(s.clone()), s.dc, .Say { peer: peer.clone(), hash, text: text.clone(), once, answers })? is .Id(n) { n } else { 0 } }
+    fn mark_read(app: telegram.App, s: telegram.Session, peer: str, hash: i64, up_to: i64) fails { telegram.Trouble } { let _ = in_time(app, .Some(s.clone()), s.dc, .Read { peer: peer.clone(), hash, up_to })? }
+    fn leave(app: telegram.App, s: telegram.Session) fails { telegram.Trouble } { let _ = in_time(app, .Some(s.clone()), s.dc, .Leave)? }
+}
+
+// ── the secrets ─────────────────────────────────────────────────────────────
+
+pub fn telegram_app() -> telegram.App needs { Secrets } fails { rpcbin.Fault } {
+    let (id, hash) = (Secrets.look(TELEGRAM_ID)?, Secrets.look(TELEGRAM_HASH)?)
+    let n = std.num.parse_i64(id) ?? 0
+    if n <= 0 || hash.is_empty() { fail store.refused("the secrets $TELEGRAM_ID and $TELEGRAM_HASH are not there: get them at https://my.telegram.org") }
+    telegram.App { id: n, hash }
+}
+
+pub fn telegram_secret(user: str) -> str { "HERO_COMMUNICATOR_TELEGRAM_$user" }
+/// A session in one line: the centre, the clock, the key.
+pub fn session_line(s: telegram.Session) -> str { "${s.dc} ${s.offset} ${std.enc.base64_str(s.key, .Standard)}" }
+pub fn session_of(line: str) -> Option<telegram.Session> {
+    let p = line.split(" ")
+    if p.len() != 3 { return .None }
+    let key = std.enc.base64_decode_vec(std.bytes.of_str(p[2]), .Standard) ?? []
+    let dc = std.num.parse_i64(p[0]) ?? 0
+    if key.len() != 256 || dc == 0 { return .None }
+    .Some(telegram.Session { dc, key, offset: std.num.parse_i64(p[1]) ?? 0 })
+}
+pub fn session_for(a: comm.accounts.Account) -> telegram.Session needs { Secrets } fails { rpcbin.Fault, telegram.Trouble } { session_of(Secrets.look(a.secret_key)?) ?? { fail telegram.Trouble.SignIn("the key of this account is not among the secrets of this Hero") } }
+
+// ── the round ───────────────────────────────────────────────────────────────
+
+priv fn telegram_sid(a: comm.accounts.Account, peer: str, id: i64) -> str { "telegram/${a.outside_id}/$peer/$id" }
+/// Its id there; 0: it has none yet.
+priv fn id_there(m: comm.messages.Message) -> i64 { let p = m.their_sid.split("/"); if p.len() == 5 { std.num.parse_i64(p[4]) ?? 0 } else { 0 } }
+/// Always the same number for the same message: when a question goes twice, Telegram says it once.
+pub fn once_for(m: comm.messages.Message) -> i64 {
+    let h = std.crypto.sha256(std.bytes.of_str("${m.sid ?? ""}/${m.conversation_sid}/${m.created_at ?? ""}/${m.sent_at.secs}"))
+    let n: u64 = 0
+    for i in 0..8 { n = (n << 8) | h[i].to_u64() }
+    let x = n.cast_signed()
+    if x == 0 { 1 } else { x }
+}
+
+priv fn chats_of(a: comm.accounts.Account) -> Vec<comm.messages.Conversation> needs { sql.Db, store.Place } fails { rpcbin.Fault } { store.having<comm.messages.Conversation>([store.word_cell("account_sid", a.sid ?? "")])? }
+
+priv fn message_there(their_sid: str) -> Option<comm.messages.Message> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all = store.having<comm.messages.Message>([store.word_cell("their_sid", their_sid)])?
+    if all.is_empty() { .None } else { .Some(all[0].clone()) }
+}
+
+/// Connected again after it was disconnected: the chats that stayed here are of this account again, so none is here twice.
+pub fn take_back(a: comm.accounts.Account) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    for c in store.all<comm.messages.Conversation>()? {
+        if c.account_sid.is_empty() || c.account_sid == (a.sid ?? "") || store.find<comm.accounts.Account>(c.account_sid)? is .Some(_) { continue }
+        let said = store.having<comm.messages.Message>([store.word_cell("conversation_sid", c.sid ?? "")])?
+        if !said.any({ m => m.their_sid.starts_with("telegram/${a.outside_id}/") }) { continue }
+        let x = c.clone()
+        x.account_sid = (a.sid ?? "").clone()
+        x.left = false
+        let _ = store.set(x)?
+    }
+}
+
+/// A message of ours that Telegram has, under this id. 0: it is not known yet, and `take_chat` finds it.
+priv fn said_there(a: comm.accounts.Account, c: comm.messages.Conversation, m: comm.messages.Message, id: i64) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let .Some(x) = store.find<comm.messages.Message>(m.sid ?? "")? else { return () }
+    x.state = .Delivered
+    if id > 0 { x.their_sid = telegram_sid(a, c.outside_id, id) }
+    let _ = store.set(x)?
+}
+priv fn never_said(m: comm.messages.Message) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let .Some(x) = store.find<comm.messages.Message>(m.sid ?? "")? else { return () }
+    x.state = .Refused
+    let _ = store.set(x)?
+}
+
+/// Takes in what is new in one chat. Gives whether anything was.
+pub fn take_chat(a: comm.accounts.Account, chat: telegram.Chat) -> bool needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    still(a)?
+    let there = [c.clone() for c in chats_of(a)? if c.outside_id == chat.peer]
+    // It shows only when somebody said something in it.
+    let c = if there.is_empty() {
+        store.put(comm.messages.Conversation {
+            contact_sid: .None, group_key: "", title: "x", admin_key: "", admin_keys: [], keepers: [], members: [], resources: [], left: true, last_at: at(0), last_preview: "", last_from: "", unread: 0, read_at: at(0), their_read_at: at(0), muted: false, pinned: false,
+            account_sid: (a.sid ?? "").clone(), outside_id: chat.peer.clone(), outside_hash: chat.hash, outside_top: 0, outside_group: chat.group, tell_read: false,
+        })?
+    } else { there[0].clone() }
+    let before = std.json.encode(c)
+    c.title = chat.title[0..chat.title.floor_char_boundary(if chat.title.len() > 200 { 200 } else { chat.title.len() })].clone()
+    if store.is_blank(c.title) { c.title = "Telegram" }
+    c.outside_hash = chat.hash
+    let sid = (c.sid ?? "").clone()
+    for s in chat.said {
+        if message_there(telegram_sid(a, chat.peer, s.id))? is .Some(_) { continue }
+        let text = s.text[0..s.text.floor_char_boundary(if s.text.len() > LONGEST_TEXT { LONGEST_TEXT } else { s.text.len() })].clone()
+        if s.mine {
+            // We said it ourselves, and did not hear under which id.
+            let ours = [m.clone() for m in store.having<comm.messages.Message>([store.word_cell("conversation_sid", sid)])? if m.mine && m.their_sid.is_empty() && m.text.trim() == text.trim() && m.state == .Delivered]
+            if !ours.is_empty() { said_there(a, c, ours[0], s.id)?; continue }
+        }
+        let answers: Option<str> = if s.answers > 0 { if message_there(telegram_sid(a, chat.peer, s.answers))? is .Some(r) { r.sid.clone() } else { .None } } else { .None }
+        let who = s.who[0..s.who.floor_char_boundary(if s.who.len() > 200 { 200 } else { s.who.len() })].clone()
+        let _ = store.set(comm.messages.Message { conversation_sid: sid.clone(), mine: s.mine, from_key: "", from_name: if s.mine { "" } else { who.clone() }, text: text.clone(), sent_at: at(s.at), state: if s.mine { .Delivered } else { .Received }, their_sid: telegram_sid(a, chat.peer, s.id), entry: "", reply_to_sid: answers, edited_at: .None, deleted: false })?
+        // An erased chat where something new is said is there again.
+        c.left = false
+        if s.at >= c.last_at.secs { c.last_at = at(s.at); c.last_preview = preview(text); c.last_from = if s.mine { "" } else { who } }
+    }
+    if chat.top > c.outside_top { c.outside_top = chat.top }
+    // What the owner read here, and they do not know yet, is read.
+    if !c.tell_read && !c.left { c.unread = (if chat.unread < 0 { 0 } else { chat.unread }).cast_unsigned().to_u32() }
+    if chat.read > 0 && message_there(telegram_sid(a, chat.peer, chat.read))? is .Some(m) { if m.sent_at.secs > c.their_read_at.secs { c.their_read_at = m.sent_at } }
+    // A row is written only when it is another one: it goes to Foundry.
+    if std.json.encode(c) == before { return false }
+    let _ = store.set(c)?
+    true
+}
+
+/// One round for one account. Says whether there was something to do.
+pub fn telegram_round(a: comm.accounts.Account) -> bool needs { sql.Db, store.Place, std.sys.Clock, Secrets, Memory, Pulse, Telegram } fails { rpcbin.Fault, sql.Error, telegram.Trouble } {
+    let sid = (a.sid ?? "").clone()
+    let chats = chats_of(a)?
+    let waiting = [m.clone() for m in store.having<comm.messages.Message>([store.word_cell("state", "waiting")])? if chats.any({ c => (c.sid ?? "") == m.conversation_sid })]
+    let time = Memory.next_look(sid)
+    let looks = now() >= time
+    // After a trouble everything waits, also what was written.
+    let held = !a.trouble.is_empty() && !looks
+    let read = [c.clone() for c in chats if c.tell_read]
+    if held || (waiting.is_empty() && read.is_empty() && !looks) { return false }
+    let (app, session) = (telegram_app()?, session_for(a)?)
+    waiting.sort_by({ x, y => (rpcbin.number_of(x.sid ?? "") ?? 0).cmp(rpcbin.number_of(y.sid ?? "") ?? 0) })
+    for m in waiting {
+        let c = store.get<comm.messages.Conversation>(m.conversation_sid)?
+        let answers = if m.reply_to_sid is .Some(r) { if store.find<comm.messages.Message>(r)? is .Some(x) { id_there(x) } else { 0 } } else { 0 }
+        let went: Result<i64, telegram.Trouble> = try Telegram.say(app, session, c.outside_id, c.outside_hash, m.text, once_for(m), answers)
+        match went {
+            .Ok(id) => { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { said_there(a, c, m, id)? } }? },
+            .Err(e) => {
+                // This one is not wanted there. All else is a trouble of the account, and then it is said again: once, by its number.
+                if !(e is .Refused(_)) { fail e.clone() }
+                sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { never_said(m)? } }?
+                Pulse.beat()
+                fail e.clone()
+            },
+        }
+        Pulse.beat()
+    }
+    for c in read {
+        Telegram.mark_read(app, session, c.outside_id, c.outside_hash, c.outside_top)?
+        sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { let .Some(x) = store.find<comm.messages.Conversation>(c.sid ?? "")? else { return () }; x.tell_read = false; let _ = store.set(x)? } }?
+    }
+    if !looks { return true }
+    Memory.look_at(sid, now() + LOOK_EVERY_CHAT)
+    let known: Map<str, i64> = Map.new()
+    for c in chats { let _ = known.insert(c.outside_id.clone(), c.outside_top) }
+    let news = false
+    for chat in Telegram.look(app, session, known, if chats.is_empty() { FIRST_CHATS } else { 100 })? {
+        let took = sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { take_chat(a, chat)? } }?
+        if took { news = true }
+    }
+    sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { go_on(a, a.cursor)? } }?
+    if news { Pulse.beat() }
+    true
+}
+
+test "a session is one line, and back" {
+    let s = telegram.Session { dc: 4, key: [(i % 256).to_u8() for i in 0..256], offset: -3 }
+    let .Some(b) = session_of(session_line(s)) else { assert false; return () }
+    assert b.dc == 4 && b.key == s.key && b.offset == -3
+    assert session_of("") is .None && session_of("2 0 AAAA") is .None
+}

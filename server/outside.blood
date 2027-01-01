@@ -1,0 +1,171 @@
+/// What the owner has outside the Heroes: the keys of those accounts, and what is only known while the program runs.
+namespace comm
+
+/// The Google client: the JSON file of the Google Cloud console. The Rust services have it under the same name.
+pub const GOOGLE_CLIENT: str = "GOOGLE_CLIENT_SECRET_JSON"
+
+/// The secrets of this Hero. hero_router keeps them, encrypted. No row and no line of a log has one.
+pub shareable service Secrets {
+    /// "" when there is none.
+    fn look(key: str) -> str fails { rpcbin.Fault }
+    fn keep(key: str, value: str, what: str) fails { rpcbin.Fault }
+    fn forget(key: str) fails { rpcbin.Fault }
+}
+
+pub layer Secrets.AtRouter: Secrets needs { Router, std.sys.Net } {
+    fn look(key: str) -> str fails { rpcbin.Fault } {
+        let peer = open_here("hero_router")?
+        defer { close_at(peer) }
+        provide { comm.router_secrets.SecretsCalls.Remote(peer) } {
+            if comm.router_secrets.SecretsCalls.secret_exists(key)? { comm.router_secrets.SecretsCalls.secret_get_by_key(key)?.value.trim().clone() } else { "" }
+        }
+    }
+    fn keep(key: str, value: str, what: str) fails { rpcbin.Fault } {
+        let peer = open_here("hero_router")?
+        defer { close_at(peer) }
+        provide { comm.router_secrets.SecretsCalls.Remote(peer) } {
+            // The row that is there keeps its sid.
+            let row = if comm.router_secrets.SecretsCalls.secret_exists(key)? { comm.router_secrets.SecretsCalls.secret_get_by_key(key)? } else { comm.router_secrets.Secret { key: key.clone(), description: what.clone(), tags: [NAME] } }
+            row.value = value.clone()
+            let _ = comm.router_secrets.SecretsCalls.secret_set(row)?
+        }
+    }
+    fn forget(key: str) fails { rpcbin.Fault } {
+        let peer = open_here("hero_router")?
+        defer { close_at(peer) }
+        provide { comm.router_secrets.SecretsCalls.Remote(peer) } { if comm.router_secrets.SecretsCalls.secret_exists(key)? { let _ = comm.router_secrets.SecretsCalls.secret_delete(key)? } }
+    }
+}
+
+/// A sign-in that waits for the owner, and the tokens that hold for an hour. A restart loses them, and that is fine.
+pub struct Held { pub begun: Option<gmail.Waiting> = .None, pub begun_until: i64 = 0, pub tokens: Map<str, (str, i64)> = [], pub next: Map<str, i64> = [], pub telegram: Option<TelegramBegun> = .None }
+/// A sign-in at Telegram. With its key anybody could go on with it, so it is only here.
+pub struct TelegramBegun { pub session: telegram.Session, pub phone: str, pub hash: str, pub until: i64 }
+
+pub shareable service Memory {
+    fn begin(w: gmail.Waiting, until: i64)
+    fn begun(time: i64) -> Option<gmail.Waiting>
+    fn end()
+    fn token(name: str, time: i64) -> str
+    fn keep_token(name: str, token: str, until: i64)
+    /// When an account is looked at again. 0: now.
+    fn next_look(account: str) -> i64
+    fn look_at(account: str, time: i64)
+    fn telegram(time: i64) -> Option<TelegramBegun>
+    fn keep_telegram(b: Option<TelegramBegun>)
+}
+
+pub layer Memory.In(all: std.sync.Mutex<Held>): Memory {
+    fn begin(w: gmail.Waiting, until: i64) { all.with({ mut h => h.begun = .Some(w.clone()); h.begun_until = until }) }
+    fn begun(time: i64) -> Option<gmail.Waiting> { all.with({ mut h => if h.begun_until > time { h.begun.clone() } else { Option<gmail.Waiting>.None } }) }
+    fn end() { all.with({ mut h => h.begun = .None }) }
+    fn token(name: str, time: i64) -> str { all.with({ mut h => if h.tokens.get_cloned(name) is .Some(t) { if t.1 > time { t.0.clone() } else { "" } } else { "" } }) }
+    fn keep_token(name: str, token: str, until: i64) { all.with({ mut h => let _ = h.tokens.insert(name.clone(), (token.clone(), until)) }) }
+    fn next_look(account: str) -> i64 { all.with({ mut h => h.next.get_cloned(account) ?? 0 }) }
+    fn look_at(account: str, time: i64) { all.with({ mut h => let _ = h.next.insert(account.clone(), time) }) }
+    fn telegram(time: i64) -> Option<TelegramBegun> { all.with({ mut h => if h.telegram is .Some(b) { if b.until > time { return .Some(b.clone()) } }; Option<TelegramBegun>.None }) }
+    fn keep_telegram(b: Option<TelegramBegun>) { all.with({ mut h => h.telegram = b.clone() }) }
+}
+
+// ── people outside ──────────────────────────────────────────────────────────
+
+/// `Ann <ann@example.com>`, or only the address.
+pub fn named(a: gmail.Address) -> comm.mail.Party {
+    let mail = a.mail[0..a.mail.floor_char_boundary(if a.mail.len() > 190 { 190 } else { a.mail.len() })].clone()
+    let room = 197 - mail.len()
+    let name = a.name[0..a.name.floor_char_boundary(if a.name.len() > room { room } else { a.name.len() })].trim().clone()
+    comm.mail.Party { name: if name.is_empty() || name == mail { mail } else { "$name <$mail>" }, router_key: "" }
+}
+
+pub fn address_of(p: comm.mail.Party) -> gmail.Address {
+    let t = p.name.trim().clone()
+    if t.ends_with(">") { if (try t.rfind("<")) is .Ok(at) { return gmail.Address { name: t[0..at].trim().clone(), mail: t[at + 1..t.len() - 1].trim().clone() } } }
+    gmail.Address { name: "", mail: t }
+}
+
+pub fn is_outside(p: comm.mail.Party) -> bool { p.router_key.is_empty() }
+
+/// The account a draft to these people leaves from: none when it goes to Heroes. `had`: of the mail it answers.
+pub fn account_for(parties: Vec<comm.mail.Party>, had: str) -> str needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let out = [p.clone() for p in parties if is_outside(p)]
+    if out.is_empty() { return "" }
+    for p in out { if !gmail.is_address(address_of(p).mail) { fail store.refused("${p.name}: this is not somebody on a Hero, and not a mail address") } }
+    if !had.is_empty() && store.find<comm.accounts.Account>(had)? is .Some(a) {
+        if !a.may_write { fail store.refused("${a.address} is connected only for reading: connect it again with writing") }
+        return had.clone()
+    }
+    for a in store.all<comm.accounts.Account>()? { if a.kind == .Gmail && a.may_write { return (a.sid ?? "").clone() } }
+    fail store.refused("internet mail needs a Gmail account that may write: connect one first")
+}
+
+/// Its account must hear that it was read, starred, moved or labelled here. Not when that account is only for reading.
+pub fn changed_here(mut m: comm.mail.Mail) needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    if m.account_sid.is_empty() || m.their_sid.is_empty() || m.errand is .Some(_) { return () }
+    if store.find<comm.accounts.Account>(m.account_sid)? is .Some(a) { if a.may_write { m.errand = .Some(.Tell); m.errand_at = at(0) } }
+}
+
+// ── the rounds ──────────────────────────────────────────────────────────────
+
+/// Writes down what went wrong. What needs the owner is not tried again by itself.
+priv fn note_trouble(a: comm.accounts.Account, why: str, sign_in: bool) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let .Some(x) = store.find<comm.accounts.Account>(a.sid ?? "")? else { return () }
+    if x.trouble == why && !sign_in { return () }
+    x.trouble = why.clone()
+    if sign_in { x.state = .SignIn }
+    let _ = store.set(x)?
+}
+
+/// One round for every account. No trouble of one is in the way of another.
+pub fn look_outside() needs { sql.Db, store.Place, std.sys.Clock, http.Client, Secrets, Memory, Pulse, Telegram } fails { rpcbin.Fault, sql.Error } {
+    for a in store.all<comm.accounts.Account>()? {
+        if a.state == .SignIn { continue }
+        let (why, sign_in) = match a.kind { .Gmail => gmail_trouble(a)?, .Telegram => telegram_trouble(a)? }
+        if why.is_empty() { continue }
+        // What was due is not asked again and again.
+        let sid = a.sid ?? ""
+        if Memory.next_look(sid) < now() + 60 { Memory.look_at(sid, now() + 60) }
+        sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { note_trouble(a, why, sign_in)? } }?
+        Pulse.beat()
+    }
+}
+
+priv fn gmail_trouble(a: comm.accounts.Account) -> (str, bool) needs { sql.Db, store.Place, std.sys.Clock, http.Client, Secrets, Memory, Pulse } fails { sql.Error } {
+    try { let _ = gmail_round(a)?; ("", false) } catch {
+        rpcbin.Fault { text, .. } => (text.clone(), false),
+        gmail.Trouble.SignIn(why) => { Memory.keep_token(a.secret_key, "", 0); (why.clone(), true) },
+        gmail.Trouble.Later { why, .. } => (why.clone(), false),
+        gmail.Trouble.Refused(why) => (why.clone(), false),
+        gmail.Trouble.Gone => (gmail.Trouble.Gone.text(), false),
+        _ => ?,
+    }
+}
+
+priv fn telegram_trouble(a: comm.accounts.Account) -> (str, bool) needs { sql.Db, store.Place, std.sys.Clock, Secrets, Memory, Pulse, Telegram } fails { sql.Error } {
+    try { let _ = telegram_round(a)?; ("", false) } catch {
+        rpcbin.Fault { text, .. } => (text.clone(), false),
+        telegram.Trouble.SignIn(why) => (why.clone(), true),
+        // Asking before that time makes it longer.
+        telegram.Trouble.Wait(secs) => { Memory.look_at(a.sid ?? "", now() + secs + 1); (telegram.Trouble.Wait(secs).text(), false) },
+        telegram.Trouble.Later { why, .. } => (why.clone(), false),
+        telegram.Trouble.Refused(why) => (why.clone(), false),
+        telegram.Trouble.Wrong(why) => (telegram.Trouble.Wrong(why).text(), false),
+        telegram.Trouble.Move(dc) => (telegram.Trouble.Move(dc).text(), false),
+        _ => ?,
+    }
+}
+
+/// Rounds until its task is cancelled.
+pub fn keep_outside() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, http.Client, Secrets, Memory, Pulse, Telegram } {
+    scope {
+        let until = std.tasks.scope_token()
+        while !until.wait_timeout(1000000000) { try { look_outside()? } catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("accounts: $text"), e => std.sys.Stdio.eprintln("accounts: $e") } }
+    }
+}
+
+test "somebody outside is a name with an address, and back" {
+    let p = named(gmail.Address { name: "Example, Ann", mail: "ann@example.com" })
+    assert p.name == "Example, Ann <ann@example.com>" && is_outside(p)
+    assert address_of(p).name == "Example, Ann" && address_of(p).mail == "ann@example.com"
+    assert address_of(named(gmail.Address { name: "", mail: "b@example.com" })).mail == "b@example.com"
+    assert named(gmail.Address { name: "€".repeat(300), mail: "ann@example.com" }).name.len() <= 200
+}

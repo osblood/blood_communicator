@@ -148,6 +148,8 @@ priv fn preview_got(app: str, sc: CommScenario) -> Vec<Got> {
                 out.push(.Chats([]))
             } else {
                 let c1 = comm_client.messages.Conversation {
+                    account_sid: "",
+                    outside_id: "",
                     contact_sid: .Some("c_elena"),
                     admin_key: key_of("a"),
                     last_at: rpcbin.Time { secs: PREVIEW_NOW - 300 },
@@ -160,6 +162,8 @@ priv fn preview_got(app: str, sc: CommScenario) -> Vec<Got> {
                     sid: .Some("conv_elena"),
                 }
                 let c2 = comm_client.messages.Conversation {
+                    account_sid: "",
+                    outside_id: "",
                     group_key: "11223344556677889900aabbccddeeff",
                     title: "Product Design",
                     admin_key: key_of("a"),
@@ -179,7 +183,20 @@ priv fn preview_got(app: str, sc: CommScenario) -> Vec<Got> {
                     their_read_at: rpcbin.Time { secs: PREVIEW_NOW - 3600 },
                     sid: .Some("conv_group"),
                 }
-                out.push(.Chats([c1, c2]))
+                let c3 = comm_client.messages.Conversation {
+                    account_sid: "a_telegram",
+                    outside_id: "channel/30",
+                    outside_group: true,
+                    title: "Climbing on Sunday",
+                    admin_key: "",
+                    last_at: rpcbin.Time { secs: PREVIEW_NOW - 7200 },
+                    last_preview: "[photo] the new wall",
+                    last_from: "Bob",
+                    read_at: rpcbin.Time { secs: PREVIEW_NOW - 7200 },
+                    their_read_at: rpcbin.Time { secs: 0 },
+                    sid: .Some("conv_telegram"),
+                }
+                out.push(.Chats([c1, c2, c3]))
                 out.push(.Talk {
                     sid: "conv_elena",
                     messages: [
@@ -271,6 +288,7 @@ priv fn preview_got(app: str, sc: CommScenario) -> Vec<Got> {
                             starred: true,
                             place: .Inbox,
                             label_sids: ["lbl_rel"],
+                            errand_at: rpcbin.Time { secs: 0 },
                             sid: .Some("mail_1"),
                         },
                         comm_client.mail.Mail {
@@ -284,6 +302,7 @@ priv fn preview_got(app: str, sc: CommScenario) -> Vec<Got> {
                             read: true,
                             place: .Inbox,
                             label_sids: ["lbl_rel"],
+                            errand_at: rpcbin.Time { secs: 0 },
                             sid: .Some("mail_2"),
                         },
                     ],

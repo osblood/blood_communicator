@@ -1,0 +1,159 @@
+/// A Telegram account from the code to disconnecting, against a Telegram held in memory. Nothing goes to the network: what goes
+/// over the line itself is tested in lib/telegram.
+namespace comm
+
+priv struct World { priv asked: Vec<str> = [], priv chats: Vec<telegram.Chat> = [], priv password: bool = false, priv trouble: Option<telegram.Trouble> = .None, priv said: Vec<(i64, str)> = [], priv answer: i64 = 500 }
+
+priv fn the_session() -> telegram.Session { telegram.Session { dc: 4, key: [(i % 256).to_u8() for i in 0..256], offset: 0 } }
+priv fn ann() -> telegram.Owner { telegram.Owner { id: 42, name: "Ann", phone: "32470000000" } }
+
+priv fn World.ask(mut w: World, what: str) -> Option<telegram.Trouble> { w.asked.push(what.clone()); let t = w.trouble.clone(); w.trouble = .None; t }
+
+priv layer Telegram.Fake(all: std.sync.Mutex<World>): Telegram {
+    fn send_code(app: telegram.App, phone: str) -> (telegram.Session, telegram.CodeSent) fails { telegram.Trouble } {
+        if all.with({ mut w => w.ask("code $phone") }) is .Some(t) { fail t }
+        (the_session(), telegram.CodeSent { hash: "hh", place: "the Telegram app" })
+    }
+    fn enter_code(app: telegram.App, s: telegram.Session, phone: str, hash: str, code: str) -> Option<telegram.Owner> fails { telegram.Trouble } {
+        if all.with({ mut w => w.ask("enter $hash $code") }) is .Some(t) { fail t }
+        if all.with({ mut w => w.password }) { .None } else { .Some(ann()) }
+    }
+    fn enter_password(app: telegram.App, s: telegram.Session, password: str) -> telegram.Owner fails { telegram.Trouble } { ann() }
+    /// Of each chat only what is newer than what is known, as Telegram does it.
+    fn look(app: telegram.App, s: telegram.Session, known: Map<str, i64>, most: i64) -> Vec<telegram.Chat> fails { telegram.Trouble } {
+        if all.with({ mut w => w.ask("look $most") }) is .Some(t) { fail t }
+        let out: Vec<telegram.Chat> = []
+        for c in all.with({ mut w => w.chats.clone() }) { let x = c.clone(); let had = known.get_cloned(c.peer) ?? 0; x.said = [m.clone() for m in c.said if m.id > had]; out.push(x) }
+        out
+    }
+    fn say(app: telegram.App, s: telegram.Session, peer: str, hash: i64, text: str, once: i64, answers: i64) -> i64 fails { telegram.Trouble } {
+        if all.with({ mut w => w.ask("say $peer $hash $text $answers") }) is .Some(t) { fail t }
+        all.with({ mut w => if w.said.any({ x => x.0 == once }) { 0 } else { w.said.push((once, text.clone())); w.answer += 1; w.answer } })
+    }
+    fn mark_read(app: telegram.App, s: telegram.Session, peer: str, hash: i64, up_to: i64) fails { telegram.Trouble } { if all.with({ mut w => w.ask("read $peer $up_to") }) is .Some(t) { fail t } }
+    fn leave(app: telegram.App, s: telegram.Session) fails { telegram.Trouble } { if all.with({ mut w => w.ask("leave") }) is .Some(t) { fail t } }
+}
+
+priv fn heard(id: i64, who: str, text: str, answers: i64) -> telegram.Said { telegram.Said { id, mine: who.is_empty(), who: who.clone(), text: text.clone(), at: 1767225600 + id, answers } }
+priv fn bobs(top: i64, unread: i64, read: i64, said: Vec<telegram.Said>) -> telegram.Chat { telegram.Chat { peer: "user/7", hash: -70, title: "Bob", group: false, top, unread, read, said: said.clone() } }
+
+test "Telegram: a code, the chats, an answer that is said once, and goodbye" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.Tty.Live } { with_telegram()? }
+}
+priv fn with_telegram() needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Tty } fails { rpcbin.Fault, sql.Error } {
+    let held = std.sync.Mutex.new(Held {})
+    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    let keys: Map<str, str> = Map.new()
+    let secrets = std.sync.Mutex.new(keys)
+    defer { let _ = std.sync.Mutex.into_inner(move secrets) }
+    let world = std.sync.Mutex.new(World {})
+    defer { let _ = std.sync.Mutex.into_inner(move world) }
+    in_telegram(held, secrets, world)?
+}
+priv fn in_telegram(held: view std.sync.Mutex<Held>, secrets: view std.sync.Mutex<Map<str, str>>, world: view std.sync.Mutex<World>) needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Tty } fails { rpcbin.Fault, sql.Error } {
+    provide { sql.sqlite.Memory, store.Place.Is(CONTRACT, 0), http.Client.Stub(http.ClientStubConfig.empty()), Secrets.Of(secrets), Memory.In(held), Telegram.Fake(world), Pulse.Still } {
+        open_test()?
+        let us = rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, box: true, ends_at: at(0) }
+        provide { rpcbin.Caller.Is(us), comm.accounts.AccountsApi.Live, comm.accounts.AccountsRows.Stored, comm.messages.MessagesApi.Live } { chats(world)? }
+    }
+}
+
+priv fn asked_of(world: std.sync.Mutex<World>) -> Vec<str> { world.with({ mut w => let x = w.asked.clone(); w.asked = []; x }) }
+priv fn look_now() needs { sql.Db, store.Place, std.sys.Clock, http.Client, Secrets, Memory, Pulse, Telegram } fails { rpcbin.Fault, sql.Error } { for a in store.all<comm.accounts.Account>()? { Memory.look_at(a.sid ?? "", 0) }; look_outside()? }
+priv fn inbox() -> Vec<comm.messages.Conversation> needs { comm.messages.MessagesApi } fails { rpcbin.Fault } { comm.messages.MessagesApi.conversation_inbox()? }
+priv fn talk_in(sid: str) -> Vec<comm.messages.Message> needs { comm.messages.MessagesApi } fails { rpcbin.Fault } { comm.messages.MessagesApi.message_thread(comm.messages.MessageThreadReq { conversation_sid: sid.clone(), before_sid: .None, limit: 0 })? }
+priv fn write_in(sid: str, text: str, answer: Option<str>) -> comm.messages.Message needs { comm.messages.MessagesApi } fails { rpcbin.Fault } { comm.messages.MessagesApi.message_send(comm.messages.MessageSendReq { contact_sid: "", conversation_sid: sid.clone(), text: text.clone(), reply_to_sid: answer.clone() })? }
+priv fn no(r: Result<bool, rpcbin.Fault>) -> str { match r { .Ok(_) => "", .Err(f) => f.text.clone() } }
+
+priv fn chats(world: view std.sync.Mutex<World>) needs { sql.Db, store.Place, std.sys.Clock, http.Client, Secrets, Memory, Pulse, Telegram, comm.accounts.AccountsApi, comm.accounts.AccountsRows, comm.messages.MessagesApi, std.sys.Stdio, std.sys.Tty } fails { rpcbin.Fault, sql.Error } {
+    assert no(try { let _ = comm.accounts.AccountsApi.telegram_code_send("+32 470 00 00 00")?; true }).contains("my.telegram.org")
+    Secrets.keep(TELEGRAM_ID, "5", "")?
+    Secrets.keep(TELEGRAM_HASH, "h", "")?
+    assert no(try { let _ = comm.accounts.AccountsApi.telegram_code_enter("1")?; true }).contains("ask for a code first")
+    assert no(try { let _ = comm.accounts.AccountsApi.telegram_code_send("0470")?; true }).contains("with + and the country")
+    world.with({ mut w => w.password = true })
+    assert comm.accounts.AccountsApi.telegram_code_send("+32 470 00 00 00")?.place == "the Telegram app"
+    assert comm.accounts.AccountsApi.telegram_code_enter("12 345")?.password
+    let .Some(a) = comm.accounts.AccountsApi.telegram_password_enter("secret")?.account else { assert false; return () }
+    assert asked_of(world) == ["code +32470000000", "enter hh 12345"]
+    // The key is a secret, and in no row.
+    assert a.address == "+32470000000" && a.outside_id == "42" && session_of(Secrets.look(a.secret_key)?) is .Some(_) && !std.json.encode(a).contains(session_line(the_session()))
+    world.with({ mut w => w.chats = [bobs(12, 1, 11, [heard(11, "", "hi Bob", 0), heard(12, "Bob", "[photo] look", 11)]), telegram.Chat { peer: "channel/30", hash: 5, title: "Team", group: true, top: 3, unread: 0, read: 0, said: [] }] })
+    look_outside()?
+    // A chat in which nothing was said for us does not show.
+    let c = inbox()?[0].clone()
+    let sid = (c.sid ?? "").clone()
+    assert inbox()?.len() == 1 && c.title == "Bob" && c.unread == 1 && c.last_preview == "[photo] look" && c.last_from == "Bob" && !c.left
+    let said = talk_in(sid)?
+    assert said.len() == 2 && said[0].mine && said[1].reply_to_sid == said[0].sid && c.their_read_at == said[0].sent_at
+    // Nothing new: nothing is written, and it is not asked before its time.
+    let _ = asked_of(world)
+    look_outside()?
+    assert asked_of(world).is_empty()
+    look_now()?
+    assert asked_of(world) == ["look 100"] && inbox()?[0].updated_at == c.updated_at && talk_in(sid)?.len() == 2
+    // Read here is read there.
+    assert comm.messages.MessagesApi.conversation_mark_read(sid)?.unread == 0
+    look_outside()?
+    assert asked_of(world) == ["read user/7 12"] && !store.get<comm.messages.Conversation>(sid)?.tell_read
+    world.with({ mut w => w.chats[0].unread = 0 })
+    // An answer. The line breaks after Telegram had it: asked again, it is not said twice.
+    let m = write_in(sid, "nice", said[1].sid)?
+    look_outside()?
+    assert asked_of(world) == ["say user/7 -70 nice 12"] && store.get<comm.messages.Message>(m.sid ?? "")?.state == .Delivered && store.get<comm.messages.Message>(m.sid ?? "")?.their_sid == "telegram/42/user/7/501"
+    let again = write_in(sid, "twice?", .None)?
+    world.with({ mut w => w.said.push((once_for(again), "twice?")) })
+    look_outside()?
+    assert store.get<comm.messages.Message>(again.sid ?? "")?.state == .Delivered && store.get<comm.messages.Message>(again.sid ?? "")?.their_sid == ""
+    // Both come back as something new, and are the ones that we have.
+    world.with({ mut w => w.chats[0].top = 502; w.chats[0].said.push(heard(501, "", "nice", 12)); w.chats[0].said.push(heard(502, "", "twice?", 0)) })
+    look_now()?
+    assert talk_in(sid)?.len() == 4 && store.get<comm.messages.Message>(again.sid ?? "")?.their_sid == "telegram/42/user/7/502"
+    // What they do not want, and what they want later.
+    let _ = asked_of(world)
+    let bad = write_in(sid, "no", .None)?
+    world.with({ mut w => w.trouble = .Some(.Refused("Telegram: USER_IS_BLOCKED")) })
+    look_outside()?
+    assert store.get<comm.messages.Message>(bad.sid ?? "")?.state == .Refused && store.get<comm.accounts.Account>(a.sid ?? "")?.trouble.contains("BLOCKED")
+    look_now()?
+    assert store.get<comm.accounts.Account>(a.sid ?? "")?.trouble == ""
+    let late = write_in(sid, "later", .None)?
+    world.with({ mut w => w.trouble = .Some(.Wait(300)) })
+    look_outside()?
+    let _ = asked_of(world)
+    look_outside()?
+    assert asked_of(world).is_empty() && store.get<comm.messages.Message>(late.sid ?? "")?.state == .Waiting && Memory.next_look(a.sid ?? "") > now() + 290
+    look_now()?
+    assert store.get<comm.messages.Message>(late.sid ?? "")?.state == .Delivered
+    // The command shows it in one line.
+    assert in_a_line(store.get<comm.accounts.Account>(a.sid ?? "")?) == "telegram  +32470000000  on"
+    // What does not work yet says so.
+    assert no(try { let _ = comm.messages.MessagesApi.message_remove(m.sid ?? "")?; true }).contains("do it in Telegram")
+    // Erased it is gone, until something new is said.
+    let _ = comm.messages.MessagesApi.conversation_erase(sid)?
+    look_now()?
+    assert inbox()?.is_empty()
+    world.with({ mut w => w.chats[0].top = 600; w.chats[0].said.push(heard(600, "Bob", "are you there?", 0)) })
+    look_now()?
+    assert inbox()?.len() == 1 && talk_in(sid)?.len() == 1
+    // Signed out in the app of Telegram: it stops, and says so.
+    world.with({ mut w => w.trouble = .Some(.SignIn("gone")) })
+    look_now()?
+    assert store.get<comm.accounts.Account>(a.sid ?? "")?.state == .SignIn
+    let _ = asked_of(world)
+    look_now()?
+    assert asked_of(world).is_empty()
+    // Away and back: the chat stays to read, and is the same one after.
+    assert comm.accounts.AccountsApi.account_disconnect(comm.accounts.DisconnectReq { account_sid: a.sid ?? "", erase: false })?.erased == 0
+    assert inbox()?[0].left && no(try { let _ = write_in(sid, "x", .None)?; true }) != ""
+    let _ = comm.accounts.AccountsApi.telegram_code_send("+32470000000")?
+    let _ = comm.accounts.AccountsApi.telegram_password_enter("secret")?
+    look_now()?
+    assert inbox()?.len() == 1 && !inbox()?[0].left && talk_in(sid)?.len() == 1
+    let _ = asked_of(world)
+    // By the command, as the owner does it.
+    assert no(try { account_work("disconnect", ["+1", "erase"])?; true }).contains("account list")
+    account_work("disconnect", [a.address.clone(), "erase"])?
+    assert asked_of(world) == ["leave"] && Secrets.look(a.secret_key)? == ""
+    assert store.all<comm.messages.Conversation>()?.is_empty() && store.all<comm.messages.Message>()?.is_empty() && store.all<comm.accounts.Account>()?.is_empty()
+}

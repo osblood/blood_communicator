@@ -15,6 +15,7 @@ priv const REPO: str = "hero_communicator"
 priv const OWN: str = "
   --server NAME FILE [REPO]   run the server here under another name, with another database: for tests. It keeps
                               its rows in Foundry only when you name a repository
+  account                     connect Gmail or Telegram, see what is connected, disconnect
 "
 
 /// `COMMIT` is in `stamp.blood`, which `make` writes.
@@ -22,7 +23,7 @@ priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.Abou
 
 /// Rows that only the methods of this service write: a write past them would not reach the other Hero, or would let a
 /// row say what another Hero never said. The generated methods that write them are closed.
-priv const CLOSED: [str; 11] = ["door", "group_state", "stored_entry", "event", "invite", "conversation", "message", "sending", "contact_request", "profile", "mail"]
+priv const CLOSED: [str; 13] = ["door", "group_state", "stored_entry", "event", "invite", "conversation", "message", "sending", "contact_request", "profile", "mail", "account", "outside_label"]
 
 /// Who may call. The domain `guest` is for everybody and looks itself at who it is; all the rest is only for this
 /// Hero and its admins. So a new domain, or a new stored type, is closed until somebody opens it here.
@@ -38,7 +39,7 @@ priv fn may_call(full: str, who: rpcbin.SessionInfo) fails { rpcbin.Fault } {
 priv fn is_in(full: str, domain: str) -> bool { let parts = full.split("/"); parts.len() == 3 && parts[1] == domain }
 
 /// Whether a call may keep a transaction open. Not while it asks another Hero or local service: nobody could write until that answers.
-priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !is_in(m.full, "people") && !m.full.ends_with("/groups/resource_sync") }
+priv fn in_transaction(m: rpcbin.Method) -> bool { !m.reads && !is_in(m.full, "people") && !is_in(m.full, "accounts") && !m.full.ends_with("/groups/resource_sync") }
 
 priv fn gets_in(who: rpcbin.SessionInfo, method: str) -> bool { try { may_call("$NAME/$method", who)?; true } catch { rpcbin.Fault { .. } => false } }
 
@@ -55,7 +56,7 @@ test "others only get to the domain guest, and nobody writes past the methods" {
 }
 
 /// What runs for each call. A call that writes is one transaction: all of it, or nothing.
-priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, Router, Pulse, Disk, std.sys.Stdio, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms, std.sys.Fs } {
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, Router, Pulse, Disk, std.sys.Stdio, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms, std.sys.Fs, http.Client, Secrets, Memory, Telegram } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         may_call(methods[index].full, who)?
         // What comes from another Hero would have to find the vault of its conversation first.
@@ -80,7 +81,7 @@ priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, stor
 }
 
 /// Every domain with the layer that does its work: `Rows.Stored` is made by `oschema`, `Api.Live` is yours.
-priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, Router, Pulse, std.sys.Fs, std.sys.Stdio } fails { rpcbin.Fault, rpcbin.Malformed } {
+priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks, Router, Pulse, std.sys.Fs, std.sys.Stdio, http.Client, Secrets, Memory, Telegram } fails { rpcbin.Fault, rpcbin.Malformed } {
     provide { rpcbin.Caller.Is(who) } {
         provide {
             comm.contacts.ContactsRows.Stored, comm.contacts.ContactsApi.Live,
@@ -88,6 +89,7 @@ priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> 
             comm.calendar.CalendarRows.Stored, comm.calendar.CalendarApi.Live,
             comm.messages.MessagesRows.Stored, comm.messages.MessagesApi.Live,
             comm.mail.MailRows.Stored, comm.mail.MailApi.Live,
+            comm.accounts.AccountsRows.Stored, comm.accounts.AccountsApi.Live,
             comm.outbox.OutboxRows.Stored, comm.outbox.OutboxApi.Live,
             comm.groups.GroupsRows.Stored, comm.groups.GroupsApi.Live,
             comm.guest.GuestApi.Live, comm.people.PeopleApi.Live,
@@ -102,6 +104,7 @@ priv fn open_all() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Random, s
     comm.calendar.open_rows()?
     comm.messages.open_rows()?
     comm.mail.open_rows()?
+    comm.accounts.open_rows()?
     comm.outbox.open_rows()?
     comm.groups.open_rows()?
     have_a_seed()?
@@ -118,7 +121,7 @@ priv layer Told: foundry_rows.Told needs { Pulse, sql.Db, store.Place, std.sys.C
 }
 
 priv fn serve(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
-    needs { std.os.Libc, sql.Db, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms }
+    needs { std.os.Libc, sql.Db, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms, http.Client, Secrets, Memory, Telegram }
 {
     let bus = rpcbin.Bus.new()
     defer rpcbin.Bus.close(move bus)
@@ -127,7 +130,7 @@ priv fn serve(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
 
 /// The server, with the tasks that bring its rows to the disk, and to other Heroes.
 priv fn run(server: rpcbin.Server) -> u8
-    needs { std.os.Libc, sql.Db, sql.sqlite.Sqlite, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms }
+    needs { std.os.Libc, sql.Db, sql.sqlite.Sqlite, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms, http.Client, Secrets, Memory, Telegram }
     fails { std.sys.IoError }
 {
     let watch = rpcbin.stop_signals()?
@@ -136,7 +139,9 @@ priv fn run(server: rpcbin.Server) -> u8
         let rows = fork { provide { Told } { foundry_rows.keep() } }
         let post = fork { keep_telling() }
         let groups = fork { keep_meeting() }
+        let outside = fork { keep_outside() }
         let code = serve(server, watch)
+        std.tasks.Task.cancel(move outside)
         std.tasks.Task.cancel(move groups)
         std.tasks.Task.cancel(move post)
         std.tasks.Task.cancel(move rows)
@@ -149,13 +154,21 @@ priv fn run(server: rpcbin.Server) -> u8
 
 /// `--server`: opens the rows and serves until it is told to stop.
 priv fn serve_as(name: str, file: str, repo: str, about: command_line.About) -> u8
-    needs { std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.Dns, std.sys.TlsRoots, tls.Tls, std.tasks.Tasks }
 {
     // Another number than before a restart, so a screen that was open asks again.
     let begin = (std.sys.Clock.wall().ns / 1000000).to_u64()
     let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(name), carried: about.carried.clone() }
+    let held = std.sync.Mutex.new(Held {})
+    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    serve_with(server, name, file, repo, begin, held)
+}
+
+priv fn serve_with(server: rpcbin.Server, name: str, file: str, repo: str, begin: u64, held: view std.sync.Mutex<Held>) -> u8
+    needs { std.os.Libc, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.Dns, std.sys.TlsRoots, tls.Tls, std.tasks.Tasks, std.sys.Env }
+{
     try {
-        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), Forms.All, foundry_rows.Main.At(repo, "_osis/$CATEGORY/system"), foundry_rows.Turn.On(std.sync.Atomic.new<bool>(false)), foundry_rows.Shelf.Live(rpcbin.router(), name), foundry_rows.Vaults.Live(rpcbin.router(), name, CATEGORY), Router.At(rpcbin.router(), name), Pulse.On(std.sync.Atomic.new<u64>(begin)) } {
+        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}), Secrets.AtRouter, Memory.In(held), Telegram.Live, sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), Forms.All, foundry_rows.Main.At(repo, "_osis/$CATEGORY/system"), foundry_rows.Turn.On(std.sync.Atomic.new<bool>(false)), foundry_rows.Shelf.Live(rpcbin.router(), name), foundry_rows.Vaults.Live(rpcbin.router(), name, CATEGORY), Router.At(rpcbin.router(), name), Pulse.On(std.sync.Atomic.new<u64>(begin)) } {
             store.make_tables()?
             open_all()?
             foundry_rows.prepare()?
@@ -185,9 +198,10 @@ pub fn main() -> u8 {
         let about = about(provide { Inside } { carried() })
         // First the standard commands: none of them makes a file.
         if command_line.standard(about, args) is .Some(code) { return code }
+        if account_command(args) is .Some(code) { return code }
         if args[0] != "--server" || args.len() == 2 || args.len() > 4 { return command_line.wrong_command(NAME) }
         provide { Allocator } { keep_little() }
-        provide { std.sys.Signals.Live } {
+        provide { std.sys.Signals.Live, tls.awslc.Sys, tls.awslc.Live } {
             if args.len() > 2 { serve_as(args[1], args[2], if args.len() == 4 { args[3].clone() } else { "" }, about) } else { serve_as(NAME, usual_file(), REPO, about) }
         }
     }

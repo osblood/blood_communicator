@@ -1,0 +1,253 @@
+/// The conversation with Telegram: what goes over the line, locked with the key that only both sides have (MTProto 2.0).
+/// https://core.telegram.org/mtproto/description
+namespace telegram
+
+/// The line. A packet is all that comes at once.
+pub service Wire {
+    fn give(packet: Vec<u8>) fails { Trouble }
+    fn take() -> Vec<u8> fails { Trouble }
+}
+
+/// A connection, in the form that Telegram calls intermediate: four bytes with the length, and then that.
+pub layer Wire.Tcp(fd: view std.os.Fd): Wire needs { std.sys.Net } {
+    fn give(packet: Vec<u8>) fails { Trouble } {
+        let out: Vec<u8> = []
+        put_u32(mut out, packet.len().to_u32())
+        out.append_cloned(packet)
+        std.sys.Net.send(fd, out) catch { e => fail Trouble.Later { why: "the line to Telegram broke: ${e.kind}", done: true } }
+    }
+    fn take() -> Vec<u8> fails { Trouble } {
+        let head = In { bytes: exactly(fd, 4)? }
+        let n = head.u32()?.to_u64()
+        if n > 20_000_000 { return wrong("a packet that is too large")? }
+        exactly(fd, n)?
+    }
+}
+
+priv fn exactly(fd: std.os.Fd, n: u64) -> Vec<u8> needs { std.sys.Net } fails { Trouble } {
+    let got = std.bytes.Bytes.with_capacity(n)
+    while got.len() < n {
+        let more = std.sys.Net.recv_upto(fd, mut got, n - got.len()) catch { e => fail Trouble.Later { why: "the line to Telegram broke: ${e.kind}", done: true } }
+        if more == 0 { fail Trouble.Later { why: "Telegram ended the line", done: true } }
+    }
+    std.bytes.Bytes.into_vec(move got)
+}
+
+priv const CENTRES: [str; 5] = ["149.154.175.53", "149.154.167.51", "149.154.175.100", "149.154.167.91", "91.108.56.130"]
+
+/// A line to this data centre, from 1 to 5. `near`: the centre for tests, which has no real accounts.
+pub fn connect(dc: i64, near: bool) -> std.os.Fd needs { std.sys.Net } fails { Trouble } {
+    if dc < 1 || dc > 5 { fail Trouble.Wrong("the data centre $dc") }
+    let ip = std.sys.Ipv4Addr.parse(if near { "149.154.167.40" } else { CENTRES[dc.to_u64() - 1].clone() }) catch { _ => fail Trouble.Wrong("its address") }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(ip, 443), .Some(std.os.Timespec { sec: 10, nsec: 0 })) catch { e => fail Trouble.Later { why: "Telegram is not reached: ${e.kind}", done: false } }
+    std.sys.Net.send(fd, [0xee, 0xee, 0xee, 0xee]) catch { e => { std.sys.Net.close_quiet(move fd); fail Trouble.Later { why: "Telegram is not reached: ${e.kind}", done: false } } }
+    fd
+}
+
+// ── locking ─────────────────────────────────────────────────────────────────
+
+priv fn half_keys(key: Vec<u8>, print: Vec<u8>, ours: bool) -> (Vec<u8>, Vec<u8>) {
+    let x: u64 = if ours { 0 } else { 8 }
+    let a = sha256([print.clone(), key.slice(x, x + 36)])
+    let b = sha256([key.slice(40 + x, 76 + x), print.clone()])
+    (joined([a.slice(0, 8), b.slice(8, 24), a.slice(24, 32)]), joined([b.slice(0, 8), a.slice(8, 24), b.slice(24, 32)]))
+}
+priv fn print_of(key: Vec<u8>, plain: Vec<u8>, ours: bool) -> Vec<u8> { let x: u64 = if ours { 88 } else { 96 }; sha256([key.slice(x, x + 32), plain.clone()]).slice(8, 24) }
+
+/// `ours`: from a client to the server. `random`: 32 bytes.
+pub fn locked_up(plain: Vec<u8>, key: Vec<u8>, ours: bool, random: Vec<u8>) -> Vec<u8> {
+    let whole = plain.clone()
+    // At least 12 bytes, up to a whole block.
+    let pad = (16 - plain.len() % 16) % 16
+    whole.append_cloned(random.slice(0, if pad < 12 { pad + 16 } else { pad }))
+    let print = print_of(key, whole, ours)
+    let (k, iv) = half_keys(key, print, ours)
+    joined([sha1([key.clone()]).slice(12, 20), print, ige(whole, k, iv, true)])
+}
+
+/// What was locked with this key by the other side, and not one bit of it changed. With its padding.
+pub fn opened(packet: Vec<u8>, key: Vec<u8>, ours: bool) -> Vec<u8> fails { Trouble } {
+    if packet.len() < 40 || (packet.len() - 24) % 16 != 0 { return wrong("the length of a packet")? }
+    if packet.slice(0, 8) != sha1([key.clone()]).slice(12, 20) { return wrong("a packet for another key")? }
+    let print = packet.slice(8, 24)
+    let (k, iv) = half_keys(key, print, ours)
+    let plain = ige(packet.slice(24, packet.len()), k, iv, false)
+    if print_of(key, plain, ours) != print { return wrong("a packet that was changed on its way")? }
+    plain
+}
+
+// ── asking ──────────────────────────────────────────────────────────────────
+
+/// This program as Telegram knows it, from https://my.telegram.org.
+pub struct App { pub id: i64, pub hash: str }
+
+/// What must be kept of an account, and never shown: with the key anybody is the owner.
+@derive(std.Json)
+pub struct Session { pub dc: i64, pub key: Vec<u8>, pub offset: i64 = 0 }
+
+pub struct Talk { priv s: Schema, priv app: App, pub session: Session, priv salt: i64, priv id: Vec<u8>, priv count: u64, priv last: i64, priv greeted: bool, priv heard: Vec<i64> }
+
+pub fn Talk.new(s: Schema, app: App, session: Session) -> Talk needs { std.sys.Random } fails { Trouble } {
+    Talk { s: s.clone(), app: app.clone(), session: session.clone(), salt: 0, id: random(8)?, count: 0, last: 0, greeted: false, heard: [] }
+}
+
+pub fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { Trouble } { std.sys.Random.bytes(n) catch { _ => fail Trouble.Later { why: "no random numbers", done: false } } }
+
+/// A number for a message: the time, always more than before, and 0 in its last two bits.
+priv fn Talk.next_id(mut t: Talk) -> i64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    let id = ((ns / 1000000000 + t.session.offset) << 32) | ((ns % 1000000000) * 4)
+    id = id - id % 4
+    t.last = if id > t.last { id } else { t.last + 4 }
+    t.last
+}
+
+priv fn Talk.give(mut t: Talk, body: Vec<u8>, asks: bool) -> i64 needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let id = t.next_id()
+    let plain: Vec<u8> = []
+    put_long(mut plain, t.salt)
+    plain.append_cloned(t.id)
+    put_long(mut plain, id)
+    put_u32(mut plain, (2 * t.count + (if asks { 1 } else { 0 })).to_u32())
+    if asks { t.count += 1 }
+    put_u32(mut plain, body.len().to_u32())
+    plain.append_cloned(body)
+    Wire.give(locked_up(plain, t.session.key, true, random(32)?))?
+    id
+}
+
+priv enum Heard { Answer(Vec<u8>), Again, Nothing }
+
+/// One message of the server. `id`: of our question.
+priv fn Talk.hear(mut t: Talk, from: i64, body: Vec<u8>, id: i64, depth: u64) -> Heard fails { Trouble } {
+    let r = In { bytes: body.clone() }
+    match r.u32()? {
+        // rpc_result
+        0xf35c6d01 => { if r.long()? != id { return .Nothing }; .Answer(r.take(r.left())?) },
+        // msg_container
+        0x73f1f8dc => {
+            if depth > 2 { return wrong("a container in a container")? }
+            let out = Heard.Nothing
+            for _ in 0..r.u32()?.to_u64() {
+                let inner = r.long()?
+                let number = r.u32()?
+                let n = r.u32()?.to_u64()
+                let said = r.take(n)?
+                if number % 2 == 1 { t.heard.push(inner) }
+                let h = t.hear(inner, said, id, depth + 1)?
+                if !(h is .Nothing) { out = h }
+            }
+            out
+        },
+        // bad_server_salt
+        0xedab447b => { let bad = r.long()?; let _ = r.take(8)?; t.salt = r.long()?; if bad == id { .Again } else { .Nothing } },
+        // bad_msg_notification
+        0xa7eff811 => {
+            if r.long()? != id { return .Nothing }
+            let _ = r.take(4)?
+            let code = r.int()?
+            // Our clock is not right: theirs stands in the number of this message.
+            if code == 16 || code == 17 { t.session.offset += (from >> 32) - (t.last >> 32); t.last = 0; return .Again }
+            fail Trouble.Later { why: "Telegram did not take the question (code $code)", done: false }
+        },
+        // new_session_created
+        0x9ec20908 => { let _ = r.take(16)?; t.salt = r.long()?; .Nothing },
+        // Something new, or an acknowledgement: what is new we ask ourselves.
+        _ => .Nothing,
+    }
+}
+
+/// What an error of Telegram means.
+pub fn trouble_of(code: i64, text: str) -> Trouble {
+    let number = { let d = ""; for c in text.chars() { if c >= '0' && c <= '9' { d.push_char(c) } else { d = "" } }; std.num.parse_i64(d) ?? 0 }
+    if text.starts_with("FLOOD_WAIT_") || text.starts_with("SLOWMODE_WAIT_") || text.starts_with("FLOOD_PREMIUM_WAIT_") { return .Wait(number) }
+    if code == 303 { return .Move(number) }
+    if code == 401 && text != "SESSION_PASSWORD_NEEDED" { return .SignIn("Telegram: this account is not connected any more ($text)") }
+    if text == "RANDOM_ID_DUPLICATE" || text == "SESSION_PASSWORD_NEEDED" { return .Refused(text.clone()) }
+    if code >= 500 || code < 0 { return .Later { why: "Telegram: $text", done: true } }
+    .Refused(match text {
+        "PHONE_NUMBER_INVALID" => "this is no phone number that Telegram knows: write it with + and the country",
+        "PHONE_CODE_INVALID" => "this is not the code",
+        "PHONE_CODE_EXPIRED" => "this code is too old: start again",
+        "PASSWORD_HASH_INVALID" => "this is not the password",
+        "API_ID_INVALID" => "Telegram does not know the api_id and api_hash",
+        "PHONE_NUMBER_BANNED" => "Telegram has blocked this number",
+        _ => "Telegram: $text",
+    })
+}
+
+/// Asks, and waits for the answer. Who asks gives it a time limit.
+pub fn Talk.ask(mut t: Talk, name: str, fields: Vec<(str, Value)>) -> Value needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let query = t.s.write(name, fields)?
+    if !t.greeted {
+        // No name of the owner and none of this machine: only what program it is.
+        let hello = t.s.write("initConnection", [("api_id", .Whole(t.app.id)), ("device_model", words("Hero")), ("system_version", words("1")), ("app_version", words("1")), ("system_lang_code", words("en")), ("lang_pack", words("")), ("lang_code", words("en")), ("query", .Bytes(query))])?
+        query = t.s.write("invokeWithLayer", [("layer", .Whole(LAYER)), ("query", .Bytes(hello))])?
+    }
+    if !t.heard.is_empty() {
+        let seen = t.s.write("msgs_ack", [("msg_ids", .Many([Value.Whole(x) for x in t.heard]))])?
+        t.heard = []
+        let _ = t.give(seen, false)?
+    }
+    for _ in 0..4 {
+        let id = t.give(query, true)?
+        let again = false
+        while !again {
+            let packet = Wire.take()?
+            if packet.len() == 4 {
+                let code = In { bytes: packet }
+                let n = code.int()?
+                if n == -404 { fail Trouble.SignIn("Telegram does not know the key of this account any more") }
+                fail Trouble.Later { why: "Telegram does not want to talk now (code $n)", done: false }
+            }
+            let r = In { bytes: opened(packet, t.session.key, false)? }
+            let _ = r.long()?
+            if r.take(8)? != t.id { return wrong("a packet for another session")? }
+            let from = r.long()?
+            let number = r.u32()?
+            let n = r.u32()?.to_u64()
+            let body = r.take(n)?
+            if r.left() < 12 || r.left() > 1024 { return wrong("the padding of a packet")? }
+            if number % 2 == 1 { t.heard.push(from) }
+            match t.hear(from, body, id, 0)? {
+                .Nothing => (),
+                .Again => again = true,
+                .Answer(said) => {
+                    t.greeted = true
+                    let a = In { bytes: said }
+                    let v = t.s.read(mut a)?
+                    if v.name() == "rpc_error" { fail trouble_of(v.int("error_code"), v.text("error_message")) }
+                    return v
+                },
+            }
+        }
+    }
+    fail Trouble.Later { why: "Telegram does not take the question", done: false }
+}
+
+/// A message without a key, as only the exchange of keys has it.
+priv fn bare(body: Vec<u8>) -> Vec<u8> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let out: Vec<u8> = []
+    put_long(mut out, 0)
+    let ns = std.sys.Clock.wall().ns
+    let id = ((ns / 1000000000) << 32) | ((ns % 1000000000) * 4)
+    put_long(mut out, id - id % 4)
+    put_u32(mut out, body.len().to_u32())
+    out.append_cloned(body)
+    Wire.give(out)?
+    let r = In { bytes: Wire.take()? }
+    if r.bytes.len() < 20 { fail Trouble.Later { why: "Telegram does not want to talk now", done: false } }
+    if r.long()? != 0 { return wrong("a locked answer before there is a key")? }
+    let _ = r.long()?
+    let n = r.u32()?.to_u64()
+    r.take(n)?
+}
+
+/// A new key, and with it a session that nobody has signed in with yet.
+pub fn new_session(s: Schema, dc: i64, near: bool) -> Session needs { Wire, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let (q, a) = ask_first(s, random(16)?)?
+    let (q, b) = ask_second(s, a, bare(q)?, random(256)?, .Some(if near { 10000 + dc } else { dc }))?
+    let (q, c) = ask_third(s, b, bare(q)?, random(272)?, std.sys.Clock.wall().ns / 1000000000)?
+    let k = the_key(s, c, bare(q)?)?
+    Session { dc, key: k.bytes, offset: k.offset }
+}
