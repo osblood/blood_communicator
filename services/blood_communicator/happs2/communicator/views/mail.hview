@@ -2,6 +2,7 @@
 view mail "Mail"
 
 import "widgets/frame"
+import "widgets/write"
 
 use blood_communicator.mail
 use blood_communicator.contacts
@@ -10,11 +11,6 @@ state folder: string = "inbox"
 state search_q: string = ""
 state selected_thread: string = ""
 state composing: bool = false
-state to_key: string = ""
-state to_name: string = ""
-state sub_text: string = ""
-state body_text: string = ""
-state reply_text: string = ""
 
 let active_box = search_q.trim() != "" ? "search" : folder
 query box = blood_communicator.mail.mail_box(req={box=active_box, label_sid="", query=search_q.trim(), offset=0, limit=50})
@@ -24,35 +20,11 @@ query thread = blood_communicator.mail.mail_thread(thread_key=selected_thread)
 query contacts = blood_communicator.contacts.contact_search(req={query="", favorites_only=false, group_sid=null, tag=null})
 
 let lines = box.?value.?lines.orValue([])
-let picked = lines.filter(l, l.thread_key == selected_thread).first().orValue({})
-let has_picked = selected_thread != "" && picked.thread_key == selected_thread
-let mails = thread.?value.orValue([])
-# A reply goes to who wrote last, and after a mail of our own to those it went to.
-let last_mail = mails.filter(m, !m.draft).last().orValue({})
-let reply_to = size(mails.filter(m, !m.draft)) == 0 ? [] : last_mail.mine ? last_mail.to : [last_mail.author]
+let mails = thread.?fresh.orValue([])
+# The open thread stays when a search or a folder does not show it: somebody may be writing in it.
+let head = lines.filter(l, l.thread_key == selected_thread).first().orValue({subject=mails.map(m, m.subject).first().orValue(""), count=size(mails), starred=mails.exists(m, m.starred)})
+let has_picked = selected_thread != ""
 let ppl = contacts.?value.orValue([]).filter(c, c.router_key != "")
-
-action send_new = call blood_communicator.mail.mail_draft_save(req={draft_sid="", answer_to_sid="", to=[{name=(to_name.trim() != "" ? to_name.trim() : to_key.trim()), router_key=to_key.trim()}], cc=[], bcc=[], subject=sub_text.trim(), text=body_text.trim()})
-    on ok
-        send_saved(dsid=result.?sid.orValue(""))
-    on err: toast danger err.message
-
-action send_saved(dsid: string) = call blood_communicator.mail.mail_send(draft_sid=dsid)
-    on ok
-        set composing = false
-        set sub_text = ""
-        set body_text = ""
-        set reply_text = ""
-        toast success "Mail queued to send"
-        reload box
-        reload counts
-        if selected_thread != "": reload thread
-    on err: toast danger err.message
-
-action send_reply(to_sid: string, subj: string) = call blood_communicator.mail.mail_draft_save(req={draft_sid="", answer_to_sid=to_sid, to=reply_to, cc=[], bcc=[], subject=subj, text=reply_text.trim()})
-    on ok
-        send_saved(dsid=result.?sid.orValue(""))
-    on err: toast danger err.message
 
 action mark_thread(tk: string, r: bool) = call blood_communicator.mail.mail_mark(req={thread_keys=[tk], read=r, starred=null})
     on ok
@@ -63,11 +35,11 @@ action mark_thread(tk: string, r: bool) = call blood_communicator.mail.mail_mark
 action star_thread(tk: string, st: bool) = call blood_communicator.mail.mail_mark(req={thread_keys=[tk], read=null, starred=!st})
     on ok
         reload box
+        if selected_thread != "": reload thread
     on err: toast danger err.message
 
 action move_thread(tk: string, pl: string) = call blood_communicator.mail.mail_move(req={thread_keys=[tk], place=pl})
     on ok
-        set selected_thread = ""
         toast ("Moved to " + pl)
         reload box
         reload counts
@@ -110,14 +82,18 @@ CommFrame active="mail" title="Mail"
                 Card padding=3
                     Row gap=2 align=center width="fill"
                         Column gap=0 grow=1
-                            Text (picked.subject != "" ? picked.subject : "(no subject)") size=16 weight=bold
-                            Text (string(int(picked.count)) + " messages") size=12 tone=mut
-                        Button (picked.starred ? "Unstar" : "Star") size=sm icon="star"
-                            on click: star_thread(tk=selected_thread, st=picked.starred)
+                            Text (head.subject != "" ? head.subject : "(no subject)") size=16 weight=bold
+                            Text (string(int(head.count)) + " messages") size=12 tone=mut
+                        Button (head.starred ? "Unstar" : "Star") size=sm icon="star"
+                            on click: star_thread(tk=selected_thread, st=head.starred)
                         Button "Archive" size=sm icon="archive"
-                            on click: move_thread(tk=selected_thread, pl="archive")
+                            on click
+                                move_thread(tk=selected_thread, pl="archive")
+                                set selected_thread = ""
                         Button "Trash" size=sm icon="trash" tone=danger
-                            on click: move_thread(tk=selected_thread, pl="trash")
+                            on click
+                                move_thread(tk=selected_thread, pl="trash")
+                                set selected_thread = ""
                 Column gap=2 grow=1 width="fill" scroll=true
                     for m in mails key m.?sid.orValue("") max 100
                         Card padding=3
@@ -129,31 +105,18 @@ CommFrame active="mail" title="Mail"
                                 Text m.text size=13.5
                     empty
                         Skeleton rows=3
-                Row gap=2 align=center width="fill"
-                    TextInput value<=>reply_text placeholder="Write a reply..." fill=true
-                    Button "Reply" icon="send" tone=primary disabled=(reply_text.trim() == "" || size(reply_to) == 0)
-                        on click: send_reply(to_sid=last_mail.?sid.orValue(""), subj=picked.subject)
+                for k in [selected_thread] key k
+                    ReplyLine mails=mails subject=head.subject waits=thread.loading
+                        on sent
+                            reload thread
+                            reload box
+                            reload counts
     Modal "Compose mail" open=composing
         on close: set composing = false
-        Column gap=3 width="fill"
-            if size(ppl) > 0
-                Field "Pick a contact"
-                    Row gap=1 wrap=true
-                        for c in ppl key c.?sid.orValue("") max 12
-                            Chip c.display_name on=(to_key == c.router_key)
-                                on click
-                                    set to_key = c.router_key
-                                    set to_name = c.display_name
-            Field "Recipient Hero router key (64 hex)"
-                TextInput value<=>to_key placeholder="64 hex chars" width="fill" focus=true
-            Field "Recipient name"
-                TextInput value<=>to_name placeholder="Ada" width="fill"
-            Field "Subject"
-                TextInput value<=>sub_text placeholder="Hello" width="fill"
-            Field "Message"
-                TextInput value<=>body_text placeholder="Write your message..." width="fill"
-            Actions
-                Button "Cancel"
-                    on click: set composing = false
-                Button "Send" tone=primary disabled=(to_key.trim() == "" || body_text.trim() == "")
-                    on click: send_new()
+        MailForm people=ppl
+            on done
+                set composing = false
+                if sent
+                    reload box
+                    reload counts
+                    if selected_thread != "": reload thread

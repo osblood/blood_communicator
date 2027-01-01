@@ -76,7 +76,7 @@ Features currently present in the legacy `hero_communicator` service but outside
 | Service integration | `make test-integration` | Live `hcommunicator` under `hero_proc`, verifying remote `guest` calls and refusal of all 208 internal methods |
 | Hostless UI harness | `make test-ui-harness` | Effect-driven `CommIo` state and interaction tests across `ui/link`, `hmail`, `hchat`, `hcal`, and `hcontacts` |
 | Headless UI visual QA | `make ui-qa` | Deterministic light/dark PNG captures and loading contact strips across all four apps |
-| Live window automation | `make test-windows` | End-to-end desktop window tests driving `hcal`, `hchat`, and `hcontacts` against a running service |
+| Live window automation | `make test-windows` | End-to-end desktop window tests driving `hcal`, `hchat`, `hcontacts`, and the happ against a running service |
 | Two-Hero desktop smoke | `make test-two-heroes` | Two local accounts running `hmail` and `hchat` against two Heroes |
 | Four-Hero container suite | `lab test --hflow --scenario groups_boxes` | Four full containerized Heroes over Mycelium with network cuts and process kills (Chapter 10) |
 | Multi-machine WAN | *(not run yet)* | Real cross-host internet latency and physical power loss |

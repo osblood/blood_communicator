@@ -2,22 +2,19 @@
 view calendar "Calendar"
 
 import "widgets/frame"
+import "widgets/write"
 
 use blood_communicator.calendar
 
-state anchor: string = ""
+state anchor: string = "" route
 state selected: string = ""
 state creating: bool = false
-state ev_title: string = ""
-state ev_place: string = ""
 state ev_date: string = ""
 state ev_from: string = "09:00"
 state ev_to: string = "10:00"
-state ev_desc: string = ""
 
-# The server counts in UTC and a person lives by the clock on the wall. A whole day is one in UTC, and stays that day.
-let off = int(ui.utc_offset)
-fn local(t: int, whole: bool) -> string = string(timestamp(t + (whole ? 0 : off)))
+# The server counts in UTC and a person lives by the clock on the wall, which is set forward and back in the year. A whole day is one in UTC, and stays that day.
+fn local(t: int, whole: bool) -> string = string(timestamp(t + (whole ? 0 : time.offset(t))))
 fn spoken(t: int, whole: bool) -> string = whole ? local(t, whole).substring(0, 10) : local(t, whole).substring(0, 16).replace("T", " ")
 
 let today = string(ui.today)
@@ -25,8 +22,9 @@ let day = anchor != "" ? anchor : today
 let at = timestamp(day + "T00:00:00Z")
 let monday = string(at - duration(string(((at.getDayOfWeek() + 6) % 7) * 24) + "h")).substring(0, 10)
 let week_ts = int(timestamp(monday + "T00:00:00Z"))
-let start_ts = week_ts - off
-let end_ts = start_ts + 604800
+let start_ts = time.utc(monday + "T00:00:00Z")
+# A week in which the clock is set is an hour longer or shorter.
+let end_ts = time.utc(week_ts + 604800)
 let prev_day = string(at - duration("168h")).substring(0, 10)
 let next_day = string(at + duration("168h")).substring(0, 10)
 
@@ -48,19 +46,6 @@ fn occ_is_own(o: any) -> bool = o.?event.hasValue()
 let cal_events = items.map(o, {id=occ_id(o), title=occ_title(o), start=local(int(o.start_time), occ_whole(o)), end=local(int(o.end_time), occ_whole(o)), allday=occ_whole(o)})
 let picked = items.filter(o, occ_id(o) == selected).first().orValue({})
 let has_picked = selected != "" && occ_id(picked) == selected
-
-let draft_start = int(timestamp((ev_date != "" ? ev_date : today) + "T" + ev_from + ":00Z")) - off
-let draft_end = int(timestamp((ev_date != "" ? ev_date : today) + "T" + ev_to + ":00Z")) - off
-
-action save_event = call blood_communicator.calendar.event_save(event={title=ev_title.trim(), description=ev_desc.trim(), place=ev_place.trim(), start_time=draft_start, end_time=draft_end, is_all_day=false, status="published", calendar_sid=default_cal, private=false, show_free=false, repeat="", tags=[], attendees=[]})
-    on ok
-        set creating = false
-        set ev_title = ""
-        set ev_place = ""
-        set ev_desc = ""
-        toast success "Event saved"
-        reload occs
-    on err: toast danger err.message
 
 action delete_event(esid: string) = call blood_communicator.calendar.event_remove(event_sid=esid)
     on ok
@@ -87,6 +72,8 @@ CommFrame active="calendar" title="Calendar"
         Button "New event" icon="plus" tone=primary
             on click
                 set ev_date = day
+                set ev_from = "09:00"
+                set ev_to = "10:00"
                 set creating = true
         IconButton "refresh" label="Refresh"
             on click
@@ -108,7 +95,7 @@ CommFrame active="calendar" title="Calendar"
                             on click: answer_invite(isid=v.?sid.orValue(""), st="tentative")
                         Button "Accept" size=sm tone=primary
                             on click: answer_invite(isid=v.?sid.orValue(""), st="accepted")
-    Calendar events=cal_events week=monday days=7 today=today selected=selected utc_offset=off
+    Calendar events=cal_events week=monday days=7 today=today selected=selected utc_offset=int(ui.utc_offset)
         on select: set selected = id
         on slot
             set ev_date = day
@@ -125,22 +112,7 @@ CommFrame active="calendar" title="Calendar"
                             on click: delete_event(esid=occ_id(picked))
     Modal "New event" open=creating
         on close: set creating = false
-        Column gap=3 width="fill"
-            Field "Title"
-                TextInput value<=>ev_title placeholder="Design review" width="fill" focus=true
-            Row gap=2 width="fill"
-                Field "Date (YYYY-MM-DD)"
-                    TextInput value<=>ev_date placeholder="2026-12-31" width="fill"
-                Field "From (HH:MM)"
-                    TextInput value<=>ev_from placeholder="09:00" width="fill"
-                Field "To (HH:MM)"
-                    TextInput value<=>ev_to placeholder="10:00" width="fill"
-            Field "Place"
-                TextInput value<=>ev_place placeholder="Meeting link or room" width="fill"
-            Field "Notes"
-                TextInput value<=>ev_desc placeholder="Agenda" width="fill"
-            Actions
-                Button "Cancel"
-                    on click: set creating = false
-                Button "Save event" tone=primary disabled=(ev_title.trim() == "" || ev_date.size() != 10)
-                    on click: save_event()
+        EventForm day=ev_date start=ev_from stop=ev_to calendar=default_cal
+            on done
+                set creating = false
+                if saved: reload occs

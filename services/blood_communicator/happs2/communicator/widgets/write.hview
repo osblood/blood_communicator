@@ -1,0 +1,135 @@
+# Where something is written: a message, a reply, a mail, an event. Each asks before it goes away with what is not sent or saved.
+use blood_communicator.messages
+use blood_communicator.mail
+use blood_communicator.calendar
+
+# One for each chat, so that what is typed for one person never goes to another. `closed`: why nothing can be sent here.
+component MessageLine(chat: string, closed: string = "")
+    event sent()
+    state text: string = ""
+    guard text.trim() != "" "The message is not sent"
+    action send(said: string) = call blood_communicator.messages.message_send(req={contact_sid="", conversation_sid=chat, text=said, reply_to_sid=null})
+        on ok
+            if text.trim() == said: set text = ""
+            emit sent()
+        on err: toast danger err.message
+    if closed != ""
+        Text closed size=12.5 tone=mut
+    Row gap=2 align=center width="fill"
+        TextInput value<=>text placeholder="Write a message..." fill=true
+            on enter
+                if text.trim() != "" && closed == "": send(said=text.trim())
+        Button "Send" icon="send" tone=primary disabled=(text.trim() == "" || closed != "")
+            on click: send(said=text.trim())
+
+# `mails`: those of this thread and no other, or none as long as they are not here.
+component ReplyLine(mails: [any], subject: string, waits: bool = false)
+    event sent()
+    state text: string = ""
+    state draft: string = ""
+    guard text.trim() != "" "The reply is not sent"
+    # A reply goes to who wrote last, and after a mail of our own to those it went to.
+    let last_mail = mails.filter(m, !m.draft).last().orValue({})
+    let to = size(mails.filter(m, !m.draft)) == 0 ? [] : last_mail.mine ? last_mail.to : [last_mail.author]
+    action save = call blood_communicator.mail.mail_draft_save(req={draft_sid=draft, answer_to_sid=last_mail.?sid.orValue(""), to=to, cc=[], bcc=[], subject=subject, text=text.trim()})
+        on ok
+            set draft = result.?sid.orValue("")
+            send(dsid=result.?sid.orValue(""))
+        on err: toast danger err.message
+    action send(dsid: string) = call blood_communicator.mail.mail_send(draft_sid=dsid)
+        on ok
+            set text = ""
+            set draft = ""
+            toast success "Mail queued to send"
+            emit sent()
+        on err: toast danger err.message
+    Row gap=2 align=center width="fill"
+        TextInput value<=>text placeholder="Write a reply..." fill=true
+        Button "Reply" icon="send" tone=primary disabled=(text.trim() == "" || size(to) == 0 || waits || save.running || send.running)
+            on click: save()
+
+component MailForm(people: [any])
+    event done(sent: bool)
+    state to_key: string = ""
+    state to_name: string = ""
+    state subject: string = ""
+    state text: string = ""
+    state draft: string = ""
+    guard subject.trim() != "" || text.trim() != "" "The mail is not sent"
+    action save = call blood_communicator.mail.mail_draft_save(req={draft_sid=draft, answer_to_sid="", to=[{name=(to_name.trim() != "" ? to_name.trim() : to_key.trim()), router_key=to_key.trim()}], cc=[], bcc=[], subject=subject.trim(), text=text.trim()})
+        on ok
+            set draft = result.?sid.orValue("")
+            send(dsid=result.?sid.orValue(""))
+        on err: toast danger err.message
+    action send(dsid: string) = call blood_communicator.mail.mail_send(draft_sid=dsid)
+        on ok
+            set subject = ""
+            set text = ""
+            toast success "Mail queued to send"
+            emit done(sent=true)
+        on err: toast danger err.message
+    Column gap=3 width="fill"
+        if size(people) > 0
+            Field "Pick a contact"
+                Row gap=1 wrap=true
+                    for c in people key c.?sid.orValue("") max 12
+                        Chip c.display_name on=(to_key == c.router_key)
+                            on click
+                                set to_key = c.router_key
+                                set to_name = c.display_name
+        Field "Recipient Hero router key (64 hex)"
+            TextInput value<=>to_key placeholder="64 hex chars" width="fill" focus=true
+        Field "Recipient name"
+            TextInput value<=>to_name placeholder="Ada" width="fill"
+        Field "Subject"
+            TextInput value<=>subject placeholder="Hello" width="fill"
+        Field "Message"
+            TextInput value<=>text placeholder="Write your message..." width="fill"
+        Actions
+            Button "Cancel"
+                on click: emit done(sent=false)
+            Button "Send" tone=primary disabled=(to_key.trim() == "" || text.trim() == "" || save.running || send.running)
+                on click: save()
+
+# The times are those of the clock on the wall on that day.
+component EventForm(day: string, start: string, stop: string, calendar: string)
+    event done(saved: bool)
+    state title: string = ""
+    state date: string = day
+    state from: string = start
+    state to: string = stop
+    state place: string = ""
+    state notes: string = ""
+    guard title.trim() != "" || place.trim() != "" || notes.trim() != "" "The event is not saved"
+    let written = date.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") && from.matches("^[0-2][0-9]:[0-5][0-9]$") && to.matches("^[0-2][0-9]:[0-5][0-9]$")
+    let starts = written ? time.utc(date + "T" + from + ":00Z") : 0
+    let ends = written ? time.utc(date + "T" + to + ":00Z") : 0
+    action save = call blood_communicator.calendar.event_save(event={title=title.trim(), description=notes.trim(), place=place.trim(), start_time=starts, end_time=ends, is_all_day=false, status="published", calendar_sid=calendar, private=false, show_free=false, repeat="", tags=[], attendees=[]})
+        on ok
+            set title = ""
+            set place = ""
+            set notes = ""
+            toast success "Event saved"
+            emit done(saved=true)
+        on err: toast danger err.message
+    Column gap=3 width="fill"
+        Field "Title"
+            TextInput value<=>title placeholder="Design review" width="fill" focus=true
+        Row gap=2 width="fill"
+            Field "Date (YYYY-MM-DD)"
+                TextInput value<=>date placeholder="2026-12-31" width="fill"
+            Field "From (HH:MM)"
+                TextInput value<=>from placeholder="09:00" width="fill"
+            Field "To (HH:MM)"
+                TextInput value<=>to placeholder="10:00" width="fill"
+        if !written || ends <= starts
+            Text (written ? "It has to end after it starts." : "Write the date as 2026-12-31 and the times as 09:00.") size=12.5 tone=danger
+        Field "Place"
+            TextInput value<=>place placeholder="Meeting link or room" width="fill"
+        Field "Notes"
+            TextInput value<=>notes placeholder="Agenda" width="fill"
+        Actions
+            Button "Cancel"
+                on click: emit done(saved=false)
+            Button "Save event" tone=primary disabled=(title.trim() == "" || ends <= starts || save.running)
+                on click: save()

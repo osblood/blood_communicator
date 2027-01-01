@@ -91,6 +91,19 @@ hcal             # calendar and invitations
 
 Each window opens the other three, with what waits in them, from the row of icons at the lower left. All four take `--hero NAME` for the data of another Hero (a strip above says whose it is), `--light`, `--dark` and `--accent #RRGGBB`. `hchat --chat SID` opens one chat.
 
+### In a browser: the happ
+
+The four windows are programs for the desktop. Beside them there is one *happ*, **Communicator**, with chat, mail, calendar and contacts beside each other in one window. Use it in a browser, or when you want all four in one place. It shows the same data, from the same service.
+
+The happ is for the daily things: read and write messages and mails, start a group, look for a contact and let in or block, plan an event, answer an invitation. It asks before you leave something that is not sent or saved.
+
+Only the windows do the rest:
+
+- **Chat:** reply to, edit and delete a message, mute, search in messages, manage a group.
+- **Mail:** more than one receiver, Cc and Bcc, forward, labels, drafts that save themselves, Undo.
+- **Calendar:** day, month and schedule, repeating and whole-day events, guests, more than one calendar, change an event.
+- **Contacts:** change a contact, labels, Trash and back, ask somebody to let you in.
+
 ### 2. Connect with Another Person's Hero
 
 Before two Heroes can exchange messages, both routers must know each other (Chapter 6) and both people must accept each other in **People**:

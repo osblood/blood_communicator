@@ -2,6 +2,7 @@
 view main "Chat"
 
 import "widgets/frame"
+import "widgets/write"
 
 use blood_communicator.messages
 use blood_communicator.contacts
@@ -9,7 +10,6 @@ use blood_communicator.outbox
 
 state selected: string = "" route
 state filter_q: string = ""
-state draft_text: string = ""
 state dm_open: bool = false
 state dm_pick: string = ""
 state group_open: bool = false
@@ -26,7 +26,12 @@ query pulse = blood_communicator.outbox.change_count()
 
 let ppl = contacts.?value.orValue([])
 fn contact_name(sid: string) -> string = ppl.filter(c, c.?sid.orValue("") == sid).map(c, c.display_name).first().orValue("Contact")
-fn conv_title(c: any) -> string = c.group_key != "" ? (c.title != "" ? c.title : "Group") : contact_name(c.?contact_sid.orValue(""))
+# Who has no key is on no Hero: a message has nowhere to go.
+let on_hero = ppl.filter(c, c.router_key != "")
+fn outside(c: any) -> bool = c.?account_sid.orValue("") != ""
+fn no_key(c: any) -> bool = c.group_key == "" && !outside(c) && ppl.exists(p, p.?sid.orValue("") == c.?contact_sid.orValue("") && p.router_key == "")
+fn why_closed(c: any) -> string = c.left ? "You are not in this group any more." : no_key(c) ? "This contact has no Hero key, so a message can not reach them." : ""
+fn conv_title(c: any) -> string = outside(c) ? c.title : c.group_key != "" ? (c.title != "" ? c.title : "Group") : contact_name(c.?contact_sid.orValue(""))
 fn conv_initials(t: string) -> string = t.trim() == "" ? "?" : t.trim().substring(0, 1).upperAscii()
 
 let all_convs = inbox.?value.orValue([])
@@ -34,16 +39,9 @@ let q = filter_q.trim().lowerAscii()
 let shown_convs = all_convs.filter(c, q == "" || conv_title(c).lowerAscii().contains(q) || c.last_preview.lowerAscii().contains(q))
 let picked = all_convs.filter(c, c.?sid.orValue("") == selected).first().orValue({})
 let has_picked = selected != "" && picked.?sid.orValue("") == selected
-let msgs = thread.?value.orValue([])
+let msgs = thread.?fresh.orValue([])
 
-let contact_opts = ppl.map(c, {key=c.?sid.orValue(""), label=c.display_name, sub=c.org})
-
-action send_msg = call blood_communicator.messages.message_send(req={contact_sid="", conversation_sid=selected, text=draft_text.trim(), reply_to_sid=null})
-    on ok
-        set draft_text = ""
-        reload thread
-        reload inbox
-    on err: toast danger err.message
+let contact_opts = on_hero.map(c, {key=c.?sid.orValue(""), label=c.display_name, sub=c.org})
 
 action mark_read = call blood_communicator.messages.conversation_mark_read(conversation_sid=selected)
     on ok
@@ -133,19 +131,18 @@ CommFrame active="main" title="Chat"
                                     Text (m.deleted ? "(deleted)" : m.text) size=13.5 tone=(m.deleted ? "mut" : "")
                         empty
                             EmptyState "No messages yet" icon="messages" sub="Write the first message below."
-                Row gap=2 align=center width="fill"
-                    TextInput value<=>draft_text placeholder="Write a message..." fill=true
-                        on enter
-                            if draft_text.trim() != "": send_msg()
-                    Button "Send" icon="send" tone=primary disabled=(draft_text.trim() == "" || picked.left)
-                        on click: send_msg()
+                for k in [selected] key k
+                    MessageLine chat=k closed=why_closed(picked)
+                        on sent
+                            reload thread
+                            reload inbox
     Modal "New direct message" open=dm_open
         on close: set dm_open = false
         Column gap=3 width="fill"
-            if size(ppl) == 0
-                EmptyState "No contacts yet" icon="contacts" sub="Add a contact first in the Contacts view."
+            if size(on_hero) == 0
+                EmptyState "Nobody to write to yet" icon="contacts" sub="Add a contact with the key of their Hero in the Contacts view."
             else
-                for c in ppl key c.?sid.orValue("") max 100
+                for c in on_hero key c.?sid.orValue("") max 100
                     ItemRow c.display_name sub=c.org initials=conv_initials(c.display_name)
                         on click: start_dm(csid=c.?sid.orValue(""))
     Modal "New group chat" open=group_open

@@ -110,7 +110,7 @@ CommFrame active="contacts" title="Contacts"
                 Card title=picked.display_name padding=4
                     Column gap=3 width="fill"
                         Row gap=2 align=center wrap=true
-                            Button "Message" icon="messages" tone=primary size=sm
+                            Button "Message" icon="messages" tone=primary size=sm disabled=(picked.router_key == "")
                                 on click: chat_with(csid=selected)
                             Button "Allow" size=sm disabled=(string(picked.trust) == "allowed")
                                 on click: set_trust(sid=selected, t="allowed")
@@ -119,6 +119,8 @@ CommFrame active="contacts" title="Contacts"
                             Spacer
                             Button "Trash" size=sm icon="trash" tone=danger
                                 on click: trash_contact(sid=selected)
+                        if picked.router_key == ""
+                            Text "No Hero key: a message or a mail can not reach this contact." size=12.5 tone=mut
                         KeyValue items=[["Organisation", picked.org], ["Title", picked.title], ["Trust", string(picked.trust)], ["Email", picked.emails.map(e, e.value).join(", ")], ["Phone", picked.phones.map(p, p.value).join(", ")], ["Hero key", picked.router_key]].filter(kv, kv[1] != "")
                         if picked.notes != ""
                             Column gap=1
