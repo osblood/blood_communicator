@@ -1,0 +1,89 @@
+# What is in this repo. hlab has the rules: `hlab make` lists what it can do here.
+# blood_communicator: a contract of its own, and four programs with a window beside the server
+# The names of the programs are those of skill blood_apps. The service keeps the name blood_communicator: other Heroes, the
+# rights, blood_planner and the folder of the data know it by that.
+
+after_gen = [["scripts/client.sh"]]
+
+[env]
+# A group of twelve Heroes in memory takes its time in the build for tests, on a machine that does more.
+BLOOD_TEST_TIMEOUT_MS = "120000"
+
+[[program]]
+name = "hcommunicator"
+dir = "server"
+
+[[program]]
+name = "hmail"
+dir = "ui/mail"
+kind = "window"
+
+[[program]]
+name = "hchat"
+dir = "ui/chat"
+kind = "window"
+
+[[program]]
+name = "hcal"
+dir = "ui/calendar"
+kind = "window"
+
+[[program]]
+name = "hcontacts"
+dir = "ui/contacts"
+kind = "window"
+
+[[pictures]]
+program = "hchat"
+scenes = ["chat_empty", "chat_loading", "chat_populated", "chat_error"]
+size = "1160x820"
+strips = ["chat_loading"]
+args = ["--motion", "instant"]
+
+[[pictures]]
+program = "hmail"
+scenes = ["mail_empty", "mail_loading", "mail_populated", "mail_error", "mail_thread"]
+size = "1280x820"
+strips = ["mail_loading"]
+args = ["--motion", "instant"]
+
+[[pictures]]
+program = "hcal"
+scenes = ["cal_empty", "cal_loading", "cal_populated", "cal_error", "cal_month"]
+size = "1360x860"
+strips = ["cal_loading"]
+args = ["--motion", "instant"]
+
+[[pictures]]
+program = "hcontacts"
+scenes = ["contacts_empty", "contacts_loading", "contacts_populated", "contacts_error", "contacts_detail"]
+size = "1240x820"
+strips = ["contacts_loading"]
+args = ["--motion", "instant"]
+
+[[task]]
+name = "clients"
+line = "The calls that we make to the secrets of hero_router, from its schemas (only when these changed)"
+run = [["python3", "../blood_lib/scripts/calls.py", "server/clients/secrets.blood", "comm.router_secrets", "hero_router/services/hero_router/oschemas", "hero_router", "secrets:secret_exists,secret_get_by_key,secret_set,secret_delete"]]
+
+[[task]]
+name = "test-ui-harness"
+line = "Run hostless UI harness & effect tests across ui/link, hmail, hchat, hcal, hcontacts"
+run = [["scripts/test_ui_harness.sh"]]
+
+[[task]]
+name = "test-windows"
+line = "hcal, hcontacts and hchat are used, against the service that runs here (PICTURES=folder)"
+after = ["windows"]
+run = [["scripts/test_windows.sh"]]
+
+[[task]]
+name = "test-two-heroes"
+line = "Two people on two Heroes use hmail and hchat: this account, and root of this machine"
+after = ["windows"]
+run = [["scripts/test_two_heroes.sh"]]
+
+[[task]]
+name = "test-e2e"
+line = "Two whole Heroes in containers, all features (once before: integration_test/e2e/setup_root.sh)"
+run = [["lab", "test", "--hflow", "--scenario", "two_heroes"]]
