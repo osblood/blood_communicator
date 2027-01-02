@@ -99,7 +99,11 @@ priv fn comes_in() needs { sql.Db, store.Place, std.sys.Clock, http.Client, http
     assert a.address == ME && a.may_write && a.cursor == ""
     // The key is a secret, and in no row.
     assert Secrets.look(a.secret_key)? == "long-secret" && !std.json.encode(a).contains("long-secret")
+    // It was not looked for yet: then it is no time to sleep. After it, mail is looked for in 10 minutes.
+    assert rest_now()?.busy.len() == 1
     look_outside()?
+    let r = rest_now()?
+    assert r.busy.is_empty() && r.wake_at > now() + 590 && r.wake_at <= now() + 600
     let all = store.all<comm.mail.Mail>()?
     assert all.len() == 2 && only()?.cursor == "100" && only()?.trouble == ""
     let m = mail_at("m1")?
@@ -172,6 +176,7 @@ priv fn goes_out() needs { sql.Db, store.Place, std.sys.Clock, http.Client, http
     assert d.thread_key == m.thread_key && d.account_sid == m.account_sid
     let _ = comm.mail.MailApi.mail_send(d.sid ?? "")?
     look_outside()?
+    assert rest_now()?.wake_at <= now() + 60
     assert asked().is_empty() && comm.mail.MailApi.mail_unsend(d.sid ?? "")?.draft
     let _ = comm.mail.MailApi.mail_send(d.sid ?? "")?
     get("$ROOT/messages/m1?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References", letter("m1", "t1", "\"TRASH\"", "Ann <ann@example.com>", "Lunch"))

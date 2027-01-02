@@ -78,6 +78,11 @@ priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, stor
         may_call(methods[index].full, who)?
         rpcbin.no_stream()?
     }
+    fn rest() -> rpcbin.Resting {
+        let r = foundry_rows.resting()
+        own_rest(mut r) catch { rpcbin.Fault { text, .. } => r.busy.push("its rows cannot be read: $text") }
+        r
+    }
 }
 
 /// Every domain with the layer that does its work: `Rows.Stored` is made by `oschema`, `Api.Live` is yours.
@@ -129,12 +134,10 @@ priv fn serve(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
 }
 
 /// The server, with the tasks that bring its rows to the disk, and to other Heroes.
-priv fn run(server: rpcbin.Server) -> u8
+priv fn run(server: rpcbin.Server, watch: std.sys.SignalWatcher) -> u8
     needs { std.os.Libc, sql.Db, sql.sqlite.Sqlite, store.Place, Router, Pulse, Disk, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, foundry_rows.Shelf, foundry_rows.Vaults, foundry_rows.Main, foundry_rows.Turn, store.Forms, http.Client, Secrets, Memory, Telegram }
-    fails { std.sys.IoError }
 {
-    let watch = rpcbin.stop_signals()?
-    let code: u8 = scope {
+    scope {
         let disk = fork { store.keep_on_disk() }
         let rows = fork { provide { Told } { foundry_rows.keep() } }
         let post = fork { keep_telling() }
@@ -148,8 +151,6 @@ priv fn run(server: rpcbin.Server) -> u8
         std.tasks.Task.cancel(move disk)
         code
     }
-    std.sys.Signals.close(move watch) ?? ()
-    code
 }
 
 /// `--server`: opens the rows and serves until it is told to stop.
@@ -161,10 +162,14 @@ priv fn serve_as(name: str, file: str, repo: str, about: command_line.About) -> 
     let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(name), carried: about.carried.clone() }
     let held = std.sync.Mutex.new(Held {})
     defer { let _ = std.sync.Mutex.into_inner(move held) }
-    serve_with(server, name, file, repo, begin, held)
+    // Before anything that starts a thread, and the layers below do: a signal to that one would end the program at once.
+    let watch = rpcbin.stop_signals() catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$name: $kind"); return 1 } }
+    let code = serve_with(server, name, file, repo, begin, held, watch)
+    std.sys.Signals.close(move watch) ?? ()
+    code
 }
 
-priv fn serve_with(server: rpcbin.Server, name: str, file: str, repo: str, begin: u64, held: view std.sync.Mutex<Held>) -> u8
+priv fn serve_with(server: rpcbin.Server, name: str, file: str, repo: str, begin: u64, held: view std.sync.Mutex<Held>, watch: std.sys.SignalWatcher) -> u8
     needs { std.os.Libc, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.Dns, std.sys.TlsRoots, tls.Tls, std.tasks.Tasks, std.sys.Env }
 {
     try {
@@ -174,12 +179,12 @@ priv fn serve_with(server: rpcbin.Server, name: str, file: str, repo: str, begin
             foundry_rows.prepare()?
             // First what Foundry has: the tasks write rows of their own, and a group from there can be behind too.
             foundry_rows.enter(0, true) catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("foundry: $text") }
+            foundry_rows.fresh()
             groups_begin()?
-            provide { Disk.Real } { run(server)? }
+            provide { Disk.Real } { run(server, watch) }
         }
     } catch {
         rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("$file: $text"); 1 },
-        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$name: $kind"); 1 },
         e => { std.sys.Stdio.eprintln("$file: $e"); 1 },
     }
 }

@@ -6,7 +6,8 @@ namespace comm
 pub const COPIES: u64 = 3
 /// How many others hear at once that there is something new. They tell it on.
 priv const TELL: u32 = 3
-priv const CALM: i64 = 300
+/// More than the 5 minutes after which a service sleeps: else two Heroes that have nothing to tell keep each other up.
+priv const CALM: i64 = 900
 priv const EAGER: i64 = 30
 /// Without a sign of life for so long, nobody waits for that member. They still get everything when they are back.
 pub const AWAY: i64 = 30 * 86400

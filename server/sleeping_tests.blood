@@ -1,0 +1,61 @@
+/// What the communicator says when it is asked whether it may sleep.
+namespace comm
+
+priv fn rest_now() -> rpcbin.Resting needs { sql.Db, store.Place, std.sys.Clock, Memory } fails { rpcbin.Fault } { let r = rpcbin.Resting {}; own_rest(mut r)?; r }
+
+/// The same, with nothing in memory.
+priv fn rest_here() -> rpcbin.Resting needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let held = std.sync.Mutex.new(Held {})
+    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    rest_in(held)?
+}
+priv fn rest_in(held: view std.sync.Mutex<Held>) -> rpcbin.Resting needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } { provide { Memory.In(held) } { rest_now()? } }
+
+test "without accounts and groups it may sleep, what is for another Hero wakes it at its time" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(CONTRACT, 0) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        store.make_tables()?
+        open_all()?
+        let r = rest_here()?
+        assert r.busy.is_empty() && r.stay_up == "" && r.wake_at == 0
+        let hero = "ab".repeat(32)
+        queue_after(hero, .Message, "0a", 900)?
+        queue_after(hero, .Message, "0b", 300)?
+        let later = rest_here()?
+        assert later.busy.is_empty() && later.wake_at == now() + 300
+        // One that is refused is not tried again, so it is no reason.
+        for s in store.all<comm.outbox.Sending>()? { if s.item_sid == "0b" { let x = s.clone(); x.state = .Refused; let _ = store.set(x)? } }
+        assert rest_here()?.wake_at == now() + 900
+        std.sys.Clock.Test.advance(std.time.seconds(900))
+        assert rest_here()?.busy.len() == 1
+    }
+}
+
+test "a group keeps nobody up when all have everything, and one member who is off wakes us seldom" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Capture, sql.sqlite.Memory } {
+        std.sys.Clock.Test.advance(std.time.seconds(1000000000))
+        heroes(3)?
+        let g = group_of_all(3)?
+        assert provide { store.Place.Is(CONTRACT, 1) } { rest_here()?.busy.len() } > 0
+        joins(2, g)
+        // 3 does not answer.
+        provide { store.Place.Is(CONTRACT, 1) } {
+            for _ in 0..TELL { plan_next(g, .Held)? }
+            plan_next(g, .Nobody)?
+            for s in store.all<comm.outbox.Sending>()? { let _ = store.delete<comm.outbox.Sending>(s.sid ?? "")? }
+            let r = rest_here()?
+            assert r.busy.is_empty() && r.wake_at == now() + SELDOM
+        }
+        joins(3, g)
+        assert visits(1, g, 2) && visits(1, g, 3) && visits(1, g, 2)
+        provide { store.Place.Is(CONTRACT, 1) } {
+            for _ in 0..TELL + 1 { plan_next(g, .Held)? }
+            for s in store.all<comm.outbox.Sending>()? { let _ = store.delete<comm.outbox.Sending>(s.sid ?? "")? }
+            let r = rest_here()?
+            assert r.busy.is_empty() && r.wake_at == 0
+            // After a start nothing is sure, until another one was asked.
+            groups_begin()?
+            assert rest_here()?.busy.len() == 1
+        }
+    }
+}

@@ -73,9 +73,11 @@ priv fn chats(world: view std.sync.Mutex<World>) needs { sql.Db, store.Place, st
     assert no(try { let _ = comm.accounts.AccountsApi.telegram_code_send("0470")?; true }).contains("with + and the country")
     world.with({ mut w => w.password = true })
     assert comm.accounts.AccountsApi.telegram_code_send("+32 470 00 00 00")?.place == "the Telegram app"
+    assert rest_now()?.busy == ["an account is being connected"]
     assert comm.accounts.AccountsApi.telegram_code_enter("12 345")?.password
     let .Some(a) = comm.accounts.AccountsApi.telegram_password_enter("secret")?.account else { assert false; return () }
     assert asked_of(world) == ["code +32470000000", "enter hh 12345"]
+    assert rest_now()?.busy.is_empty() && rest_now()?.stay_up == "Telegram is connected"
     // The key is a secret, and in no row.
     assert a.address == "+32470000000" && a.outside_id == "42" && session_of(Secrets.look(a.secret_key)?) is .Some(_) && !std.json.encode(a).contains(session_line(the_session()))
     world.with({ mut w => w.chats = [bobs(12, 1, 11, [heard(11, "", "hi Bob", 0), heard(12, "Bob", "[photo] look", 11)]), telegram.Chat { peer: "channel/30", hash: 5, title: "Team", group: true, top: 3, unread: 0, read: 0, said: [] }] })

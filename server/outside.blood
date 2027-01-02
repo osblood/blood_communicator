@@ -38,7 +38,7 @@ pub layer Secrets.AtRouter: Secrets needs { Router, std.sys.Net } {
 }
 
 /// A sign-in that waits for the owner, and the tokens that hold for an hour. A restart loses them, and that is fine.
-pub struct Held { pub begun: Option<gmail.Waiting> = .None, pub begun_until: i64 = 0, pub tokens: Map<str, (str, i64)> = [], pub next: Map<str, i64> = [], pub telegram: Option<TelegramBegun> = .None }
+pub struct Held { pub begun: Option<gmail.Waiting> = .None, pub begun_until: i64 = 0, pub tokens: Map<str, (str, i64)> = [], pub next: Map<str, i64> = [], pub telegram: Option<TelegramBegun> = .None, pub working: bool = false }
 /// A sign-in at Telegram. With its key anybody could go on with it, so it is only here.
 pub struct TelegramBegun { pub session: telegram.Session, pub phone: str, pub hash: str, pub until: i64 }
 
@@ -53,6 +53,9 @@ pub shareable service Memory {
     fn look_at(account: str, time: i64)
     fn telegram(time: i64) -> Option<TelegramBegun>
     fn keep_telegram(b: Option<TelegramBegun>)
+    /// Whether a round asks Google something now.
+    fn is_working() -> bool
+    fn works(on: bool)
 }
 
 pub layer Memory.In(all: std.sync.Mutex<Held>): Memory {
@@ -65,6 +68,8 @@ pub layer Memory.In(all: std.sync.Mutex<Held>): Memory {
     fn look_at(account: str, time: i64) { all.with({ mut h => let _ = h.next.insert(account.clone(), time) }) }
     fn telegram(time: i64) -> Option<TelegramBegun> { all.with({ mut h => if h.telegram is .Some(b) { if b.until > time { return .Some(b.clone()) } }; Option<TelegramBegun>.None }) }
     fn keep_telegram(b: Option<TelegramBegun>) { all.with({ mut h => h.telegram = b.clone() }) }
+    fn is_working() -> bool { all.with({ mut h => h.working }) }
+    fn works(on: bool) { all.with({ mut h => h.working = on }) }
 }
 
 // ── people outside ──────────────────────────────────────────────────────────

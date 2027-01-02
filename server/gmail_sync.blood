@@ -346,6 +346,8 @@ pub fn gmail_round(a: comm.accounts.Account) -> bool needs { sql.Db, store.Place
     let told = due_with(a, .Tell)?
     let looks = now() >= Memory.next_look(a.sid ?? "")
     if leaving.is_empty() && told.is_empty() && !looks { return false }
+    Memory.works(true)
+    defer Memory.works(false)
     let token = token_for(a)?
     for m in leaving { send_one(a, token, m)?; Pulse.beat() }
     tell_all(a, token, told)?
